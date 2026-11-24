@@ -79,7 +79,11 @@
   whose ComfyUI is rendering someone else's job (or whose load is over
   `LOCAL_WORKER_MAX_LOAD`) checks in with `claim?busy=true` and takes nothing;
   an unclaimed hand-off gives up after `local.claim_timeout_s`. A down, busy or
-  failed local engine falls to the next entry; a request shape the local engine
+  failed local engine falls to the next entry, except that a job which asked
+  for a local engine waits in that engine's line when it is only busy
+  (`local.overflow: wait`, the default; clips are rendered ahead of need, so a
+  full Studio queue never buys paid renders) and gets no claim timeout; only
+  `local.overflow: hosted` lets it overflow to paid. A request shape the local engine
   refuses (`ValueError`) skips it quietly. A chain holds at most one paid
   provider, after every local one, and a paid failure ends the job as before, so
   one job makes at most one paid request plus that provider's own retries. A

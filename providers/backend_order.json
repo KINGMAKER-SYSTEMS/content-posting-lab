@@ -4,7 +4,8 @@
   "local": {
     "probe_timeout_s": 5,
     "max_queue": 2,
-    "claim_timeout_s": 600
+    "claim_timeout_s": 600,
+    "overflow": "wait"
   },
   "chains": {
     "video-t2v": [

@@ -6,7 +6,11 @@ job walks the first chain that contains it, in order:
 
 - a ``billing: local`` engine is tried only when its ComfyUI server (or its
   local worker) answers and is not busy. When it is down, busy, cannot take the
-  request shape, or its render fails, the job moves to the next entry;
+  request shape, or its render fails, the job moves to the next entry. One
+  exception: a job that asked for a local engine waits in that engine's line
+  when it is merely busy (``local.overflow: wait``, the default), because local
+  clips are rendered ahead of need and a full Studio queue must never buy paid
+  renders. Only ``local.overflow: hosted`` lets such a job overflow to paid;
 - a hosted (paid) entry ends the walk. Its failure ends the job exactly as
   before, so one job sends at most one paid generation request plus that
   provider's own existing retries. A hosted entry the caller did not reserve
@@ -51,7 +55,9 @@ DEFAULT_PATH = Path(__file__).with_name("backend_order.json")
 ENV = "CONTENT_LAB_BACKEND_ORDER"
 VISION_URL_ENV = "CONTENT_LAB_VISION_STUDIO_URL"
 
-_LOCAL_DEFAULTS = {"probe_timeout_s": 5.0, "max_queue": 2, "claim_timeout_s": 600.0}
+_LOCAL_DEFAULTS = {"probe_timeout_s": 5.0, "max_queue": 2, "claim_timeout_s": 600.0, "overflow": "wait"}
+# Readiness reasons that mean "up, just has work ahead of this job".
+_BUSY_REASONS = frozenset({"busy", "queue_full", "worker_busy"})
 _VISION_DEFAULTS = {"timeout_s": 30.0, "min_agreement": 0.95, "min_frames": 200}
 
 _cache: tuple[str, dict | None] | None = None
@@ -156,7 +162,10 @@ def _validate(data: Any) -> dict:
         "probe_timeout_s": _positive(local["probe_timeout_s"], "local.probe_timeout_s"),
         "max_queue": _positive(local["max_queue"], "local.max_queue", integer=True),
         "claim_timeout_s": _positive(local["claim_timeout_s"], "local.claim_timeout_s"),
+        "overflow": local["overflow"],
     }
+    if local["overflow"] not in {"wait", "hosted"}:
+        raise ValueError("local.overflow must be wait or hosted")
     chains_in = data.get("chains")
     if not isinstance(chains_in, dict):
         raise ValueError("chains must map a kind to a list of chains")
@@ -364,6 +373,9 @@ async def _walk(
         return await PROVIDERS[provider]["module"].generate(prompt, params, client), provider
 
     limits = (config() or {"local": dict(_LOCAL_DEFAULTS)})["local"]
+    # A job that asked for a free engine is never bought a paid render just
+    # because the Studio has work ahead of it: it queues there instead.
+    waits_when_busy = PROVIDERS[provider].get("billing") == "local" and limits["overflow"] == "wait"
     attempts: list[dict] = []
     for position, backend in enumerate(chain):
         if position:
@@ -372,9 +384,12 @@ async def _walk(
         local = info.get("billing") == "local"
         final = position == len(chain) - 1
         substitute = backend != provider
+        queued_behind = False
         if local and not final:
             ready, reason = await local_ready(client)
-            if not ready:
+            if not ready and waits_when_busy and reason in _BUSY_REASONS:
+                queued_behind = True
+            elif not ready:
                 attempts.append({"provider": backend, "outcome": "skipped", "reason": reason})
                 _mark(backend, False, reason)
                 continue
@@ -394,7 +409,9 @@ async def _walk(
             cost = price(backend)
             backend_params["cost_usd"] = cost
             await _reserve(backend_params, backend, cost)
-        if local and not final:
+        if local and not final and not waits_when_busy:
+            # Only a job that may overflow gives up an unclaimed hand-off; a
+            # waiting job's line is bounded by worker liveness, not the clock.
             backend_params["local_claim_timeout"] = limits["claim_timeout_s"]
         try:
             media = await info["module"].generate(prompt, backend_params, client)
@@ -420,7 +437,7 @@ async def _walk(
             continue
         if local:
             _mark(backend, True, "ok")
-        attempts.append({"provider": backend, "outcome": "served"})
+        attempts.append({"provider": backend, "outcome": "served", **({"queued": True} if queued_behind else {})})
         entry["backend_attempts"] = attempts
         entry["served_provider"] = backend
         entry["billing"] = "local" if local else "hosted"
