@@ -469,6 +469,35 @@ async def test_resumed_hosted_prediction_never_detours_local(monkeypatch, tmp_pa
     assert "backend_attempts" not in entry
 
 
+async def test_resumed_paid_fallback_of_a_local_request_resumes_on_its_paid_backend(monkeypatch, tmp_path, hosted):
+    """A local request that fell back to its paid twin saved a hosted prediction
+    checkpoint; its retry resumes that prediction, never the local engine."""
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
+
+    async def never(client):
+        raise AssertionError("a resume must not probe the local engine")
+
+    async def local_never(prompt, params, client):
+        raise AssertionError("a hosted prediction must not resume on the local engine")
+
+    monkeypatch.setattr(backend_order, "local_ready", never)
+    monkeypatch.setattr(comfyui, "generate", local_never)
+    # The original fallback reserved its paid generation under the job's fallback id.
+    assert generation_budget.debit_generation_spend_at(
+        generation_budget.jobs_store_path(), 0.05, "job-1#0:fallback:wan-t2v")
+
+    class Checkpoint:
+        record = {"state": "submitted", "predictionId": "abc",
+                  "model": PROVIDERS["wan-t2v"]["models"][0]}
+
+    entry = await _job(tmp_path, "local-wan-t2v", entry_extra={"_prediction_checkpoint": Checkpoint()})
+    assert entry["status"] == "done", entry.get("error")
+    assert len(hosted.calls) == 1
+    assert hosted.calls[0]["model_id"] == PROVIDERS["wan-t2v"]["models"][0]
+    assert entry["served_provider"] == "wan-t2v"
+    assert _spent() == pytest.approx(0.05)  # resuming reserves nothing new
+
+
 # --- refusing a busy engine --------------------------------------------------
 
 async def test_busy_comfyui_is_refused_not_queued(monkeypatch):
@@ -670,6 +699,31 @@ def test_studio_vision_verdict_after_a_passing_agreement_run(tmp_path, monkeypat
     result = gate._vision(["ZmFrZQ=="], time.monotonic() + 5)
     assert result["model"]["provider"] == "studio" and result["model"]["fallback"] is True
     assert calls == [("studio", "mimo-v2.6:9b-nvfp4")]  # no paid fallback call
+
+
+def test_agreement_for_the_fast_model_gives_the_hard_model_no_verdict(tmp_path, monkeypatch):
+    data = json.loads(backend_order.DEFAULT_PATH.read_text())
+    studio = dict(data["vision"]["studio"], authority="verdict",
+                  agreement={"model": data["vision"]["studio"]["fast_model"], "rate": 0.97, "frames": 240})
+    _order_file(tmp_path, monkeypatch, vision={"studio": studio})
+    monkeypatch.setenv("CONTENT_LAB_VISION_STUDIO_URL", "http://127.0.0.1:11434/v1/chat/completions")
+    monkeypatch.delenv("CONTENT_LAB_VISION_API_KEY", raising=False)
+    monkeypatch.setattr(gate, "_studio_resident", lambda url, model, deadline: True)
+    calls = []
+    hosted_or_studio = _vision_fake(calls, studio_verdict="clean")
+
+    def request(samples, deadline, *, url, model, provider, key=""):
+        if provider == "studio" and model == studio["fast_model"]:
+            calls.append((provider, model))
+            return {"verdict": "unavailable", "reason": "fast model undecided",
+                    "model": {"name": model, "provider": provider, "fallback": False, "fallbackReason": None}}
+        return hosted_or_studio(samples, deadline, url=url, model=model, provider=provider, key=key)
+
+    monkeypatch.setattr(gate, "_vision_request", request)
+    result = gate._vision(["ZmFrZQ=="], time.monotonic() + 5)
+    assert ("studio", studio["hard_model"]) in calls  # asked, as a hint
+    assert result["model"]["provider"] != "studio"  # the hosted fallback decided
+    assert result["model"]["studioHint"]["hard"]["verdict"] == "clean"
 
 
 def test_vision_without_studio_config_is_unchanged(monkeypatch):
