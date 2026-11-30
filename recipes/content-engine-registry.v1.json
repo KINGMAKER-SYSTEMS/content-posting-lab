@@ -288,6 +288,18 @@
       "executorVersion": "sha256:2d0dd20fad4302f799272e7d5e1ba7de1ecb8b9a85646f68cf9720ac14569171",
       "formatContractVersion": "sha256:2da922b5a121bf32e3bd912a498de6a1623dc90b6b92af98331020454e33ddf3",
       "maxQuantity": 1
+    },
+    "artist-carousel": {
+      "contentNiche": "Artist Carousel",
+      "contentEngine": "sourced_image",
+      "materialSource": "image_library",
+      "assetType": "video/mp4",
+      "executionStatus": "commissioned",
+      "executorKind": "slideshow_renderer",
+      "executorId": "pool-photo-carousel",
+      "executorVersion": "sha256:5b46cec6703f74e55ef67045b75c403763d8683db75f0c890fc8c7c658ef0c53",
+      "formatContractVersion": "sha256:795647a486771cc01a0299dd405ebd937b6bc59a434b84b9af315474d503bac4",
+      "maxQuantity": 1
     }
   }
 }

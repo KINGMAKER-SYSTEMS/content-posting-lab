@@ -1896,6 +1896,82 @@
         "sounds": "page_binding_required"
       },
       "definitionGaps": []
+    },
+    "artist-carousel": {
+      "contentNiche": "Artist Carousel",
+      "contentEngine": "sourced_image",
+      "materialSource": "image_library",
+      "assetType": "video/mp4",
+      "definitionStatus": "complete",
+      "creativeAuthority": {
+        "kind": "slideshow_renderer",
+        "id": "pool-photo-carousel",
+        "version": "sha256:5b46cec6703f74e55ef67045b75c403763d8683db75f0c890fc8c7c658ef0c53"
+      },
+      "dimensions": {
+        "subject": {
+          "status": "defined",
+          "rule": "Two finished slide images supplied for the page. Slide one is the artist's own photo with its on-screen words already on it. Slide two is the artist's tour dates.",
+          "authority": "poolItem.slides"
+        },
+        "setting": {
+          "status": "defined",
+          "rule": "What the supplied images show. Nothing is generated or substituted.",
+          "authority": "poolItem.slides"
+        },
+        "shotGrammar": {
+          "status": "defined",
+          "rule": "A TikTok photo post of the slides in their stated order. Each image is posted as supplied and picked in TikTok's own photo picker.",
+          "authority": "recipes/executors/pool-photo-carousel.v1.json"
+        },
+        "lighting": {
+          "status": "defined",
+          "rule": "As supplied. No grade, filter or crop is applied to a slide.",
+          "authority": "poolItem.slides"
+        },
+        "motion": {
+          "status": "defined",
+          "rule": "None. The viewer swipes between still slides.",
+          "authority": "recipes/executors/pool-photo-carousel.v1.json"
+        },
+        "duration": {
+          "status": "defined",
+          "rule": "A photo post has no clip length. The item's carrier clip holds each slide a few seconds for previews and custody and is never uploaded.",
+          "authority": "recipes/executors/pool-photo-carousel.v1.json"
+        },
+        "textPolicy": {
+          "status": "defined",
+          "rule": "The words are already on slide one. Nothing is burned or typed onto a slide. The post description is typed as on any post.",
+          "authority": "recipes/executors/pool-photo-carousel.v1.json"
+        },
+        "negativeRules": {
+          "status": "defined",
+          "rule": "Reject an item with one slide, a missing or altered slide image, a slide that is not JPEG or PNG, or no song. Never post the carrier clip as a video.",
+          "authority": "poolItem.sidecar"
+        },
+        "referenceExamples": {
+          "status": "defined",
+          "rule": "Each slide's SHA-256, byte length and pixel size are stated in the item's sidecar and checked against the staged bytes.",
+          "authority": "poolItem.sidecar"
+        }
+      },
+      "output": {
+        "aspectRatio": "9:16",
+        "container": "video/mp4",
+        "durationPolicy": "source_bound",
+        "audioPolicy": "campaign_sound_bound_downstream"
+      },
+      "reviewAuthority": "poolItem.sidecar_and_slides",
+      "reviewGates": [
+        "slides_match_sidecar",
+        "technical_video",
+        "duplicate_and_never_reuse"
+      ],
+      "distribution": {
+        "captions": "page_binding_required",
+        "sounds": "page_binding_required"
+      },
+      "definitionGaps": []
     }
   }
 }

@@ -1,0 +1,52 @@
+{
+  "schema": "content-lab.pool-photo-carousel-executor.v1",
+  "executorId": "pool-photo-carousel",
+  "description": "Content Lab produces nothing for this format. Every post is supplied finished through the page's vault pool, and the phone poster posts its slide images as one TikTok photo post on the item's song. This file states what a pool item is. Its sha256 is the format's executor version.",
+  "production": "none",
+  "source": "page_vault_pool",
+  "formats": [
+    "artist-carousel"
+  ],
+  "item": {
+    "slides": {
+      "minimumCount": 2,
+      "maximumCount": 3,
+      "mediaTypes": [
+        "image/jpeg",
+        "image/png"
+      ],
+      "maximumBytesEach": 8388608,
+      "maximumBytesTotal": 25165824,
+      "order": "as_listed_in_the_sidecar",
+      "changes": "none"
+    },
+    "carrier": {
+      "container": "video/mp4",
+      "aspectRatio": "9:16",
+      "width": 1080,
+      "height": 1920,
+      "audio": "none",
+      "content": "each_slide_held_a_few_seconds",
+      "use": "previews_hashes_and_custody",
+      "uploaded": false,
+      "contractRole": "the video/mp4 asset and output the format contract declares"
+    },
+    "sidecar": {
+      "textMode": "carousel",
+      "song": "musicId",
+      "slideFields": [
+        "sha256",
+        "bytes",
+        "mediaType",
+        "width",
+        "height"
+      ]
+    }
+  },
+  "poster": {
+    "capability": "photo_carousel_v1",
+    "post": "tiktok_photo_post",
+    "slidePicker": "tiktok_photo_picker",
+    "slideOrder": "as_listed_in_the_sidecar"
+  }
+}
