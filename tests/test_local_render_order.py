@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -209,6 +210,49 @@ async def test_worker_job_stopped_before_a_claim_is_never_handed_out(monkeypatch
         await asyncio.wait_for(waiting, 2)
     assert queue.claim() is None
     assert entry["status"] == "error"
+
+
+
+async def test_worker_job_stopped_is_not_claimed_before_its_owner_next_looks(monkeypatch):
+    """The sweep can stop a job between two of its owner's wait slices; a worker
+    polling in that gap must not be handed the job."""
+    monkeypatch.setitem(comfyui.API_KEYS, "comfyui", comfyui.WORKER_QUEUE)
+    monkeypatch.setattr(queue, "_WAIT_SLICE_SECONDS", 60.0)  # the owner does not look again
+    queue.touch()
+    entry: dict = {}
+    waiting = asyncio.create_task(
+        comfyui.generate("x", {"entry": entry, "model_id": WAN, "aspect_ratio": "9:16"}, None))
+    await asyncio.sleep(0.01)
+    assert entry["status"] == "queued"
+    entry["status"] = "error"  # swept as stuck while it waited for the worker
+    try:
+        assert queue.claim() is None
+        assert entry["status"] == "error"
+    finally:
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+
+
+async def test_worker_job_stopped_after_its_claim_is_not_revived(monkeypatch):
+    """A job stopped while the worker holds it stays stopped: the lab stops
+    waiting, keeps the error, and refuses the worker's late upload."""
+    monkeypatch.setitem(comfyui.API_KEYS, "comfyui", comfyui.WORKER_QUEUE)
+    monkeypatch.setattr(queue, "_WAIT_SLICE_SECONDS", 0.01)
+    entry: dict = {}
+    waiting = asyncio.create_task(
+        comfyui.generate("x", {"entry": entry, "model_id": WAN, "aspect_ratio": "9:16"}, None))
+    await asyncio.sleep(0.01)
+    claimed = queue.claim()
+    assert claimed is not None
+    await asyncio.sleep(0.05)
+    assert entry["status"] == "polling"
+    entry["status"] = "error"  # swept as stuck during the render
+    with pytest.raises(queue.LocalWorkerError):
+        await asyncio.wait_for(waiting, 2)
+    assert entry["status"] == "error"
+    with pytest.raises(queue.ClaimRejected):
+        queue.complete(claimed["id"], claimed["claim_token"], Path("late.mp4"))
 
 
 # --- admission -------------------------------------------------------------
