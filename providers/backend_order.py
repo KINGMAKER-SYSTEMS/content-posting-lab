@@ -202,6 +202,9 @@ def _validate_vision(section: Any) -> dict | None:
         _alert("vision.studio.authority=verdict without a passing agreement record; using hint")
         authority = "hint"
     cfg["authority"] = authority
+    # A passing agreement run covers only the model it measured (the fast one);
+    # every other tier stays a hint.
+    cfg["verdict_model"] = cfg["fast_model"] if authority == "verdict" else None
     cfg["fast_requires_resident"] = cfg.get("fast_requires_resident") is True
     cfg["hard_requires_resident"] = cfg.get("hard_requires_resident", True) is not False
     return cfg
@@ -347,11 +350,17 @@ async def _walk(
     entry = params["entry"]
     chain = chain_for(provider)
     checkpoint = entry.get("_prediction_checkpoint")
-    if getattr(checkpoint, "record", None):
-        # Resuming a hosted prediction never detours through a local engine.
-        chain = (provider,)
+    record = getattr(checkpoint, "record", None)
+    if record:
+        # Resuming a hosted prediction never detours through a local engine: it
+        # resumes on the hosted backend whose model saved the checkpoint (a
+        # local request's paid fallback included), else on the asked provider.
+        model = record.get("model") if isinstance(record, dict) else None
+        chain = (next((backend for backend in chain
+                       if PROVIDERS[backend].get("billing") != "local"
+                       and model in (PROVIDERS[backend].get("models") or [])), provider),)
     caller_reserved = paid_reserved.get()
-    if len(chain) == 1 and (caller_reserved or PROVIDERS[provider].get("billing") == "local"):
+    if chain == (provider,) and (caller_reserved or PROVIDERS[provider].get("billing") == "local"):
         return await PROVIDERS[provider]["module"].generate(prompt, params, client), provider
 
     limits = (config() or {"local": dict(_LOCAL_DEFAULTS)})["local"]

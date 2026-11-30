@@ -427,7 +427,7 @@ def _studio_vision(samples, deadline):
     url = cfg["url"]
     limit = min(deadline, time.monotonic() + cfg["timeout_s"])
     hint = {"provider": "studio", "urlHost": urlparse(url).hostname, "authority": cfg["authority"]}
-    decided = None
+    decided, decided_model = None, None
     for tier in ("fast", "hard"):
         if decided is not None:
             break
@@ -448,8 +448,11 @@ def _studio_vision(samples, deadline):
             continue
         hint[tier] = {"model": model, "verdict": result["verdict"], "reason": result["reason"][:200]}
         if result["verdict"] in ("clean", "text"):
-            decided = result
-    if decided is not None and cfg["authority"] == "verdict":
+            decided, decided_model = result, model
+    # Only the model the agreement run measured may decide; any other tier's
+    # answer stays a hint beside the hosted verdict.
+    if (decided is not None and cfg["authority"] == "verdict"
+            and decided_model == cfg.get("verdict_model")):
         return decided, hint
     return None, hint
 
