@@ -697,6 +697,11 @@ async def generate_video(
         # flipped to "error" instead of silently sticking on "queued" forever.
         try:
             permits = _local_gen_semaphore if is_local else _gen_semaphore
+            if is_local:
+                from providers import backend_order
+
+                # A hosted fallback of this local job takes a paid slot then.
+                backend_order.paid_permits.set(_gen_semaphore)
             async with permits:
                 if is_local and jobs[job_id]["videos"][index]["status"] != "queued":
                     return

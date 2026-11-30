@@ -29,6 +29,8 @@ once and also means "each job uses its own provider".
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import json
 import logging
 import math
@@ -53,6 +55,26 @@ _cache: tuple[str, dict | None] | None = None
 _cache_lock = threading.Lock()
 # backend id -> "up" or "down:<reason>", so a state change alerts once, not per job.
 _state: dict[str, str] = {}
+
+# Entry states that mean the job was stopped (e.g. swept as stuck). A stopped
+# job is never handed to a later backend: no paid fallback, no reservation (#426).
+STOPPED_STATUSES = frozenset({"error", "cancelled"})
+
+# The paid providers' admission slots, set by a caller that admitted the job
+# under a local permit (routers.video). A hosted fallback of such a job takes
+# one of these slots before it reserves or sends anything, so it counts against
+# the paid limit like any hosted request.
+paid_permits: contextvars.ContextVar[asyncio.Semaphore | None] = contextvars.ContextVar(
+    "backend_order_paid_permits", default=None)
+
+
+class JobStopped(RuntimeError):
+    """The job was stopped while it waited; no later backend is tried."""
+
+
+def _check_not_stopped(entry: dict) -> None:
+    if entry.get("status") in STOPPED_STATUSES:
+        raise JobStopped("the job was stopped while it waited; no other backend is tried")
 
 
 def _alert(message: str, *args: Any) -> None:
@@ -286,6 +308,18 @@ async def generate(
     Returns ``(media, served_provider)``. ``price(provider_id)`` prices a
     substitute hosted backend from the same request.
     """
+    async with contextlib.AsyncExitStack() as held:
+        return await _walk(provider, prompt, params, client, price, held)
+
+
+async def _walk(
+    provider: str,
+    prompt: str,
+    params: dict,
+    client: httpx.AsyncClient,
+    price: Callable[[str], float],
+    held: contextlib.AsyncExitStack,
+) -> tuple[Any, str]:
     from . import PROVIDERS
 
     entry = params["entry"]
@@ -300,6 +334,8 @@ async def generate(
     limits = (config() or {"local": dict(_LOCAL_DEFAULTS)})["local"]
     attempts: list[dict] = []
     for position, backend in enumerate(chain):
+        if position:
+            _check_not_stopped(entry)
         info = PROVIDERS[backend]
         local = info.get("billing") == "local"
         final = position == len(chain) - 1
@@ -316,6 +352,11 @@ async def generate(
             if local:
                 backend_params["cost_usd"] = 0.0
             else:
+                # A hosted entry ends the walk, so its paid slot is held until generate returns.
+                permits = paid_permits.get()
+                if permits is not None:
+                    await held.enter_async_context(permits)
+                    _check_not_stopped(entry)  # stopped while it waited for the slot
                 cost = price(backend)
                 backend_params["cost_usd"] = cost
                 await _reserve(backend_params, backend, cost)
@@ -330,6 +371,8 @@ async def generate(
                 continue
             raise
         except Exception as error:  # noqa: BLE001 - only a local failure falls forward
+            if entry.get("status") in STOPPED_STATUSES:
+                raise  # stopped while it waited in line: never revived on another backend
             if not local or final:
                 if attempts:
                     _alert("job=%s every backend failed: %s, then %s (%s)", params.get("job_id"),
