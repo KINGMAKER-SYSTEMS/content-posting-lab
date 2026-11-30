@@ -288,6 +288,101 @@ def test_paid_fallback_of_a_local_request_takes_a_paid_slot(sync_client, monkeyp
     assert not paid.locked()  # released when the hosted request finished
 
 
+# --- a paid request the Studio serves never touches the paid budget ---------
+
+def _post_and_wait(sync_client, provider):
+    response = sync_client.post("/api/video/generate", data={
+        "prompt": "a calm sea", "provider": provider, "count": "1", "duration": "5",
+        "aspect_ratio": "9:16", "resolution": "480p", "project": "video-suite"})
+    if response.status_code != 200:
+        return response, None
+    job_id = response.json()["job_id"]
+    deadline = time.monotonic() + 5
+    entry: dict = {}
+    while time.monotonic() < deadline:
+        entry = sync_client.get(f"/api/video/jobs/{job_id}").json()["videos"][0]
+        if entry["status"] in ("done", "error"):
+            break
+        time.sleep(0.01)
+    return response, entry
+
+
+@pytest.fixture
+def studio_first(monkeypatch):
+    """Ordering on, a paid request whose chain starts with a Studio engine."""
+    from routers import video as video_router
+
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
+    monkeypatch.setitem(base.API_KEYS, "replicate", "test-replicate-key")
+    monkeypatch.setitem(base.API_KEYS, "comfyui", "http://comfy.test")
+    paid = asyncio.Semaphore(1)
+    monkeypatch.setattr(video_router, "_gen_semaphore", paid)
+    monkeypatch.setattr(video_router, "_local_gen_semaphore", asyncio.Semaphore(1))
+    return paid
+
+
+@pytest.mark.parametrize("budget", ["0", "50"])
+def test_paid_request_the_studio_serves_is_free_even_with_no_paid_budget(
+        sync_client, monkeypatch, hosted, studio_first, budget):
+    monkeypatch.setenv("LAB_GENERATION_DAILY_BUDGET_USD", budget)
+    monkeypatch.setattr(backend_order, "local_ready", _ready)
+    held: list[bool] = []
+
+    async def local_generate(prompt, params, client):
+        held.append(studio_first.locked())
+        return "http://comfy.test/view?filename=wan.mp4"
+
+    monkeypatch.setattr(comfyui, "generate", local_generate)
+    response, entry = _post_and_wait(sync_client, "wan-t2v")
+    assert response.status_code == 200, response.text  # not refused by the paid budget
+    assert entry["status"] == "done", entry
+    assert entry["served_provider"] == "local-wan-t2v"
+    assert hosted.calls == []
+    assert held == [False]  # a Studio render holds no paid slot
+    assert _spent() == 0  # and leaves no paid charge behind
+
+
+def test_paid_fallback_of_a_studio_first_request_reserves_once_in_a_paid_slot(
+        sync_client, monkeypatch, studio_first):
+    monkeypatch.setitem(base.API_KEYS, "comfyui", _unreachable_url())
+    held: list[bool] = []
+
+    async def hosted_generate(prompt, params, client):
+        held.append(studio_first.locked())
+        return "https://hosted.test/out.mp4"
+
+    monkeypatch.setattr(replicate, "generate", hosted_generate)
+    response, entry = _post_and_wait(sync_client, "wan-t2v")
+    assert response.status_code == 200, response.text
+    assert entry["status"] == "done", entry
+    assert entry["served_provider"] == "wan-t2v"
+    assert held == [True]
+    assert not studio_first.locked()
+    assert _spent() == pytest.approx(0.05)  # one paid generation, reserved once
+
+
+def test_paid_fallback_of_a_studio_first_request_respects_the_zero_budget_stop(
+        sync_client, monkeypatch, hosted, studio_first):
+    monkeypatch.setenv("LAB_GENERATION_DAILY_BUDGET_USD", "0")
+    monkeypatch.setitem(base.API_KEYS, "comfyui", _unreachable_url())
+    response, entry = _post_and_wait(sync_client, "wan-t2v")
+    assert response.status_code == 200, response.text
+    assert entry["status"] == "error"
+    assert "generation_daily_budget_reached" in entry["error"]
+    assert hosted.calls == []
+    assert _spent() == 0
+
+
+def test_paid_request_with_ordering_off_is_still_refused_by_the_paid_budget(
+        sync_client, monkeypatch, hosted, studio_first):
+    monkeypatch.delenv("CONTENT_LAB_BACKEND_ORDER")
+    monkeypatch.setenv("LAB_GENERATION_DAILY_BUDGET_USD", "0")
+    response, _entry = _post_and_wait(sync_client, "wan-t2v")
+    assert response.status_code == 429
+    assert response.json()["detail"]["error"] == "generation_daily_budget_reached"
+    assert hosted.calls == []
+
+
 async def test_request_the_local_engine_cannot_take_goes_hosted_without_alert(monkeypatch, tmp_path, hosted, caplog):
     monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
     monkeypatch.setattr(backend_order, "local_ready", _ready)
