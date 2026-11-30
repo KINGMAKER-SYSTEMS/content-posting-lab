@@ -5,6 +5,7 @@ the job must land on the hosted twin, log one ALERT for the outage (not one per
 job) and one fallback line per job, and never reserve the same job twice.
 """
 
+import asyncio
 import json
 import logging
 import socket
@@ -194,6 +195,97 @@ async def test_failed_local_render_falls_forward_then_recovers(monkeypatch, tmp_
     assert len(_messages(caplog, "unavailable (timeout)")) == 1
     assert _messages(caplog, "ALERT") == []
     assert _messages(caplog, "is back") == ["backend-order: local engine local-wan-t2v is back"]
+
+
+
+# --- a stopped job stays stopped: never revived as a paid fallback (#426) ----
+
+async def _stopped_while_waiting(tmp_path, provider, job_id, until_waiting):
+    entry = {"index": 0, "status": "queued"}
+    jobs = {job_id: {"videos": [entry]}}
+    task = asyncio.create_task(base.generate_one(
+        job_id, 0, provider, "a calm sea", "9:16", "480p", 5, None, jobs, tmp_path))
+    deadline = time.monotonic() + 2
+    while not until_waiting(entry):
+        assert time.monotonic() < deadline, entry
+        await asyncio.sleep(0.005)
+    entry["status"] = "error"  # what routers.video._sweep_stuck_entries does
+    entry["error"] = "Stuck in 'queued' for over 90 minutes"
+    await asyncio.wait_for(task, 2)
+    return entry
+
+
+@pytest.mark.parametrize("provider", ["local-wan-t2v", "wan-t2v"])
+async def test_worker_job_stopped_in_line_is_not_sent_to_the_paid_twin(monkeypatch, tmp_path, hosted, provider):
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
+    monkeypatch.setitem(base.API_KEYS, "comfyui", comfyui.WORKER_QUEUE)
+    monkeypatch.setattr(local_worker_queue, "_WAIT_SLICE_SECONDS", 0.01)
+    local_worker_queue.touch()  # a worker is online and idle, so the job goes local
+
+    entry = await _stopped_while_waiting(
+        tmp_path, provider, "job-stop", lambda e: e.get("status") == "queued" and e.get("provider_request_id"))
+    assert hosted.calls == []
+    assert _spent() == 0
+    assert entry["status"] == "error"
+    assert entry.get("served_provider") is None
+
+
+async def test_direct_job_stopped_at_the_studio_gate_is_not_sent_to_the_paid_twin(monkeypatch, tmp_path, hosted):
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
+    server = "http://comfy.test"
+    monkeypatch.setitem(base.API_KEYS, "comfyui", server)
+    monkeypatch.setattr(backend_order, "local_ready", _ready)
+    gate = comfyui._server_gates.setdefault(server, comfyui._ServerGate(server))
+    await gate.acquire(comfyui.WAN_T2V)  # the Studio is busy with an earlier render
+
+    async def release_soon():
+        await asyncio.sleep(0.05)
+        gate.release()
+
+    releaser = asyncio.create_task(release_soon())
+    entry = await _stopped_while_waiting(
+        tmp_path, "local-wan-t2v", "job-gate", lambda e: comfyui.waiting_jobs(server) > 0)
+    await releaser
+    assert hosted.calls == []
+    assert _spent() == 0
+    assert entry["status"] == "error"
+    assert not gate.locked()
+
+
+# --- a paid fallback takes a paid slot ---------------------------------------
+
+def test_paid_fallback_of_a_local_request_takes_a_paid_slot(sync_client, monkeypatch):
+    """A local request holds only a local permit; when it falls to its paid twin,
+    that hosted request must also count against the paid providers' limit."""
+    from routers import video as video_router
+
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
+    monkeypatch.setitem(base.API_KEYS, "comfyui", _unreachable_url())
+    paid = asyncio.Semaphore(1)
+    monkeypatch.setattr(video_router, "_gen_semaphore", paid)
+    monkeypatch.setattr(video_router, "_local_gen_semaphore", asyncio.Semaphore(1))
+    held: list[bool] = []
+
+    async def hosted_generate(prompt, params, client):
+        held.append(paid.locked())
+        return "https://hosted.test/out.mp4"
+
+    monkeypatch.setattr(replicate, "generate", hosted_generate)
+    response = sync_client.post("/api/video/generate", data={
+        "prompt": "a calm sea", "provider": "local-wan-t2v", "count": "1",
+        "aspect_ratio": "9:16", "resolution": "480p", "project": "video-suite"})
+    assert response.status_code == 200, response.text
+    job_id = response.json()["job_id"]
+    deadline = time.monotonic() + 5
+    entry: dict = {}
+    while time.monotonic() < deadline:
+        entry = sync_client.get(f"/api/video/jobs/{job_id}").json()["videos"][0]
+        if entry["status"] in ("done", "error"):
+            break
+        time.sleep(0.01)
+    assert entry.get("served_provider") == "wan-t2v", entry
+    assert held == [True]
+    assert not paid.locked()  # released when the hosted request finished
 
 
 async def test_request_the_local_engine_cannot_take_goes_hosted_without_alert(monkeypatch, tmp_path, hosted, caplog):
