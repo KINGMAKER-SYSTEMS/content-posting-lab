@@ -487,7 +487,7 @@ async def _generate_via_worker(prompt: str, params: dict):
         "model_id": params["model_id"],
         "prompt": prompt,
         "params": {key: params[key] for key in _WORKER_PARAM_KEYS if params.get(key) is not None},
-    })
+    }, entry)
     entry["provider_request_id"] = job.id
     entry["status"] = "queued"
     return await local_worker_queue.wait(job, entry, _timeout_seconds())
