@@ -630,7 +630,13 @@ async def generate_video(
         )
     planned_usd = count * cost_per_gen
     now = datetime.now(timezone.utc)
-    if not is_local and not generation_budget.can_reserve_at(
+    # With backend ordering on, a paid request whose chain starts with a Studio
+    # engine is admitted like a local one: the paid budget is checked and
+    # charged only if the job actually falls back to the paid provider.
+    from providers import backend_order
+
+    studio_first = not is_local and backend_order.studio_first(provider)
+    if not is_local and not studio_first and not generation_budget.can_reserve_at(
         generation_budget.jobs_store_path(), planned_usd, now=now,
     ):
         resets_at = generation_budget.next_reset_iso(now)
@@ -696,17 +702,18 @@ async def generate_video(
         # provider errors), this ensures the corresponding video entry is
         # flipped to "error" instead of silently sticking on "queued" forever.
         try:
-            permits = _local_gen_semaphore if is_local else _gen_semaphore
-            if is_local:
-                from providers import backend_order
-
-                # A hosted fallback of this local job takes a paid slot then.
+            local_admitted = is_local or studio_first
+            permits = _local_gen_semaphore if local_admitted else _gen_semaphore
+            if local_admitted:
+                # A hosted fallback of this local job takes a paid slot then,
+                # and reserves its own paid budget then (never before).
                 backend_order.paid_permits.set(_gen_semaphore)
+                backend_order.paid_reserved.set(False)
             async with permits:
-                if is_local and jobs[job_id]["videos"][index]["status"] != "queued":
+                if local_admitted and jobs[job_id]["videos"][index]["status"] != "queued":
                     return
                 # Local engines send no paid request: nothing to debit.
-                if not is_local and not await asyncio.to_thread(
+                if not local_admitted and not await asyncio.to_thread(
                     generation_budget.debit_generation_spend_at,
                     generation_budget.jobs_store_path(), cost_per_gen, f"{job_id}#{index}:s0",
                 ):

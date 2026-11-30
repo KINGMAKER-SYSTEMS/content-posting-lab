@@ -9,8 +9,11 @@ job walks the first chain that contains it, in order:
   request shape, or its render fails, the job moves to the next entry;
 - a hosted (paid) entry ends the walk. Its failure ends the job exactly as
   before, so one job sends at most one paid generation request plus that
-  provider's own existing retries. A hosted entry the caller did not ask for is
-  reserved against the daily generation budget under the job's own id, so a
+  provider's own existing retries. A hosted entry the caller did not reserve
+  (one it did not ask for, or the asked-for paid provider of a Studio-first
+  request, which the router admits without touching the paid budget) is
+  reserved against the daily generation budget under the job's own id only
+  when the walk reaches it, so a Studio render never consumes paid budget, a
   retry of the same job never reserves twice and the zero-budget stop holds.
 
 Self-healing, not just alerting: a down or busy local engine is skipped and
@@ -66,6 +69,25 @@ STOPPED_STATUSES = frozenset({"error", "cancelled"})
 # the paid limit like any hosted request.
 paid_permits: contextvars.ContextVar[asyncio.Semaphore | None] = contextvars.ContextVar(
     "backend_order_paid_permits", default=None)
+
+# False when the caller admitted a paid request Studio-first without reserving
+# it (routers.video): the paid budget is checked and charged only if the job
+# actually reaches that paid provider, never when a local engine serves it.
+paid_reserved: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "backend_order_paid_reserved", default=True)
+
+
+def studio_first(provider: str) -> bool:
+    """Would a request for paid ``provider`` try a local engine before it?"""
+    from . import PROVIDERS
+    from .base import API_KEYS
+
+    if (PROVIDERS.get(provider) or {}).get("billing") == "local":
+        return False
+    if not (API_KEYS.get("comfyui") or "").strip():
+        return False
+    chain = chain_for(provider)
+    return len(chain) > 1 and (PROVIDERS.get(chain[0]) or {}).get("billing") == "local"
 
 
 class JobStopped(RuntimeError):
@@ -328,7 +350,8 @@ async def _walk(
     if getattr(checkpoint, "record", None):
         # Resuming a hosted prediction never detours through a local engine.
         chain = (provider,)
-    if len(chain) == 1:
+    caller_reserved = paid_reserved.get()
+    if len(chain) == 1 and (caller_reserved or PROVIDERS[provider].get("billing") == "local"):
         return await PROVIDERS[provider]["module"].generate(prompt, params, client), provider
 
     limits = (config() or {"local": dict(_LOCAL_DEFAULTS)})["local"]
@@ -349,17 +372,19 @@ async def _walk(
         backend_params = dict(params)
         if substitute:
             backend_params.update(model_id=info["models"][0], variant=info.get("variant"))
-            if local:
-                backend_params["cost_usd"] = 0.0
-            else:
-                # A hosted entry ends the walk, so its paid slot is held until generate returns.
-                permits = paid_permits.get()
-                if permits is not None:
-                    await held.enter_async_context(permits)
-                    _check_not_stopped(entry)  # stopped while it waited for the slot
-                cost = price(backend)
-                backend_params["cost_usd"] = cost
-                await _reserve(backend_params, backend, cost)
+        if local and substitute:
+            backend_params["cost_usd"] = 0.0
+        elif not local and (substitute or not caller_reserved):
+            # A hosted entry the caller did not reserve (a substitute, or the
+            # asked-for provider of a Studio-first job) ends the walk, so its
+            # paid slot is held until generate returns.
+            permits = paid_permits.get()
+            if permits is not None:
+                await held.enter_async_context(permits)
+                _check_not_stopped(entry)  # stopped while it waited for the slot
+            cost = price(backend)
+            backend_params["cost_usd"] = cost
+            await _reserve(backend_params, backend, cost)
         if local and not final:
             backend_params["local_claim_timeout"] = limits["claim_timeout_s"]
         try:
