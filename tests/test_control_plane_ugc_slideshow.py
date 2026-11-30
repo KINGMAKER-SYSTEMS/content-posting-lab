@@ -316,7 +316,10 @@ def test_curated_executor_change_is_scoped_to_the_two_pages():
     contracts_doc = json.loads(
         (UGC_EXECUTOR_PATH.parents[1] / "content-format-contracts.v1.json").read_bytes()
     )
-    separate_formats = {"ugc-slideshow", "outfit-faceless", "flower-morph", "glass-architecture"}
+    separate_formats = {
+        "ugc-slideshow", "outfit-faceless", "flower-morph", "glass-architecture",
+        "artist-carousel",
+    }
     others = {slug: entry for slug, entry in contracts_doc["contracts"].items()
               if slug not in separate_formats}
     assert hashlib.sha256(json.dumps(

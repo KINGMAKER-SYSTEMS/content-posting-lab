@@ -549,6 +549,11 @@ _CAPABILITIES_CACHE_MAX_ENTRIES = 4096
 
 _SLIDESHOW_ENGINES = frozenset({"sourced_slideshow", "lyrics_slideshows", "sourced_image"})
 _FINISHED_CLIP_FORMATS = frozenset({"outfit-faceless", "flower-morph", "glass-architecture"})
+# Formats the Lab makes nothing for on any page. An artist-carousel post is
+# finished slide images supplied through the page's vault pool
+# (recipes/executors/pool-photo-carousel.v1.json), so its capability is zero
+# whether or not the page is on the pool-supplied list.
+_POOL_ONLY_FORMATS = frozenset({"artist-carousel"})
 
 
 def _file_stat_signature(path: Path) -> tuple[str, int, int, int, int]:
@@ -891,9 +896,11 @@ def capabilities(
     if bootstrap is not None and not registered_bindings:
         # Keep the discovery row for the Dossier editor. The vault supplies
         # finished clips for these listed pages from their first publication.
-        bootstrap_pool_supplied = is_pool_supplied(page_id) and (
-            bootstrap.content_engine in _SLIDESHOW_ENGINES
-            or bootstrap.format_slug in _FINISHED_CLIP_FORMATS
+        bootstrap_pool_supplied = bootstrap.format_slug in _POOL_ONLY_FORMATS or (
+            is_pool_supplied(page_id) and (
+                bootstrap.content_engine in _SLIDESHOW_ENGINES
+                or bootstrap.format_slug in _FINISHED_CLIP_FORMATS
+            )
         )
         entries.append({
             "recipeId": f"{bootstrap.format_slug}:master",
@@ -925,11 +932,15 @@ def capabilities(
         # for sourced_video too: a listed page whose finished cuts are made
         # outside the Lab (Good Boy Drop Line POV) has no master, so its
         # no-library policy must never reach the source-recipe planner.
+        # A pool-only format is zero on every page, before any resolver runs.
         pool_supplied_zero = (
-            (publication_engine in _SLIDESHOW_ENGINES
-             or publication_engine == "sourced_video")
-            and is_pool_supplied(page_id)
-            and _pool_supplied_recipe_without_library(publication)
+            str(publication.get("recipeId")).removesuffix(":master") in _POOL_ONLY_FORMATS
+            or (
+                (publication_engine in _SLIDESHOW_ENGINES
+                 or publication_engine == "sourced_video")
+                and is_pool_supplied(page_id)
+                and _pool_supplied_recipe_without_library(publication)
+            )
         )
         if pool_supplied_zero:
             generation_recipe = None
