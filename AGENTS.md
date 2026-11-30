@@ -148,6 +148,14 @@
   its finished clips come from the Worker pool, not Lab inventory. With zero
   reasons enabled it reports `pool_supplied`. Unlisted pages keep the registry
   ceiling, and a registered recipe's version takes precedence over bootstrap.
+- `artist-carousel` (`Artist Carousel` + `sourced_image`) is a TikTok photo
+  post of finished slide images supplied through the page's vault pool with a
+  silent carrier mp4. The Lab makes nothing for it: its executor
+  `pool-photo-carousel` is the file `recipes/executors/pool-photo-carousel.v1.json`
+  (the sha256 is the version), not a Syzygy renderer. Its capability is
+  `maxQuantity: 0` with `pool_supplied` on every page, listed or not, before
+  and after registration; job creation answers 409 `recipe_executor_unavailable`.
+  Only a listed pool-supplied page can save its recipe.
 - Registered slideshow capabilities report `material_profile_missing` when a
   structurally valid typed recipe has no matching commissioned material profile
   for its format, engine, page intent and demand, without reading the live
@@ -1292,6 +1300,11 @@
 - Run `pytest -q tests/test_managed_photo_reservations.py tests/test_control_plane_image_video_execution.py tests/test_job_store_compaction.py`
   for authenticated photo holds, exact replay, concurrent legacy planning,
   exhaustion, archived reservations, and the two-failure photo-job cooldown.
+- Run `pytest -q tests/test_artist_carousel_format.py tests/test_content_format_contracts.py tests/test_no_silent_zero_plan.py`
+  for the pool-only photo carousel format: both registries and the
+  format-contracts read against the vendored Worker validator, page admission,
+  a zero capability with a named reason on listed and unlisted pages, refused
+  job creation with no Syzygy call, and the listed page's library-free Dossier.
 - Run `pytest -q tests/test_pool_bootstrap_capabilities.py tests/test_pool_supplied_pages.py`
   for pool slideshow discovery, registered recipe priority, the real HTTP
   registry and job snapshot path, and unlisted page capacity.

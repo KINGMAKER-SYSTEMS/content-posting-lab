@@ -1885,3 +1885,36 @@ worktree: codex/good-boy-glass-replacement-lab
 The registered Glass Signal architecture account is now `acct:user2524162424686`.
 Its exact pool recipe uses reviewed inventory and an empty caption selection.
 The retired account has neither the pool entry nor the captionless exception.
+time:      [13:09] [11-30-26]
+agent:     [claude] [fable 5.2]
+worktree:  artist-carousel-format
+type:      [feature-request]
+area:      [backend]
+
+Registered `artist-carousel` (niche `Artist Carousel`, engine `sourced_image`) in
+both registries so the Worker and the phone poster can post a TikTok photo
+carousel for artist pages: two finished slide images on one sound. The slides
+are supplied through the page's vault pool with a silent 1080x1920 carrier mp4,
+which is why the entry is a truthful `video/mp4` format; the Lab makes nothing
+for it. Its executor is `pool-photo-carousel`, the new file
+`recipes/executors/pool-photo-carousel.v1.json` whose sha256 is the version; it
+says what a pool item is (2 to 3 JPEG or PNG slides, 8 MiB each, 24 MiB in all,
+poster capability `photo_carousel_v1`). No loader required the Syzygy executor
+id, and `resolve_slideshow_recipe` already refuses any other, so no render can
+start. One behaviour change in `routers/control_plane.py`: capabilities answer
+`maxQuantity: 0` with `pool_supplied` for this format on every page, listed or
+not, before and after registration (`_POOL_ONLY_FORMATS`). Without it an
+unlisted page was offered the registry ceiling of 1, and a page taken off the
+list answered an empty capabilities list. Job creation answers 409
+`recipe_executor_unavailable`; only a listed pool-supplied page can save the
+recipe, and its Dossier needs no Lab image library. No page was added to the
+pool-supplied list. New `tests/test_artist_carousel_format.py` (18 tests, four
+failed before the router change) checks the format-contracts read and both
+Dossier catalogs against the vendored Worker validator. Updated the slug sets,
+the two legacy hash removal lists, the registry hash in the Scrambler golden
+check, the zero-plan sweep row and the bootstrap scaffold. Full suite under
+Python 3.13: 8646 passed, 26 skipped, 4 failed; the same 4 fail on main
+09681e90 (`test_dossier_ingredients` unused-provider, two
+`test_generation_moderation_retry` christmas-pov cases, one
+`test_offline_guard` case). Local branch only: not pushed, no PR, no deployment.
+_________________________________________________________________________________

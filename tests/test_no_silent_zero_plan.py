@@ -94,6 +94,9 @@ SWEEP = {
     "outfit-faceless": ("pool", True, reasons.POOL_SUPPLIED),
     "flower-morph": ("pool", True, reasons.POOL_SUPPLIED),
     "glass-architecture": ("pool", True, reasons.POOL_SUPPLIED),
+    # A photo carousel is supplied finished too: slide images and a carrier
+    # clip. The Lab makes none on any page, listed or not.
+    "artist-carousel": ("pool", True, reasons.POOL_SUPPLIED),
     # ai_video generation: prompts reserve only while jobs are in flight, so a
     # zero clears when those finish (not terminal by design).
     "boat-lake": ("generated", False, reasons.PROMPT_INVENTORY_EXHAUSTED),

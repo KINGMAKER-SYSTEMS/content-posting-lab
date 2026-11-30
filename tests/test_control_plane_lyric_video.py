@@ -98,6 +98,7 @@ def test_legacy_authority_maps_match_reviewed_burnt_retirement(filename, key, ex
         "lyric-video", "image-video", "single-image-video", "meme",
         "coffee-slideshow", "pov-seasonal",
         "outfit-faceless", "flower-morph", "glass-architecture",
+        "artist-carousel",
     ):
         current.pop(slug)
     encoded = json.dumps(current, sort_keys=True, separators=(",", ":"),
