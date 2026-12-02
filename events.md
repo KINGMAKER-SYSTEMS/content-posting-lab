@@ -1918,24 +1918,3 @@ Python 3.13: 8646 passed, 26 skipped, 4 failed; the same 4 fail on main
 `test_generation_moderation_retry` christmas-pov cases, one
 `test_offline_guard` case). Local branch only: not pushed, no PR, no deployment.
 _________________________________________________________________________________
-
-time: [2026-12-01]
-agent: [ocean-codex] [Ocean openai-codex/gpt-6.1-sol]
-worktree: [factory/455-setting-app-api-key-breaks-most-d52315]
-type: [bugfix]: #455 authenticate SPA API requests
-area: [frontend]: API helper, SPA callers, lint and keyed smoke coverage
-
-Added fetchApiResponse, using withApiKey while preserving raw Response handling
-for status checks, blobs and polling. Migrated direct fetch(apiUrl(...)) calls
-throughout the SPA, including Editor Bay and cookie controls. Authenticated the
-Pages helper, Clipper download-all and local streaming-upload XHR; direct R2
-uploads remain unkeyed. Added an ESLint guard and its regression test, raw-response
-helper tests, and an isolated Playwright configuration with VITE_APP_API_KEY set
-and key-enforcing API fixtures (not a live backend integration).
-Verification from frontend/: NODE_OPTIONS=--no-experimental-webstorage npm test
-(57 passed; Node's experimental webstorage otherwise shadows jsdom localStorage),
-npm run test:e2e -- --config playwright.api-key.config.ts (1 passed), and
-npm run build (passed, existing bundle-size warning). npm run lint reports
-28 errors and 2 warnings in existing rules, unrelated to request authentication.
-No deployment, issue edits, push or PR actions.
-_________________________________________________________________________________
