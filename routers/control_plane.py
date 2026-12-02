@@ -48,7 +48,6 @@ import weakref
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
-import hmac
 import json
 import logging
 import math
@@ -1408,15 +1407,7 @@ async def refresh_roster_snapshot(
     """
     if not x_rt_lane or not LANE_RE.match(x_rt_lane):
         raise HTTPException(status_code=400, detail="X-RT-Lane header is required")
-    expected_token = os.getenv("CONTROL_PLANE_TOKEN", "")
-    supplied_token = (
-        authorization.removeprefix("Bearer ").strip()
-        if isinstance(authorization, str) else ""
-    )
-    if not expected_token:
-        raise HTTPException(status_code=503, detail="Control-plane refresh is not configured")
-    if not hmac.compare_digest(supplied_token, expected_token):
-        raise HTTPException(status_code=401, detail="Invalid control-plane token")
+    require_control_plane_bearer(authorization)
 
     from services.notion_pages import is_configured, sync_into_roster
 
@@ -7808,7 +7799,7 @@ def job_download(job_id: str, index: int, token: str = "") -> FileResponse:
     job = _get_job_or_404(job_id)
     # The token is the download credential: unguessable, per-job, and the
     # only thing standing between a clip URL and the open internet.
-    if not token or not _secrets.compare_digest(token, job["token"]):
+    if not token or not _secrets.compare_digest(token.encode("utf-8"), job["token"].encode("utf-8")):
         raise HTTPException(status_code=403, detail="invalid download token")
     if index < 0 or index >= len(job["clips"]):
         raise HTTPException(status_code=404, detail="artifact not found")
@@ -7827,7 +7818,7 @@ def job_download(job_id: str, index: int, token: str = "") -> FileResponse:
 @router.get("/v1/jobs/{job_id}/thumbnail/{index}")
 def job_thumbnail(job_id: str, index: int, token: str = "") -> FileResponse:
     job = _get_job_or_404(job_id)
-    if not token or not _secrets.compare_digest(token, job["token"]):
+    if not token or not _secrets.compare_digest(token.encode("utf-8"), job["token"].encode("utf-8")):
         raise HTTPException(status_code=403, detail="invalid download token")
     if index < 0 or index >= len(job["clips"]):
         raise HTTPException(status_code=404, detail="thumbnail not found")
