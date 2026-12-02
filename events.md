@@ -1918,3 +1918,19 @@ Python 3.13: 8646 passed, 26 skipped, 4 failed; the same 4 fail on main
 `test_generation_moderation_retry` christmas-pov cases, one
 `test_offline_guard` case). Local branch only: not pushed, no PR, no deployment.
 _________________________________________________________________________________
+
+## 2026-12-02 — Factory #478 CI retry: synchronize feed reader observation
+
+agent: ocean-codex (Ocean openai-codex/gpt-6.1-sol)
+worktree: factory/478-abn-competitor-intel-is-never-re-2c937d
+
+The new CI failure in `test_concurrent_read_during_replace_never_sees_bad_pair`
+checked the reader event immediately after joining the writer, before the reader
+necessarily ran after the final rename. Use the existing event's bounded wait
+before reader shutdown; retain the full-file and pair-integrity assertions.
+No production code, CI gates or known-failure allowances changed.
+
+Verification: `pytest -q tests/test_feed_snapshot_eligibility.py tests/test_scrambler_feed_pull.py tests/test_scrambler_feed_pull_producer.py tests/test_scrambler_feed_sync.py tests/test_abn_factory_competitors.py tests/test_abn_competitors.py`
+— 70 passed. The failing test passed 20 consecutive isolated runs.
+`pytest -q tests/test_static_path_confinement.py` — 12 passed.
+`git diff --check` — passed. Full offline suite not rerun locally.
