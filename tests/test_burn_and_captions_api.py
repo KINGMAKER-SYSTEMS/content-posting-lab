@@ -859,7 +859,7 @@ def test_caption_ws_clamps_max_videos(monkeypatch, sync_client):
 
 
 def test_caption_ws_ignores_unknown_actions(monkeypatch, sync_client):
-    """A non-`start` message is a no-op — the handler keeps listening and never
+    """An unknown action is a no-op — the handler keeps listening and never
     dispatches the pipeline."""
     async def fake_pipeline(*a, **k):  # pragma: no cover
         raise AssertionError("pipeline must not run for unknown actions")
@@ -867,7 +867,7 @@ def test_caption_ws_ignores_unknown_actions(monkeypatch, sync_client):
     monkeypatch.setattr(captions_router, "_run_pipeline", fake_pipeline)
 
     with sync_client.websocket_connect("/api/captions/ws/job-ws-3") as ws:
-        ws.send_json({"action": "ping"})
+        ws.send_json({"action": "unknown"})
         # Follow with a real start to prove the socket is still alive.
         captured = {}
 

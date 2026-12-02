@@ -11,7 +11,7 @@ import {
   WarningIcon,
   ArrowsClockwiseIcon,
 } from '@phosphor-icons/react';
-import { apiUrl } from '../lib/api';
+import { fetchApiResponse } from '../lib/api';
 import { useWorkflowStore } from '../stores/workflowStore';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -38,7 +38,7 @@ export function PipelineWorkspacePage() {
     if (!integrationId) return;
     setLoading(true);
     try {
-      const resp = await fetch(apiUrl(`/api/pipeline/${encodeURIComponent(integrationId)}/workspace`));
+      const resp = await fetchApiResponse(`/api/pipeline/${encodeURIComponent(integrationId)}/workspace`);
       if (!resp.ok) {
         const text = await resp.text();
         throw new Error(text || `Request failed (${resp.status})`);
@@ -62,8 +62,8 @@ export function PipelineWorkspacePage() {
     setUploadProgress({ name: file.name, pct: 0 });
     try {
       // Step 1: get presigned PUT URL
-      const presignResp = await fetch(
-        apiUrl(`/api/pipeline/${encodeURIComponent(integrationId)}/upload-presign`),
+      const presignResp = await fetchApiResponse(
+        `/api/pipeline/${encodeURIComponent(integrationId)}/upload-presign`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -111,8 +111,8 @@ export function PipelineWorkspacePage() {
     if (!integrationId) return;
     setForwarding(obj.key);
     try {
-      const resp = await fetch(
-        apiUrl(`/api/pipeline/${encodeURIComponent(integrationId)}/forward-to-topic`),
+      const resp = await fetchApiResponse(
+        `/api/pipeline/${encodeURIComponent(integrationId)}/forward-to-topic`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

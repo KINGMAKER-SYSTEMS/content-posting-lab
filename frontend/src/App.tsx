@@ -15,7 +15,7 @@ import { BrandLogo } from './components/BrandLogo';
 import { useTheme } from './components/ThemeProvider';
 import { useWorkflowStore } from './stores/workflowStore';
 import { type HealthResponse, type Project, type ProjectListResponse } from './types/api';
-import { apiUrl } from './lib/api';
+import { fetchApiResponse } from './lib/api';
 import { Badge } from '@/components/ui/badge';
 
 interface HealthBannerItem {
@@ -38,6 +38,7 @@ function AppShell() {
     setActiveProjectName,
     updateProjectStats,
     addNotification,
+    setProfileListingAvailable,
   } = useWorkflowStore();
 
   const [projects, setProjects] = useState<Project[]>([]);
@@ -72,7 +73,7 @@ function AppShell() {
 
   const fetchProjects = useCallback(async () => {
     try {
-      const response = await fetch(apiUrl('/api/projects'));
+      const response = await fetchApiResponse('/api/projects');
       if (!response.ok) throw new Error(`Failed to load projects (${response.status})`);
       const payload = (await response.json()) as ProjectListResponse;
       const list = payload.projects ?? [];
@@ -87,12 +88,22 @@ function AppShell() {
 
   const fetchHealth = useCallback(async () => {
     try {
-      const response = await fetch(apiUrl('/api/health'));
+      const response = await fetchApiResponse('/api/health');
       if (!response.ok) throw new Error(`Health check failed (${response.status})`);
       const payload = (await response.json()) as HealthResponse;
       const items: HealthBannerItem[] = [];
       if (!payload.ffmpeg) items.push({ id: 'ffmpeg', tone: 'warn', message: 'ffmpeg not found - generation and burn jobs will fail.' });
       if (!payload.ytdlp) items.push({ id: 'ytdlp', tone: 'warn', message: 'yt-dlp not found - caption scraping will fail.' });
+      // Absent capabilities means an older backend: keep the UI permissive
+      // rather than hiding a working scrape form.
+      setProfileListingAvailable(payload.capabilities?.profile_listing !== false);
+      if (payload.capabilities?.profile_listing === false) {
+        items.push({
+          id: 'profile-listing',
+          tone: 'warn',
+          message: 'Profile listing is unavailable on this deployment - TikTok profile scraping is disabled (Playwright fallback not installed).',
+        });
+      }
       const providerCount = Object.values(payload.providers || {}).filter(Boolean).length;
       if (providerCount === 0) items.push({ id: 'providers', tone: 'info', message: 'No video providers configured. Add API keys to .env to enable generation.' });
       setHealthItems(items);
@@ -127,7 +138,7 @@ function AppShell() {
     let cancelled = false;
     const refresh = async () => {
       try {
-        const resp = await fetch(apiUrl('/api/pipeline/stages'));
+        const resp = await fetchApiResponse('/api/pipeline/stages');
         if (!resp.ok) return;
         const data = await resp.json();
         if (cancelled) return;
@@ -205,7 +216,7 @@ function AppShell() {
                   const trimmed = name.trim();
                   if (!trimmed) return;
                   try {
-                    const response = await fetch(apiUrl('/api/projects'), {
+                    const response = await fetchApiResponse('/api/projects', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ name: trimmed }),
