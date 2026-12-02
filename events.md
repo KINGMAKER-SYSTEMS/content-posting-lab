@@ -1918,3 +1918,16 @@ Python 3.13: 8646 passed, 26 skipped, 4 failed; the same 4 fail on main
 `test_generation_moderation_retry` christmas-pov cases, one
 `test_offline_guard` case). Local branch only: not pushed, no PR, no deployment.
 _________________________________________________________________________________
+time:      [00:20] [02-12-26]
+agent:     [codex] [codex]
+worktree:  factory/471-source-imports-run-without-conte-96eb14
+type:      [bug report]
+area:      [backend]
+
+Source-import admission now requires a valid public artifact origin before creating
+or restarting a job, and the example environment lists both required settings.
+The source-import and job-store regression command passed 116 tests. `make test`
+encountered sandbox socket failures and concurrent-load performance failures and
+was interrupted; browser tests cannot bind the local server in this sandbox.
+Frontend unit tests passed 54 tests under Node 22 with one worker.
+_________________________________________________________________________________

@@ -947,7 +947,8 @@
   hashes, byte counts, and media facts. An input already matching that exact
   refillable contract is retained byte-for-byte without another encode.
   Source-import artifact URLs use only the
-  configured `CONTENT_LAB_PUBLIC_ORIGIN`; the separate
+  configured `CONTENT_LAB_PUBLIC_ORIGIN`, which must be a bare HTTPS origin
+  before intake can create or restart a job; the separate
   `CONTENT_LAB_CONTROL_PLANE_ORIGIN` remains the authority for reading page-vault
   media from Control Plane. Source imports try public downloads first; only an
   exact YouTube host's authentication refusal may use a private copy of the
