@@ -20,11 +20,17 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Tool check (ffmpeg ships on the runner image)
-        run: ffmpeg -version | head -1
+      - name: ffmpeg
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo timeout 240 apt-get install -y --no-install-recommends -o Acquire::Retries=3 ffmpeg
+          fi
+          ffmpeg -version | head -1
       - name: Install Python deps
         run: |
           python -m pip install -q uv
