@@ -491,6 +491,12 @@
   Missing artifacts and absent/null optional thumbnails remain supported. Keep
   missing-list legacy behavior, current newest/old probe fairness and backoff,
   job/probe caps, private checkpoints and active recovery masters protected.
+  The `CONTENT_LAB_MEDIA_RETENTION=off` kill switch is checked by every entry
+  point, not just the scheduler tick: the watcher remedy route
+  `POST /api/control-plane/v1/media-retention/remedy` still revives dead
+  compaction/retention threads but skips its forced floor pass and answers
+  `paused: true` with no `summary`, so the Lab adds no Control Plane D1 reads
+  and deletes nothing while the operator holds the switch off.
 - Advertised origin recipes describe the active render lane's actual loop draw:
   Scrambler uses `split_swap`, Layer B uses `loop_swap`. Preserve default-off
   origin advertising, nonloop null metadata and existing treatment receipts.
