@@ -1918,18 +1918,3 @@ Python 3.13: 8646 passed, 26 skipped, 4 failed; the same 4 fail on main
 `test_generation_moderation_retry` christmas-pov cases, one
 `test_offline_guard` case). Local branch only: not pushed, no PR, no deployment.
 _________________________________________________________________________________
-
-time: [00:42] [02-12-26]
-agent: [codex] [codex]
-worktree: [factory/469-three-control-plane-credential-c-d4136d]
-type: [bug report]
-area: [backend]
-
-Roster refresh now uses the shared Bearer check, and job download and thumbnail
-credentials are compared as UTF-8 bytes. Route tests cover non-ASCII invalid
-credentials, bare roster tokens, and valid artifact tokens (47 passed).
-The full make test run was interrupted after 1,487 passed and 12 failed:
-10 socket-bind permission failures and two performance-threshold failures.
-Frontend unit tests passed with Node local storage configured; Playwright could
-not bind its local server in the sandbox.
-_________________________________________________________________________________
