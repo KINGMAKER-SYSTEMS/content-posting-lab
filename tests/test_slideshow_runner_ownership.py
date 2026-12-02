@@ -295,7 +295,7 @@ async def test_queued_callback_cannot_adopt_replaced_attempt(lab, monkeypatch):
                            headers=headers('ownership-stale-callback'))
     job_id = response.json()['jobId']
     calls = _fake_syzygy_boundary(monkeypatch, library)
-    ORIGINAL_START(job_id)
+    ORIGINAL_START(job_id, cp._get_job_or_404(job_id)["slideshowAttemptId"])
     task = cp._syzygy_slideshow_tasks[job_id]
     cp._update_job(job_id, slideshowAttemptId='replacement-attempt')
     await asyncio.wait_for(task, timeout=10)

@@ -61,7 +61,7 @@ def lab(monkeypatch, tmp_path):
     monkeypatch.setattr(cp, "_generation_root", lambda: generation_root)
     monkeypatch.setattr(cp, "validate_source_url", lambda value: value)
     started: list[str] = []
-    monkeypatch.setattr(cp, "_start_page_source_import", started.append)
+    monkeypatch.setattr(cp, "_start_page_source_import", lambda job_id, attempt_id: started.append(job_id))
     app = FastAPI()
     app.include_router(cp.router, prefix="/api/control-plane")
     return TestClient(app), intent, revision, started
@@ -247,8 +247,8 @@ def test_expired_live_import_is_cancelled_and_joined_before_retry_uses_new_root(
             cancelled.set()
             raise
 
-    def start_owned_import(job_id):
-        task = asyncio.create_task(cp._run_page_source_import(job_id))
+    def start_owned_import(job_id, attempt_id):
+        task = asyncio.create_task(cp._run_page_source_import(job_id, attempt_id))
         cp._source_import_tasks[job_id] = task
         task.add_done_callback(
             lambda completed: (
@@ -289,7 +289,7 @@ def test_expired_live_import_is_cancelled_and_joined_before_retry_uses_new_root(
         assert not root.exists()
 
         restarted = []
-        monkeypatch.setattr(cp, "_start_page_source_import", restarted.append)
+        monkeypatch.setattr(cp, "_start_page_source_import", lambda job_id, attempt_id: restarted.append(job_id))
         retry = client.post(
             "/api/control-plane/v1/source-imports",
             headers=HEADERS,

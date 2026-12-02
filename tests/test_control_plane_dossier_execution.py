@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import threading
 
 import pytest
 from fastapi import FastAPI
@@ -138,7 +139,7 @@ def lab(monkeypatch, tmp_path):
     monkeypatch.setattr(cp, "_start_dossier_generation", started.append)
     monkeypatch.setattr(
         cp, "_start_truck_master_recovery",
-        lambda job_id: started.append(f"recovery:{job_id}"),
+        lambda job_id, attempt_id: started.append(f"recovery:{job_id}"),
     )
 
     app = FastAPI()
@@ -1896,3 +1897,49 @@ def test_create_and_lookup_preserve_invalid_identity_refusals(lab, overrides):
         assert response.status_code == 400
     assert not cp._jobs_path().exists()
     assert started == []
+
+
+@pytest.mark.asyncio
+async def test_create_job_store_transaction_does_not_block_loop_and_survives_cancellation(lab, monkeypatch):
+    _, _, started = lab
+    entered = threading.Event()
+    release = threading.Event()
+    original_load = cp._load_jobs
+    original_save = cp._save_jobs
+    threads = []
+
+    def blocked_load():
+        threads.append(threading.get_ident())
+        entered.set()
+        if not release.wait(5):
+            raise TimeoutError("test did not release the job store")
+        return original_load()
+
+    def recorded_save(store):
+        threads.append(threading.get_ident())
+        return original_save(store)
+
+    monkeypatch.setattr(cp, "_load_jobs", blocked_load)
+    monkeypatch.setattr(cp, "_save_jobs", recorded_save)
+    loop_thread = threading.get_ident()
+    task = asyncio.create_task(cp._create_job_impl(
+        None, PAGE_ID, recipes.LANE, "create-thread-cancel-0001",
+        f"Bearer {TOKEN}", job_body(),
+    ))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        # The loop remains responsive while the store is blocked. Cancellation
+        # cannot strand the durable queued job once the transaction commits.
+        assert not task.done()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+    for _ in range(200):
+        if started:
+            break
+        await asyncio.sleep(0.01)
+    assert len(started) == 1
+    assert len(threads) >= 2 and all(t != loop_thread for t in threads)
+    assert original_load()["jobs"][started[0]]["status"] == "queued"

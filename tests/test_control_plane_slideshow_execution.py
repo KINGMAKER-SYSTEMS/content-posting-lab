@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -196,7 +197,7 @@ def lab(monkeypatch, tmp_path):
     )
     bind_current_intent(monkeypatch, cp, intent, revision)
     started = []
-    monkeypatch.setattr(cp, "_start_syzygy_slideshow", started.append)
+    monkeypatch.setattr(cp, "_start_syzygy_slideshow", lambda job_id, attempt_id: started.append(job_id))
 
     async def fake_thumbnail(job_root, video, index):
         target = job_root / "thumbnails" / f"{index:04d}.jpg"
@@ -919,3 +920,36 @@ async def test_cancelled_runner_fails_the_job_and_releases_its_reservation(
     assert cp._slideshow_unavailable_signatures(
         cp._load_jobs(), recipe, PAGE_ID,
     ) == set()
+
+
+@pytest.mark.asyncio
+async def test_slideshow_replay_store_load_does_not_block_loop(lab, monkeypatch):
+    client, _, started, _, payload = lab
+    key = "slideshow-threaded-replay-0001"
+    body = job_body(1, payload)
+    first = client.post("/api/control-plane/v1/jobs", json=body, headers=headers(key))
+    assert first.status_code == 200
+    entered, release = threading.Event(), threading.Event()
+    original_load = cp._load_jobs
+    loop_thread = threading.get_ident()
+    load_threads = []
+
+    def blocked_load():
+        load_threads.append(threading.get_ident())
+        entered.set()
+        if not release.wait(5):
+            raise TimeoutError("test did not release the job store")
+        return original_load()
+
+    monkeypatch.setattr(cp, "_load_jobs", blocked_load)
+    task = asyncio.create_task(cp._create_job_impl(
+        None, PAGE_ID, recipes.LANE, key, f"Bearer {TOKEN}", body,
+    ))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert not task.done()
+    finally:
+        release.set()
+    assert await asyncio.wait_for(task, 3) == first.json()
+    assert load_threads and all(t != loop_thread for t in load_threads)
+    assert started == [first.json()["jobId"]]

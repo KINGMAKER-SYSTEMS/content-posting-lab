@@ -771,7 +771,7 @@ def test_archived_idempotency_key_rejected_by_source_import(
     monkeypatch.setattr(cp, "load_format_contracts", lambda: ({"test-format": contract}, "h"))
     monkeypatch.setattr(cp, "load_engine_registry", lambda: ({"test-format": profile}, "h"))
     monkeypatch.setattr(cp, "_generation_root", lambda: tmp_path / "generation")
-    monkeypatch.setattr(cp, "_start_page_source_import", lambda _job_id: None)
+    monkeypatch.setattr(cp, "_start_page_source_import", lambda _job_id, _attempt_id: None)
 
     with pytest.raises(HTTPException) as raised:
         asyncio.run(cp.create_source_import(

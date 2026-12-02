@@ -1918,3 +1918,17 @@ Python 3.13: 8646 passed, 26 skipped, 4 failed; the same 4 fail on main
 `test_generation_moderation_retry` christmas-pov cases, one
 `test_offline_guard` case). Local branch only: not pushed, no PR, no deployment.
 _________________________________________________________________________________
+time:      [01:16] [12-02-26]
+agent:     [codex] [codex]
+worktree:  [factory/468-job-status-job-creation-and-job-f27e12]
+type:      [refactor]
+area:      [backend]
+
+Moved Control Plane job-store reads, creation transactions and status recovery off
+the event loop. Status polling uses the signature-checked read snapshot; runner
+launches retain their committed attempt identities and survive request cancellation.
+Focused status and runner loop checks passed (11 tests); creation and ownership
+regressions also passed. `make test` was interrupted after 1,487 passes and 12
+failures: ten localhost bind refusals and two timing benchmarks under concurrent
+load. Frontend unit tests passed with Node's local-storage option; Playwright
+could not bind its local web server in the sandbox.

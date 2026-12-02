@@ -3565,7 +3565,8 @@ async def _cached_source_master(page_id: str, master: Any, job_id: str) -> Path:
     target = cache_root / f"{master.sha256}.mp4"
     lock = _source_cache_locks.setdefault(master.sha256, asyncio.Lock())
     async with lock:
-        pinned = _source_dna_active_master_hashes() | source_dna_master_hashes() | {master.sha256}
+        pinned = (await asyncio.to_thread(_source_dna_active_master_hashes)
+                  | await asyncio.to_thread(source_dna_master_hashes) | {master.sha256})
         if (
             target.is_file()
             and target.stat().st_size == master.bytes
@@ -3674,11 +3675,11 @@ def _validated_provider_candidates(entry: dict[str, Any], crop_mode: Any) -> lis
 
 
 async def _run_dossier_generation(job_id: str) -> None:
-    _get_job_or_404(job_id)  # Validate the id before deriving a lock filename.
+    await asyncio.to_thread(_get_job_or_404, job_id)  # Validate before deriving a lock filename.
     with runner_lock(_jobs_path(), job_id) as acquired:
         if not acquired:
             return  # Another live runtime still owns this exact provider work.
-        job = _get_job_or_404(job_id)
+        job = await asyncio.to_thread(_get_job_or_404, job_id)
         if job.get("status") not in GENERATION_ACTIVE_STATUSES:
             return
         await asyncio.to_thread(_update_job, job_id, runtimeId=_GENERATION_RUNTIME_ID)
@@ -3686,7 +3687,7 @@ async def _run_dossier_generation(job_id: str) -> None:
 
 
 async def _run_owned_dossier_generation(job_id: str) -> None:
-    job = _get_job_or_404(job_id)
+    job = await asyncio.to_thread(_get_job_or_404, job_id)
     if not _job_matches_current_master_pages(job):
         await asyncio.to_thread(_update_job,
             job_id,
@@ -4267,7 +4268,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                     manifest["generatedStill"] = _generated_manifest(job_root, provider_image)
                 if not _job_matches_current_master_pages(job):
                     raise RuntimeError("master_pages_strategy_changed")
-                _claim_unique_generated_clip(job_id, manifest)
+                await _settle_source_call(_claim_unique_generated_clip, job_id, manifest)
                 manifests.append(manifest)
             provider_calls_completed += 1
             completed_calls.append(call_index)
@@ -4420,13 +4421,13 @@ _TRUCK_RECOVERY_ATTEMPT_UNSET = object()
 
 async def _run_truck_master_recovery(job_id: str, expected_attempt: Any = _TRUCK_RECOVERY_ATTEMPT_UNSET,
                                      expected_runtime: Any = _TRUCK_RECOVERY_ATTEMPT_UNSET) -> None:
-    initial = _get_job_or_404(job_id)
+    initial = await asyncio.to_thread(_get_job_or_404, job_id)
     attempt = initial.get("truckRecoveryAttemptId") if expected_attempt is _TRUCK_RECOVERY_ATTEMPT_UNSET else expected_attempt
     runtime = _GENERATION_RUNTIME_ID if expected_runtime is _TRUCK_RECOVERY_ATTEMPT_UNSET else expected_runtime
     with runner_lock(_jobs_path(), job_id) as acquired:
         if not acquired:
             return
-        current = _get_job_or_404(job_id)
+        current = await asyncio.to_thread(_get_job_or_404, job_id)
         if (not _has_truck_recovery_claim(current) or current.get("sourceKind") != "truck_master_recovery"
                 or current.get("truckRecoveryAttemptId") != attempt or current.get("runtimeId") != runtime
                 or current.get("status") not in GENERATION_ACTIVE_STATUSES):
@@ -4451,7 +4452,7 @@ async def _run_owned_truck_master_recovery(job_id: str, attempt: str, runtime: s
     lets the existing Control Plane replenishment transaction download, hash,
     admit, scan and approve the results without a parallel write path.
     """
-    job = _get_job_or_404(job_id)
+    job = await asyncio.to_thread(_get_job_or_404, job_id)
     if not _job_matches_current_master_pages(job):
         await _settle_source_call(_update_truck_recovery_job, job_id, attempt, runtime,
             status="failed",
@@ -4769,11 +4770,11 @@ _scrambler_page_gates = weakref.WeakValueDictionary()
 
 async def _run_dossier_source(job_id: str) -> None:
     """Hold the source job claim until its reserved cuts are terminal."""
-    _get_job_or_404(job_id)  # Validate before deriving a lock filename.
+    await asyncio.to_thread(_get_job_or_404, job_id)  # Validate before deriving a lock filename.
     with runner_lock(_jobs_path(), job_id) as acquired:
         if not acquired:
             return
-        job = _get_job_or_404(job_id)
+        job = await asyncio.to_thread(_get_job_or_404, job_id)
         if job.get("status") not in GENERATION_ACTIVE_STATUSES:
             return
         await _run_owned_dossier_source(job_id)
@@ -4806,7 +4807,7 @@ async def _scrambler_source_cleanup(job_id: str, job: dict):
 
 async def _run_owned_dossier_source(job_id: str) -> None:
     """Hold acquired page ownership through execution AND settled cleanup."""
-    job = _get_job_or_404(job_id)
+    job = await asyncio.to_thread(_get_job_or_404, job_id)
     scramble = any(isinstance(cut, dict) and isinstance(cut.get("scrambler"), dict)
                    for cut in job.get("sourceCuts", ()) or ())
     if not scramble:
@@ -4838,7 +4839,7 @@ async def _run_owned_dossier_source(job_id: str) -> None:
 
 async def _run_dossier_source_inner(job_id: str) -> None:
     """Cut unique windows from one page's immutable source DNA."""
-    job = _get_job_or_404(job_id)
+    job = await asyncio.to_thread(_get_job_or_404, job_id)
     if not _job_matches_current_master_pages(job):
         await _settle_source_update(
             job_id,
@@ -5489,13 +5490,13 @@ _SLIDESHOW_ATTEMPT_UNSET = object()
 
 async def _run_syzygy_slideshow(job_id: str, expected_attempt: Any = _SLIDESHOW_ATTEMPT_UNSET,
                                   expected_runtime: Any = _SLIDESHOW_ATTEMPT_UNSET) -> None:
-    initial = _get_job_or_404(job_id)
+    initial = await asyncio.to_thread(_get_job_or_404, job_id)
     attempt = initial.get("slideshowAttemptId") if expected_attempt is _SLIDESHOW_ATTEMPT_UNSET else expected_attempt
     runtime = _GENERATION_RUNTIME_ID if expected_runtime is _SLIDESHOW_ATTEMPT_UNSET else expected_runtime
     with runner_lock(_jobs_path(), job_id) as acquired:
         if not acquired:
             return
-        current = _get_job_or_404(job_id)
+        current = await asyncio.to_thread(_get_job_or_404, job_id)
         if (not _has_slideshow_runner_claim(current) or current.get("sourceKind") != "syzygy_slideshow"
                 or current.get("slideshowAttemptId") != attempt or current.get("runtimeId") != runtime
                 or current.get("status") not in GENERATION_ACTIVE_STATUSES):
@@ -5513,7 +5514,7 @@ async def _run_syzygy_slideshow(job_id: str, expected_attempt: Any = _SLIDESHOW_
 
 async def _run_owned_syzygy_slideshow(job_id: str, attempt: str, runtime: str) -> None:
     """Render reserved Syzygy plans under one page's locked recipe."""
-    job = _get_job_or_404(job_id)
+    job = await asyncio.to_thread(_get_job_or_404, job_id)
     if not _job_matches_current_master_pages(job):
         await _settle_source_call(_update_slideshow_job, job_id, attempt, runtime,
             status="failed",
@@ -5797,7 +5798,7 @@ async def _run_owned_syzygy_slideshow(job_id: str, attempt: str, runtime: str) -
             manifest["thumbnail"] = await _thumbnail_manifest(
                 job_root, destination, len(manifests),
             )
-            _claim_unique_slideshow_clip(job_id, manifest, signature, attempt, runtime)
+            await _settle_source_call(_claim_unique_slideshow_clip, job_id, manifest, signature, attempt, runtime)
             manifests.append(manifest)
             if await _settle_source_call(_update_slideshow_job, job_id, attempt, runtime,
                     progress=int(((index + 1) / len(plans)) * 100)) is None:
@@ -5837,12 +5838,12 @@ _IMPORT_ATTEMPT_UNSET = object()
 
 
 async def _run_page_source_import(job_id: str, expected_attempt: Any = _IMPORT_ATTEMPT_UNSET) -> None:
-    job = _get_job_or_404(job_id)
+    job = await asyncio.to_thread(_get_job_or_404, job_id)
     attempt_id = job.get("sourceImportAttemptId") if expected_attempt is _IMPORT_ATTEMPT_UNSET else expected_attempt
     with runner_lock(_jobs_path(), job_id) as acquired:
         if not acquired:
             return
-        job = _get_job_or_404(job_id)
+        job = await asyncio.to_thread(_get_job_or_404, job_id)
         if (job.get("status") not in GENERATION_ACTIVE_STATUSES
                 or job.get("sourceImportAttemptId") != attempt_id
                 or job.get("runtimeId") != _GENERATION_RUNTIME_ID):
@@ -5851,7 +5852,7 @@ async def _run_page_source_import(job_id: str, expected_attempt: Any = _IMPORT_A
 
 
 async def _run_owned_page_source_import(job_id: str, attempt_id: str | None) -> None:
-    job = _get_job_or_404(job_id)
+    job = await asyncio.to_thread(_get_job_or_404, job_id)
     if not _job_matches_current_master_pages(job):
         await _settle_source_import_update(
             job_id, attempt_id,
@@ -6029,12 +6030,11 @@ def _start_dossier_source(job_id: str) -> None:
     task.add_done_callback(lambda _: _source_tasks.pop(job_id, None))
 
 
-def _start_truck_master_recovery(job_id: str) -> None:
+def _start_truck_master_recovery(job_id: str, attempt_id: str) -> None:
     current = _truck_recovery_tasks.get(job_id)
     if current is not None and not current.done():
         return
-    job = _get_job_or_404(job_id)
-    task = asyncio.create_task(_run_truck_master_recovery(job_id, job.get("truckRecoveryAttemptId"), _GENERATION_RUNTIME_ID))
+    task = asyncio.create_task(_run_truck_master_recovery(job_id, attempt_id, _GENERATION_RUNTIME_ID))
     _truck_recovery_tasks[job_id] = task
     task.add_done_callback(lambda completed: _truck_recovery_tasks.pop(job_id, None)
                            if _truck_recovery_tasks.get(job_id) is completed else None)
@@ -6056,8 +6056,7 @@ async def _guarded_page_source_import(job_id: str, attempt_id: str | None) -> No
                 )
 
 
-def _start_page_source_import(job_id: str) -> None:
-    attempt_id = _get_job_or_404(job_id).get("sourceImportAttemptId")
+def _start_page_source_import(job_id: str, attempt_id: str | None) -> None:
     task = asyncio.create_task(_guarded_page_source_import(job_id, attempt_id))
     task._source_import_attempt_id = attempt_id
     _source_import_tasks[job_id] = task
@@ -6075,7 +6074,7 @@ async def _cancel_page_source_import(job_id: str, expected_attempt: str | None =
     task = _source_import_tasks.get(job_id)
     if task is None:
         return False
-    if (_get_job_or_404(job_id).get("sourceImportAttemptId") != expected_attempt
+    if ((await asyncio.to_thread(_get_job_or_404, job_id)).get("sourceImportAttemptId") != expected_attempt
             or getattr(task, "_source_import_attempt_id", expected_attempt) != expected_attempt):
         return False
     cancel_requested = task.cancel("source_import_runtime_restarted") if not task.done() else False
@@ -6089,13 +6088,11 @@ async def _cancel_page_source_import(job_id: str, expected_attempt: str | None =
     return cancel_requested
 
 
-def _start_syzygy_slideshow(job_id: str) -> None:
+def _start_syzygy_slideshow(job_id: str, attempt_id: str) -> None:
     current = _syzygy_slideshow_tasks.get(job_id)
     if current is not None and not current.done():
         return
-    job = _get_job_or_404(job_id)
-    attempt, runtime = job.get("slideshowAttemptId"), _GENERATION_RUNTIME_ID
-    task = asyncio.create_task(_run_syzygy_slideshow(job_id, attempt, runtime))
+    task = asyncio.create_task(_run_syzygy_slideshow(job_id, attempt_id, _GENERATION_RUNTIME_ID))
     _syzygy_slideshow_tasks[job_id] = task
     task.add_done_callback(
         lambda completed: _syzygy_slideshow_tasks.pop(job_id, None)
@@ -6186,140 +6183,150 @@ async def create_source_import(
     ).encode()).hexdigest()
     from contextlib import ExitStack
 
-    restart_existing = False
-    # Hold any acquired import claim through the retry transaction and root
-    # replacement. A queued old runner then sees the new attempt after locking.
-    with lock_for(_jobs_path()), ExitStack() as claim_stack:
-        store = _load_jobs()
-        existing_id = _idempotency_job_id(store, idempotency_key)
-        if existing_id and existing_id in store["jobs"]:
-            existing = store["jobs"][existing_id]
-            import_claimed = False
-            if (
-                existing.get("sourceKind") != "page_source_import"
-                or existing.get("sourceImportRequestHash") != fingerprint
-            ):
-                raise HTTPException(status_code=409, detail="idempotency key belongs to a different request")
-            if (
-                existing.get("status") in GENERATION_ACTIVE_STATUSES
-                and existing.get("runtimeId") != _GENERATION_RUNTIME_ID
-            ):
-                if not _has_source_import_claim(existing):
-                    return {"schema": RESPONSE_SCHEMA, "jobId": existing["jobId"], "status": existing["status"]}
-                import_claimed = claim_stack.enter_context(runner_lock(_jobs_path(), existing_id))
-                if not import_claimed:
-                    return {"schema": RESPONSE_SCHEMA, "jobId": existing["jobId"], "status": existing["status"]}
-                existing.update({
-                    "status": "failed",
-                    "error": "source_import_runtime_restarted",
-                    "completedAt": datetime.now(timezone.utc).isoformat(),
-                })
-            if (
-                existing.get("status") == "failed"
-                and existing.get("error") == "source_import_runtime_restarted"
-                and _has_source_import_claim(existing)
-            ):
-                if not import_claimed:
+    def commit_import():
+        restart_existing = False
+        # Hold any acquired import claim through the retry transaction and root
+        # replacement. A queued old runner then sees the new attempt after locking.
+        with lock_for(_jobs_path()), ExitStack() as claim_stack:
+            store = _load_jobs()
+            existing_id = _idempotency_job_id(store, idempotency_key)
+            if existing_id and existing_id in store["jobs"]:
+                existing = store["jobs"][existing_id]
+                import_claimed = False
+                if (
+                    existing.get("sourceKind") != "page_source_import"
+                    or existing.get("sourceImportRequestHash") != fingerprint
+                ):
+                    raise HTTPException(status_code=409, detail="idempotency key belongs to a different request")
+                if (
+                    existing.get("status") in GENERATION_ACTIVE_STATUSES
+                    and existing.get("runtimeId") != _GENERATION_RUNTIME_ID
+                ):
+                    if not _has_source_import_claim(existing):
+                        return {"schema": RESPONSE_SCHEMA, "jobId": existing["jobId"], "status": existing["status"]}
                     import_claimed = claim_stack.enter_context(runner_lock(_jobs_path(), existing_id))
                     if not import_claimed:
-                        raise HTTPException(status_code=409, detail="source import recovery is still finishing")
-                active_others = [
-                    row for row_id, row in store["jobs"].items()
-                    if row_id != existing_id
-                    and isinstance(row, dict)
+                        return {"schema": RESPONSE_SCHEMA, "jobId": existing["jobId"], "status": existing["status"]}
+                    existing.update({
+                        "status": "failed",
+                        "error": "source_import_runtime_restarted",
+                        "completedAt": datetime.now(timezone.utc).isoformat(),
+                    })
+                if (
+                    existing.get("status") == "failed"
+                    and existing.get("error") == "source_import_runtime_restarted"
+                    and _has_source_import_claim(existing)
+                ):
+                    if not import_claimed:
+                        import_claimed = claim_stack.enter_context(runner_lock(_jobs_path(), existing_id))
+                        if not import_claimed:
+                            raise HTTPException(status_code=409, detail="source import recovery is still finishing")
+                    active_others = [
+                        row for row_id, row in store["jobs"].items()
+                        if row_id != existing_id
+                        and isinstance(row, dict)
+                        and row.get("sourceKind") == "page_source_import"
+                        and row.get("status") in GENERATION_ACTIVE_STATUSES
+                    ]
+                    if any(row.get("pageId") == page_id for row in active_others):
+                        raise HTTPException(status_code=409, detail="source import is already active for this page")
+                    if len(active_others) >= MAX_CONCURRENT_SOURCE_IMPORTS:
+                        raise HTTPException(status_code=409, detail="source import capacity is currently full")
+                    job_id = existing["jobId"]
+                    parent = (_generation_root() / page_id / "source-imports" / job_id).resolve()
+                    previous_root = Path(existing.get("artifactRoot", "")).resolve()
+                    if previous_root not in (parent, parent / existing["sourceImportAttemptId"]):
+                        raise HTTPException(status_code=409, detail="source import artifact root is invalid")
+                    attempt_id = _secrets.token_hex(16)
+                    job_root = source_import_layout.attempt_root(parent, attempt_id, previous_root=previous_root)
+                    # Never clear a parent containing private historical attempts.
+                    # Flat phase-A jobs retain their old layout after the old owned
+                    # runner has drained; B jobs always retain private isolation.
+                    job_root.mkdir(parents=True, exist_ok=(job_root == parent), mode=0o700)
+                    existing.update({
+                        "status": "queued",
+                        "progress": 0,
+                        "clips": [],
+                        "artifactRoot": str(job_root),
+                        "runtimeId": _GENERATION_RUNTIME_ID,
+                        "sourceImportClaimVersion": 1,
+                        "sourceImportAttemptId": attempt_id,
+                        "token": _secrets.token_urlsafe(JOB_TOKEN_BYTES),
+                        "restartedAt": datetime.now(timezone.utc).isoformat(),
+                    })
+                    existing.pop("error", None)
+                    existing.pop("completedAt", None)
+                    _save_jobs(store)
+                    restart_existing = True
+                else:
+                    return {
+                        "schema": RESPONSE_SCHEMA,
+                        "jobId": existing["jobId"],
+                        "status": existing["status"],
+                    }
+
+            if not restart_existing:
+                active_imports = [
+                    row for row in store["jobs"].values()
+                    if isinstance(row, dict)
                     and row.get("sourceKind") == "page_source_import"
                     and row.get("status") in GENERATION_ACTIVE_STATUSES
                 ]
-                if any(row.get("pageId") == page_id for row in active_others):
+                if any(row.get("pageId") == page_id for row in active_imports):
                     raise HTTPException(status_code=409, detail="source import is already active for this page")
-                if len(active_others) >= MAX_CONCURRENT_SOURCE_IMPORTS:
+                if len(active_imports) >= MAX_CONCURRENT_SOURCE_IMPORTS:
                     raise HTTPException(status_code=409, detail="source import capacity is currently full")
-                job_id = existing["jobId"]
-                parent = (_generation_root() / page_id / "source-imports" / job_id).resolve()
-                previous_root = Path(existing.get("artifactRoot", "")).resolve()
-                if previous_root not in (parent, parent / existing["sourceImportAttemptId"]):
-                    raise HTTPException(status_code=409, detail="source import artifact root is invalid")
+
+                job_id = JOB_ID_PREFIX + _secrets.token_hex(8)
                 attempt_id = _secrets.token_hex(16)
-                job_root = source_import_layout.attempt_root(parent, attempt_id, previous_root=previous_root)
-                # Never clear a parent containing private historical attempts.
-                # Flat phase-A jobs retain their old layout after the old owned
-                # runner has drained; B jobs always retain private isolation.
-                job_root.mkdir(parents=True, exist_ok=(job_root == parent), mode=0o700)
-                existing.update({
+                parent = (_generation_root() / page_id / "source-imports" / job_id).resolve()
+                job_root = source_import_layout.attempt_root(parent, attempt_id)
+                job_root.mkdir(parents=True, exist_ok=False, mode=0o700)
+                now = datetime.now(timezone.utc).isoformat()
+                job = {
+                    "jobId": job_id,
+                    "idempotencyKey": idempotency_key,
+                    "sourceImportRequestHash": fingerprint,
+                    "pageId": page_id,
+                    "lane": x_rt_lane,
+                    "engine": "sourced_video",
+                    "format": format_slug,
+                    "sourceUrl": source_url,
+                    "sourceKind": "page_source_import",
+                    "sourceImportClaimVersion": 1,
+                    "sourceImportAttemptId": attempt_id,
                     "status": "queued",
                     "progress": 0,
                     "clips": [],
                     "artifactRoot": str(job_root),
-                    "runtimeId": _GENERATION_RUNTIME_ID,
-                    "sourceImportClaimVersion": 1,
-                    "sourceImportAttemptId": attempt_id,
+                    "quantityRequested": 1,
                     "token": _secrets.token_urlsafe(JOB_TOKEN_BYTES),
-                    "restartedAt": datetime.now(timezone.utc).isoformat(),
-                })
-                existing.pop("error", None)
-                existing.pop("completedAt", None)
-                _save_jobs(store)
-                restart_existing = True
-            else:
-                return {
-                    "schema": RESPONSE_SCHEMA,
-                    "jobId": existing["jobId"],
-                    "status": existing["status"],
+                    "masterPages": master_pages,
+                    "masterPagesHash": body["masterPagesHash"],
+                    "runtimeId": _GENERATION_RUNTIME_ID,
+                    "createdAt": now,
                 }
+                store["jobs"][job_id] = job
+                store["byIdempotency"][idempotency_key] = job_id
+                _save_jobs(store)
 
-        if not restart_existing:
-            active_imports = [
-                row for row in store["jobs"].values()
-                if isinstance(row, dict)
-                and row.get("sourceKind") == "page_source_import"
-                and row.get("status") in GENERATION_ACTIVE_STATUSES
-            ]
-            if any(row.get("pageId") == page_id for row in active_imports):
-                raise HTTPException(status_code=409, detail="source import is already active for this page")
-            if len(active_imports) >= MAX_CONCURRENT_SOURCE_IMPORTS:
-                raise HTTPException(status_code=409, detail="source import capacity is currently full")
+        return {"schema": RESPONSE_SCHEMA, "jobId": job_id, "status": "queued"}, attempt_id
 
-            job_id = JOB_ID_PREFIX + _secrets.token_hex(8)
-            attempt_id = _secrets.token_hex(16)
-            parent = (_generation_root() / page_id / "source-imports" / job_id).resolve()
-            job_root = source_import_layout.attempt_root(parent, attempt_id)
-            job_root.mkdir(parents=True, exist_ok=False, mode=0o700)
-            now = datetime.now(timezone.utc).isoformat()
-            job = {
-                "jobId": job_id,
-                "idempotencyKey": idempotency_key,
-                "sourceImportRequestHash": fingerprint,
-                "pageId": page_id,
-                "lane": x_rt_lane,
-                "engine": "sourced_video",
-                "format": format_slug,
-                "sourceUrl": source_url,
-                "sourceKind": "page_source_import",
-                "sourceImportClaimVersion": 1,
-                "sourceImportAttemptId": attempt_id,
-                "status": "queued",
-                "progress": 0,
-                "clips": [],
-                "artifactRoot": str(job_root),
-                "quantityRequested": 1,
-                "token": _secrets.token_urlsafe(JOB_TOKEN_BYTES),
-                "masterPages": master_pages,
-                "masterPagesHash": body["masterPagesHash"],
-                "runtimeId": _GENERATION_RUNTIME_ID,
-                "createdAt": now,
-            }
-            store["jobs"][job_id] = job
-            store["byIdempotency"][idempotency_key] = job_id
-            _save_jobs(store)
+    async def commit_and_start():
+        result = await asyncio.to_thread(commit_import)
+        if isinstance(result, tuple):
+            response, attempt_id = result
+            _start_page_source_import(response["jobId"], attempt_id)
+            return response
+        return result
 
-    _start_page_source_import(job_id)
-    return {"schema": RESPONSE_SCHEMA, "jobId": job_id, "status": "queued"}
+    return await asyncio.shield(commit_and_start())
 
 
 def _replay_existing_job(
     store: dict[str, Any], idempotency_key: str, job_request_hash: str,
-) -> dict[str, Any] | None:
-    """Replay a validated job while the durable jobs-store lock is held."""
+) -> tuple[dict[str, Any], bool] | None:
+    """Replay under the store lock; return whether the event loop must resume it."""
     existing_id = _idempotency_job_id(store, idempotency_key)
     if not existing_id or existing_id not in store["jobs"]:
         return None
@@ -6330,9 +6337,10 @@ def _replay_existing_job(
         raise HTTPException(status_code=409, detail="idempotency_key_reused_with_different_request")
     if (_checkpointed_generation(existing)
             and existing.get("status") in GENERATION_ACTIVE_STATUSES):
-        if _needs_generation_resume(existing):
-            _start_dossier_generation(existing["jobId"])
-        return {"schema": RESPONSE_SCHEMA, "jobId": existing["jobId"], "status": existing["status"]}
+        return (
+            {"schema": RESPONSE_SCHEMA, "jobId": existing["jobId"], "status": existing["status"]},
+            _needs_generation_resume(existing),
+        )
     if (
         existing.get("sourceKind") in ASYNC_SOURCE_KINDS
         and existing.get("status") in GENERATION_ACTIVE_STATUSES
@@ -6386,168 +6394,26 @@ def _replay_existing_job(
                 "completedAt": datetime.now(timezone.utc).isoformat(),
             })
             _save_jobs(store)
-    return {"schema": RESPONSE_SCHEMA, "jobId": existing["jobId"], "status": existing["status"]}
+    return {"schema": RESPONSE_SCHEMA, "jobId": existing["jobId"], "status": existing["status"]}, False
 
 
-async def _create_job_impl(
-    request: Request,
-    x_rt_page_id: str | None = Header(default=None),
-    x_rt_lane: str | None = Header(default=None),
-    idempotency_key: str | None = Header(default=None),
-    authorization: str | None = Header(default=None),
-    body: dict[str, Any] = Body(default=None),
-) -> dict[str, Any]:
-    """Execute an exact recipe version under one durable idempotency key.
-
-    Legacy `content_lab` project recipes continue to select approved library
-    bytes directly. A page-scoped dossier version uses only an explicitly
-    registered generated or version-bound sourced executor.
-    """
-    require_control_plane_bearer(authorization)
-    if not x_rt_page_id or not PAGE_ID_RE.match(x_rt_page_id):
-        raise HTTPException(status_code=400, detail="X-RT-Page-Id header is required")
-    if not x_rt_lane or not LANE_RE.match(x_rt_lane):
-        raise HTTPException(status_code=400, detail="X-RT-Lane header is required")
-    if not idempotency_key or not IDEMPOTENCY_KEY_RE.match(idempotency_key):
-        raise HTTPException(status_code=400, detail="Idempotency-Key header is required (8-200 token chars)")
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail="job body must be a JSON object")
-
-    unknown = sorted(set(body.keys()) - JOB_FIELDS)
-    if unknown:
-        raise HTTPException(status_code=400, detail=f"unknown job fields: {', '.join(unknown)}")
-    _reject_prompt_fields(body)
-
-    identity = _normalize_job_identity(body)
-    page_id = identity["pageId"]
-    if page_id != x_rt_page_id:
-        raise HTTPException(status_code=400, detail="body pageId must match X-RT-Page-Id")
-    if identity["lane"] != x_rt_lane:
-        raise HTTPException(status_code=400, detail="body lane must match X-RT-Lane")
-    engine = identity["engine"]
-    recipe_id = identity["lockedRecipeId"]
-    recipe_version = identity["recipeVersion"]
-    policy_hash = identity["policyHash"]
-    if not recipe_id or not recipe_version or not policy_hash:
-        raise HTTPException(status_code=400, detail="lockedRecipeId, recipeVersion and policyHash are required")
-    quantity = body.get("quantity")
-    if not isinstance(quantity, int) or quantity <= 0 or quantity > MAX_JOB_QUANTITY:
-        raise HTTPException(status_code=400, detail=f"quantity must be an integer 1..{MAX_JOB_QUANTITY}")
-    constraints = body.get("constraints")
-    if constraints is not None and not isinstance(constraints, dict):
-        raise HTTPException(status_code=400, detail="constraints must be an object")
-    if len(json.dumps(body)) > MAX_GENERATION_JOB_BODY_BYTES:
-        raise HTTPException(status_code=400, detail="job body too large")
-    try:
-        excluded_windows = source_window_exclusions((constraints or {}).get("sourceWindowExclusions"))
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-
-    master_pages = exact_intent(
-        body.get("masterPages"), body.get("masterPagesHash"),
-        expected_page_id=page_id,
-    )
-    if master_pages is None or master_pages["contentEngine"] != engine:
-        raise HTTPException(status_code=409, detail="job Master Pages intent is missing, stale, or engine-mismatched")
-    current_master_pages = _current_master_pages_intent(page_id, master_pages)
-    if current_master_pages is None or current_master_pages != (master_pages, body["masterPagesHash"]):
-        raise HTTPException(status_code=409, detail="job Master Pages intent does not match the current roster")
-
-    publication_binding = load_registered_recipe_binding(
-        page_id, recipe_id, engine, recipe_version,
-        master_pages, body["masterPagesHash"],
-    )
-    if publication_binding is None:
-        raise HTTPException(status_code=409, detail="hash-bound dossier publication is required")
-    publication_page_id, publication = publication_binding
-    if not publication_matches_master_pages(
-        publication, master_pages, body["masterPagesHash"],
-    ):
-        raise HTTPException(status_code=409, detail="job intent does not match the registered dossier publication")
-    publication_engine = publication.get("engine") if publication else None
-    generation_recipe = (
-        resolve_generation_recipe(publication)
-        if publication_engine == "ai_video"
-        else None
-    )
-    source_recipe = (
-        await asyncio.to_thread(_dossier_source_recipe, publication)
-        if publication_engine == "sourced_video"
-        else None
-    )
-    slideshow_recipe = (
-        resolve_slideshow_recipe(publication)
-        if publication_engine in {"sourced_slideshow", "lyrics_slideshows", "sourced_image"}
-        else None
-    )
-    if (
-        generation_recipe is None
-        and source_recipe is None
-        and slideshow_recipe is None
-    ):
-        raise HTTPException(status_code=409, detail="recipe_executor_unavailable")
-    capability_ceiling = (
-        MAX_CAPABILITY_QUANTITY
-        if generation_recipe is not None
-        else (source_recipe or slideshow_recipe).max_quantity
-    )
-    if quantity > capability_ceiling:
-        raise HTTPException(
-            status_code=400,
-            detail=f"quantity exceeds recipe ceiling {capability_ceiling}",
-        )
-    provider_calls = None
-    if generation_recipe is not None:
-        try:
-            provider_calls = generation_recipe.planned_provider_calls(quantity)
-        except ValueError as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
-    # Fingerprint only the validated, immutable job contract. Jobs written by
-    # older runtimes have no hash; those legacy rows remain replay-compatible.
-    job_request_hash = _job_request_hash(
-        body, page_id=page_id, lane=x_rt_lane, master_pages=master_pages,
-    )
-    slideshow_library = None
-    if slideshow_recipe is not None:
-        # A retry must recover its existing receipt even when the library is
-        # temporarily unavailable. The locked check below still closes races
-        # with a concurrent creator after this lock is released.
-        with lock_for(_jobs_path()):
-            replay = _replay_existing_job(
-                _load_jobs(), idempotency_key, job_request_hash,
-            )
-            if replay is not None:
-                return replay
-        # The live library read is network I/O and must happen before the
-        # durable jobs-store lock is held; the reservation itself is planned
-        # and persisted atomically inside the lock below.
-        try:
-            slideshow_library = await asyncio.to_thread(
-                load_recipe_library, slideshow_recipe,
-            )
-        except SyzygyError as error:
-            raise HTTPException(
-                status_code=409, detail="recipe_executor_unavailable",
-            ) from error
-
+def _commit_create_job(
+    *, master_pages, preloaded_originality, idempotency_key, job_request_hash,
+    page_id, identity, engine, recipe_id, recipe_version, policy_hash,
+    publication_page_id, publication, body, constraints, quantity, provider_calls,
+    generation_recipe, source_recipe, slideshow_recipe, slideshow_library,
+    excluded_windows,
+):
     start_generation = False
     start_source = False
     start_truck_recovery = False
     start_slideshow = False
     scrambler_draws = None
-    # The originality feed parse (up to 64 MiB) runs off the event loop and
-    # outside the jobs lock; an ON page only (MED-2). Errors surface below.
-    preloaded_originality = None
-    if scrambler_gate(page_id)[0]:
-        try:
-            preloaded_originality = await asyncio.to_thread(load_originality_index_cached)
-        except ScramblerOriginalityUnavailable as error:
-            preloaded_originality = error
     with lock_for(_jobs_path()):
         store = _load_jobs()
         replay = _replay_existing_job(store, idempotency_key, job_request_hash)
         if replay is not None:
-            return replay
+            return replay[0], "generation" if replay[1] else None, None
         try:
             compaction.read_archive_index(store)
         except compaction.ArchiveIndexUnreadable as error:
@@ -7118,14 +6984,204 @@ async def _create_job_impl(
             raise
 
     if start_generation:
-        _start_dossier_generation(job_id)
+        start_kind = "generation"
     elif start_source:
-        _start_dossier_source(job_id)
+        start_kind = "source"
     elif start_truck_recovery:
-        _start_truck_master_recovery(job_id)
-    elif start_slideshow:
-        _start_syzygy_slideshow(job_id)
-    return {"schema": RESPONSE_SCHEMA, "jobId": job_id, "status": job["status"]}
+        start_kind = "truck_recovery"
+    else:
+        start_kind = "slideshow" if start_slideshow else None
+    attempt_id = job.get("truckRecoveryAttemptId") or job.get("slideshowAttemptId")
+    return {"schema": RESPONSE_SCHEMA, "jobId": job_id, "status": job["status"]}, start_kind, attempt_id
+
+
+
+async def _create_job_impl(
+    request: Request,
+    x_rt_page_id: str | None = Header(default=None),
+    x_rt_lane: str | None = Header(default=None),
+    idempotency_key: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+    body: dict[str, Any] = Body(default=None),
+) -> dict[str, Any]:
+    """Execute an exact recipe version under one durable idempotency key.
+
+    Legacy `content_lab` project recipes continue to select approved library
+    bytes directly. A page-scoped dossier version uses only an explicitly
+    registered generated or version-bound sourced executor.
+    """
+    require_control_plane_bearer(authorization)
+    if not x_rt_page_id or not PAGE_ID_RE.match(x_rt_page_id):
+        raise HTTPException(status_code=400, detail="X-RT-Page-Id header is required")
+    if not x_rt_lane or not LANE_RE.match(x_rt_lane):
+        raise HTTPException(status_code=400, detail="X-RT-Lane header is required")
+    if not idempotency_key or not IDEMPOTENCY_KEY_RE.match(idempotency_key):
+        raise HTTPException(status_code=400, detail="Idempotency-Key header is required (8-200 token chars)")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="job body must be a JSON object")
+
+    unknown = sorted(set(body.keys()) - JOB_FIELDS)
+    if unknown:
+        raise HTTPException(status_code=400, detail=f"unknown job fields: {', '.join(unknown)}")
+    _reject_prompt_fields(body)
+
+    identity = _normalize_job_identity(body)
+    page_id = identity["pageId"]
+    if page_id != x_rt_page_id:
+        raise HTTPException(status_code=400, detail="body pageId must match X-RT-Page-Id")
+    if identity["lane"] != x_rt_lane:
+        raise HTTPException(status_code=400, detail="body lane must match X-RT-Lane")
+    engine = identity["engine"]
+    recipe_id = identity["lockedRecipeId"]
+    recipe_version = identity["recipeVersion"]
+    policy_hash = identity["policyHash"]
+    if not recipe_id or not recipe_version or not policy_hash:
+        raise HTTPException(status_code=400, detail="lockedRecipeId, recipeVersion and policyHash are required")
+    quantity = body.get("quantity")
+    if not isinstance(quantity, int) or quantity <= 0 or quantity > MAX_JOB_QUANTITY:
+        raise HTTPException(status_code=400, detail=f"quantity must be an integer 1..{MAX_JOB_QUANTITY}")
+    constraints = body.get("constraints")
+    if constraints is not None and not isinstance(constraints, dict):
+        raise HTTPException(status_code=400, detail="constraints must be an object")
+    if len(json.dumps(body)) > MAX_GENERATION_JOB_BODY_BYTES:
+        raise HTTPException(status_code=400, detail="job body too large")
+    try:
+        excluded_windows = source_window_exclusions((constraints or {}).get("sourceWindowExclusions"))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+    master_pages = exact_intent(
+        body.get("masterPages"), body.get("masterPagesHash"),
+        expected_page_id=page_id,
+    )
+    if master_pages is None or master_pages["contentEngine"] != engine:
+        raise HTTPException(status_code=409, detail="job Master Pages intent is missing, stale, or engine-mismatched")
+    current_master_pages = _current_master_pages_intent(page_id, master_pages)
+    if current_master_pages is None or current_master_pages != (master_pages, body["masterPagesHash"]):
+        raise HTTPException(status_code=409, detail="job Master Pages intent does not match the current roster")
+
+    publication_binding = load_registered_recipe_binding(
+        page_id, recipe_id, engine, recipe_version,
+        master_pages, body["masterPagesHash"],
+    )
+    if publication_binding is None:
+        raise HTTPException(status_code=409, detail="hash-bound dossier publication is required")
+    publication_page_id, publication = publication_binding
+    if not publication_matches_master_pages(
+        publication, master_pages, body["masterPagesHash"],
+    ):
+        raise HTTPException(status_code=409, detail="job intent does not match the registered dossier publication")
+    publication_engine = publication.get("engine") if publication else None
+    generation_recipe = (
+        resolve_generation_recipe(publication)
+        if publication_engine == "ai_video"
+        else None
+    )
+    source_recipe = (
+        await asyncio.to_thread(_dossier_source_recipe, publication)
+        if publication_engine == "sourced_video"
+        else None
+    )
+    slideshow_recipe = (
+        resolve_slideshow_recipe(publication)
+        if publication_engine in {"sourced_slideshow", "lyrics_slideshows", "sourced_image"}
+        else None
+    )
+    if (
+        generation_recipe is None
+        and source_recipe is None
+        and slideshow_recipe is None
+    ):
+        raise HTTPException(status_code=409, detail="recipe_executor_unavailable")
+    capability_ceiling = (
+        MAX_CAPABILITY_QUANTITY
+        if generation_recipe is not None
+        else (source_recipe or slideshow_recipe).max_quantity
+    )
+    if quantity > capability_ceiling:
+        raise HTTPException(
+            status_code=400,
+            detail=f"quantity exceeds recipe ceiling {capability_ceiling}",
+        )
+    provider_calls = None
+    if generation_recipe is not None:
+        try:
+            provider_calls = generation_recipe.planned_provider_calls(quantity)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+    # Fingerprint only the validated, immutable job contract. Jobs written by
+    # older runtimes have no hash; those legacy rows remain replay-compatible.
+    job_request_hash = _job_request_hash(
+        body, page_id=page_id, lane=x_rt_lane, master_pages=master_pages,
+    )
+    slideshow_library = None
+    if slideshow_recipe is not None:
+        # A retry must recover its existing receipt even when the library is
+        # temporarily unavailable. The locked check below still closes races
+        # with a concurrent creator after this lock is released.
+        def check_replay():
+            with lock_for(_jobs_path()):
+                return _replay_existing_job(
+                    _load_jobs(), idempotency_key, job_request_hash,
+                )
+
+        async def check_and_resume():
+            replay = await asyncio.to_thread(check_replay)
+            if replay is not None and replay[1]:
+                _start_dossier_generation(replay[0]["jobId"])
+            return replay
+
+        # A cancelled request must not strand a replay that needs resuming.
+        replay = await asyncio.shield(check_and_resume())
+        if replay is not None:
+            return replay[0]
+        # The live library read is network I/O and must happen before the
+        # durable jobs-store lock is held; the reservation itself is planned
+        # and persisted atomically inside the lock below.
+        try:
+            slideshow_library = await asyncio.to_thread(
+                load_recipe_library, slideshow_recipe,
+            )
+        except SyzygyError as error:
+            raise HTTPException(
+                status_code=409, detail="recipe_executor_unavailable",
+            ) from error
+
+    # The originality feed parse (up to 64 MiB) runs off the event loop and
+    # outside the jobs lock; an ON page only (MED-2). Errors surface below.
+    preloaded_originality = None
+    if scrambler_gate(page_id)[0]:
+        try:
+            preloaded_originality = await asyncio.to_thread(load_originality_index_cached)
+        except ScramblerOriginalityUnavailable as error:
+            preloaded_originality = error
+
+    async def commit_and_start():
+        response, start_kind, attempt_id = await asyncio.to_thread(
+            _commit_create_job,
+            master_pages=master_pages, preloaded_originality=preloaded_originality,
+            idempotency_key=idempotency_key, job_request_hash=job_request_hash,
+            page_id=page_id, identity=identity, engine=engine, recipe_id=recipe_id,
+            recipe_version=recipe_version, policy_hash=policy_hash,
+            publication_page_id=publication_page_id, publication=publication,
+            body=body, constraints=constraints, quantity=quantity,
+            provider_calls=provider_calls, generation_recipe=generation_recipe,
+            source_recipe=source_recipe, slideshow_recipe=slideshow_recipe,
+            slideshow_library=slideshow_library, excluded_windows=excluded_windows,
+        )
+        if start_kind == "generation":
+            _start_dossier_generation(response["jobId"])
+        elif start_kind == "source":
+            _start_dossier_source(response["jobId"])
+        elif start_kind == "truck_recovery":
+            _start_truck_master_recovery(response["jobId"], attempt_id)
+        elif start_kind == "slideshow":
+            _start_syzygy_slideshow(response["jobId"], attempt_id)
+        return response
+
+    # The transaction may commit after the client disconnects. Keep its
+    # event-loop follow-up alive so a durable queued job is still started.
+    return await asyncio.shield(commit_and_start())
 
 
 @router.post("/v1/jobs")
@@ -7160,6 +7216,18 @@ def _get_job_or_404(job_id: str) -> dict[str, Any]:
     if not re.match(rf"^{JOB_ID_PREFIX}[0-9a-f]{{16}}$", job_id or ""):
         raise HTTPException(status_code=404, detail="job not found")
     job = _load_jobs()["jobs"].get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    return job
+
+
+def _get_job_snapshot_or_404(job_id: str) -> dict[str, Any]:
+    if not re.match(rf"^{JOB_ID_PREFIX}[0-9a-f]{{16}}$", job_id or ""):
+        raise HTTPException(status_code=404, detail="job not found")
+    try:
+        job = _read_jobs_snapshot_object().data["jobs"].get(job_id)
+    except _JobsDecodeFailed as error:
+        raise HTTPException(status_code=503, detail="job store temporarily unavailable") from error
     if job is None:
         raise HTTPException(status_code=404, detail="job not found")
     return job
@@ -7436,6 +7504,71 @@ def job_by_idempotency_key(
     }
 
 
+def _expire_status_job(job_id: str, job: dict[str, Any]) -> dict[str, Any]:
+    if job.get("sourceKind") == "page_source_import":
+        # Legacy runners do not hold the claim; a free lock alone does
+        # not prove they stopped. New attempts also bind exact identity.
+        if _has_source_import_claim(job):
+            attempt_id = job["sourceImportAttemptId"]
+            with runner_lock(_jobs_path(), job_id) as acquired:
+                if acquired:
+                    _update_source_import_attempt(
+                        job_id, attempt_id, status="failed",
+                        error="source_import_runtime_restarted",
+                        completedAt=datetime.now(timezone.utc).isoformat(),
+                    )
+    elif job.get("sourceKind") == "truck_master_recovery":
+        if _has_truck_recovery_claim(job):
+            with runner_lock(_jobs_path(), job_id) as acquired:
+                if acquired:
+                    _update_truck_recovery_job(job_id, job["truckRecoveryAttemptId"], job["runtimeId"],
+                                               status="failed", error="generation_runtime_restarted",
+                                               completedAt=datetime.now(timezone.utc).isoformat())
+        else:
+            current = _get_job_or_404(job_id)
+            if current.get("status") in GENERATION_ACTIVE_STATUSES:
+                _update_job(job_id, status="failed", error="generation_runtime_restarted",
+                            completedAt=datetime.now(timezone.utc).isoformat())
+    elif job.get("sourceKind") == "syzygy_slideshow":
+        if _has_slideshow_runner_claim(job):
+            with runner_lock(_jobs_path(), job_id) as acquired:
+                if acquired:
+                    _update_slideshow_job(job_id, job["slideshowAttemptId"], job["runtimeId"],
+                                          status="failed", error="generation_runtime_restarted",
+                                          completedAt=datetime.now(timezone.utc).isoformat())
+        else:
+            current = _get_job_or_404(job_id)
+            if current.get("status") in GENERATION_ACTIVE_STATUSES:
+                _update_job(job_id, status="failed", error="generation_runtime_restarted",
+                            completedAt=datetime.now(timezone.utc).isoformat())
+    elif job.get("sourceKind") == "dossier_source_dna":
+        # Pre-claim owners stay reserved until explicitly reconciled.
+        if _has_source_runner_claim(job):
+            with runner_lock(_jobs_path(), job_id) as acquired:
+                if acquired:
+                    current = _get_job_or_404(job_id)
+                    if current.get("status") in GENERATION_ACTIVE_STATUSES:
+                        expired = _update_source_job(
+                            job_id, status="failed",
+                            error="generation_runtime_restarted",
+                            completedAt=datetime.now(timezone.utc).isoformat(),
+                        )
+                        if expired is not None and any(
+                                isinstance(cut, dict) and "scrambler" in cut
+                                for cut in expired.get("sourceCuts", ())):
+                            release_job_reservations(expired["pageId"], job_id,
+                                                     reason="generation_runtime_restarted")
+    else:
+        current = _get_job_or_404(job_id)
+        if current.get("status") in GENERATION_ACTIVE_STATUSES:
+            _update_job(
+                job_id, status="failed", error="generation_runtime_restarted",
+                completedAt=datetime.now(timezone.utc).isoformat(),
+            )
+    job = _get_job_or_404(job_id)
+    return job
+
+
 @router.get("/v1/jobs/{job_id}")
 async def job_status(
     job_id: str,
@@ -7445,7 +7578,7 @@ async def job_status(
     require_control_plane_bearer(authorization)
     if not x_rt_page_id or not PAGE_ID_RE.match(x_rt_page_id):
         raise HTTPException(status_code=400, detail="X-RT-Page-Id header is required")
-    job = _get_job_or_404(job_id)
+    job = await asyncio.to_thread(_get_job_snapshot_or_404, job_id)
     if job["pageId"] != x_rt_page_id:
         raise HTTPException(status_code=404, detail="job not found")
     if _needs_generation_resume(job):
@@ -7460,68 +7593,9 @@ async def job_status(
         )
     )
     if should_expire:
-        if job.get("sourceKind") == "page_source_import":
-            # Legacy runners do not hold the claim; a free lock alone does
-            # not prove they stopped. New attempts also bind exact identity.
-            if _has_source_import_claim(job):
-                attempt_id = job["sourceImportAttemptId"]
-                await _cancel_page_source_import(job_id, attempt_id)
-                with runner_lock(_jobs_path(), job_id) as acquired:
-                    if acquired:
-                        _update_source_import_attempt(
-                            job_id, attempt_id, status="failed",
-                            error="source_import_runtime_restarted",
-                            completedAt=datetime.now(timezone.utc).isoformat(),
-                        )
-        elif job.get("sourceKind") == "truck_master_recovery":
-            if _has_truck_recovery_claim(job):
-                with runner_lock(_jobs_path(), job_id) as acquired:
-                    if acquired:
-                        _update_truck_recovery_job(job_id, job["truckRecoveryAttemptId"], job["runtimeId"],
-                                                   status="failed", error="generation_runtime_restarted",
-                                                   completedAt=datetime.now(timezone.utc).isoformat())
-            else:
-                current = _get_job_or_404(job_id)
-                if current.get("status") in GENERATION_ACTIVE_STATUSES:
-                    _update_job(job_id, status="failed", error="generation_runtime_restarted",
-                                completedAt=datetime.now(timezone.utc).isoformat())
-        elif job.get("sourceKind") == "syzygy_slideshow":
-            if _has_slideshow_runner_claim(job):
-                with runner_lock(_jobs_path(), job_id) as acquired:
-                    if acquired:
-                        _update_slideshow_job(job_id, job["slideshowAttemptId"], job["runtimeId"],
-                                              status="failed", error="generation_runtime_restarted",
-                                              completedAt=datetime.now(timezone.utc).isoformat())
-            else:
-                current = _get_job_or_404(job_id)
-                if current.get("status") in GENERATION_ACTIVE_STATUSES:
-                    _update_job(job_id, status="failed", error="generation_runtime_restarted",
-                                completedAt=datetime.now(timezone.utc).isoformat())
-        elif job.get("sourceKind") == "dossier_source_dna":
-            # Pre-claim owners stay reserved until explicitly reconciled.
-            if _has_source_runner_claim(job):
-                with runner_lock(_jobs_path(), job_id) as acquired:
-                    if acquired:
-                        current = _get_job_or_404(job_id)
-                        if current.get("status") in GENERATION_ACTIVE_STATUSES:
-                            expired = _update_source_job(
-                                job_id, status="failed",
-                                error="generation_runtime_restarted",
-                                completedAt=datetime.now(timezone.utc).isoformat(),
-                            )
-                            if expired is not None and any(
-                                    isinstance(cut, dict) and "scrambler" in cut
-                                    for cut in expired.get("sourceCuts", ())):
-                                release_job_reservations(expired["pageId"], job_id,
-                                                         reason="generation_runtime_restarted")
-        else:
-            current = _get_job_or_404(job_id)
-            if current.get("status") in GENERATION_ACTIVE_STATUSES:
-                _update_job(
-                    job_id, status="failed", error="generation_runtime_restarted",
-                    completedAt=datetime.now(timezone.utc).isoformat(),
-                )
-        job = _get_job_or_404(job_id)
+        if job.get("sourceKind") == "page_source_import" and _has_source_import_claim(job):
+            await _cancel_page_source_import(job_id, job["sourceImportAttemptId"])
+        job = await asyncio.to_thread(_expire_status_job, job_id, job)
     if job["pageId"] != x_rt_page_id:
         # A job answers only to the page it belongs to — cross-page status
         # reads would leak what other pages were served.

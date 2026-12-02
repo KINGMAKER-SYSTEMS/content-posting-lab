@@ -469,6 +469,10 @@
 
 ## Local Contracts
 
+- Control Plane job status uses the signature-checked read-only job snapshot;
+  status recovery, job-creation transactions, runner store reads and source
+  master history scans run off the event loop. Keep durable transactions locked
+  and start committed runners on the event loop even if a request is cancelled.
 - Scrambler feed writers share one permanent local lock and publish the verified
   manifest before its data files. Readers verify bounded exact bytes against that
   manifest before selecting clips and refuse incomplete refreshes, including
@@ -1276,6 +1280,8 @@
   module and return the same versioned schema and hashes.
 
 ## Verification
+- Run `pytest -q tests/test_job_status_event_loop.py tests/test_control_plane_runner_loop.py`
+  for job-store responsiveness, snapshot freshness and runner startup.
 - Run `pytest -q tests/test_generated_media_retention.py tests/test_source_import_flat_retention.py tests/test_scrambler_private_retention.py tests/test_slideshow_runner_ownership.py tests/test_truck_recovery_runner_ownership.py`
   for retention deadlines, malformed-job holds, probe fairness and protected media ownership.
 - Run `pytest -q tests/test_retention_descriptor_plan_peer_probe.py tests/test_retention_directory_descriptor_peer_probe.py tests/test_retention_resolver_plan_peer_probe.py tests/test_layerb_loop_recipe_runtime.py`

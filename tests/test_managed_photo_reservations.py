@@ -36,7 +36,7 @@ def _capacity(client, publication):
 def test_reserve_and_replay_without_starting_a_lab_job(image_lab, monkeypatch):
     client, _, publication, approved = image_lab
     started = []
-    monkeypatch.setattr(cp, "_start_syzygy_slideshow", started.append)
+    monkeypatch.setattr(cp, "_start_syzygy_slideshow", lambda job_id, attempt_id: started.append(job_id))
     response = _post(client, RESERVE, publication, "managed-photo-reserve-first")
     assert response.status_code == 200, response.text
     receipt = response.json()

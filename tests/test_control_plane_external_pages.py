@@ -92,7 +92,7 @@ def lab(monkeypatch, tmp_path):
     monkeypatch.setattr(cp, "_generation_root", lambda: tmp_path / "generated")
     monkeypatch.setattr(cp, "validate_source_url", lambda value: value)
     started: list[str] = []
-    monkeypatch.setattr(cp, "_start_page_source_import", started.append)
+    monkeypatch.setattr(cp, "_start_page_source_import", lambda job_id, attempt_id: started.append(job_id))
     app = FastAPI()
     app.include_router(cp.router, prefix="/api/control-plane")
     app.include_router(external.router, prefix="/api/control-plane")

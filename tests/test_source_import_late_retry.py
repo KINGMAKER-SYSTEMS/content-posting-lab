@@ -431,7 +431,7 @@ async def test_expired_import_keeps_its_retry_reason_when_status_is_cancelled(la
     job_id = created.json()['jobId']
     attempt = cp._load_jobs()['jobs'][job_id]['sourceImportAttemptId']
     entered, cleaning, release = install_blocked_download_join(monkeypatch)
-    _start_import_runner(job_id)
+    _start_import_runner(job_id, cp._get_job_or_404(job_id).get("sourceImportAttemptId"))
     runner = cp._source_import_tasks[job_id]
     status = None
     try:
@@ -478,7 +478,7 @@ async def test_ordinary_import_cancellation_stays_terminal_after_join(lab, monke
     job_id = created.json()['jobId']
     attempt = cp._load_jobs()['jobs'][job_id]['sourceImportAttemptId']
     entered, cleaning, release = install_blocked_download_join(monkeypatch)
-    _start_import_runner(job_id)
+    _start_import_runner(job_id, cp._get_job_or_404(job_id).get("sourceImportAttemptId"))
     runner = cp._source_import_tasks[job_id]
     try:
         await asyncio.wait_for(entered.wait(), 5)
@@ -540,7 +540,7 @@ async def test_download_failure_is_not_made_retryable_by_late_expiry_cancel(
             raise OSError('fixture storage fault')
         monkeypatch.setattr(imports, '_tree_bytes', broken_storage)
         expected_detail = 'fixture storage fault'
-    _start_import_runner(job_id)
+    _start_import_runner(job_id, cp._get_job_or_404(job_id).get("sourceImportAttemptId"))
     runner = cp._source_import_tasks[job_id]
     try:
         await asyncio.wait_for(cleaning.wait(), 5)
