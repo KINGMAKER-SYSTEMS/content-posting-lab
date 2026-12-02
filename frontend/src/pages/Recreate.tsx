@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRightIcon, FolderOpenIcon, FilmSlateIcon } from '@phosphor-icons/react';
-import { apiUrl, wsUrl } from '../lib/api';
+import { wsUrl, fetchApiResponse } from '../lib/api';
 import { EmptyState, YtdlpCookiesControl } from '../components';
 import { useWebSocket, type WebSocketStatus } from '../hooks/useWebSocket';
 import { useWorkflowStore } from '../stores/workflowStore';
@@ -93,7 +93,7 @@ export function RecreatePage() {
 
   const fetchPastJobs = useCallback(() => {
     if (!activeProjectName) return;
-    fetch(apiUrl(`/api/recreate/jobs?project=${encodeURIComponent(activeProjectName)}`))
+    fetchApiResponse(`/api/recreate/jobs?project=${encodeURIComponent(activeProjectName)}`)
       .then((r) => (r.ok ? r.json() : { jobs: [] }))
       .then((data: { jobs: PastJob[] }) => setPastJobs(data.jobs || []))
       .catch(() => {});
@@ -256,7 +256,7 @@ export function RecreatePage() {
   const deletePastJob = async (jobId: string) => {
     if (!activeProjectName) return;
     try {
-      const response = await fetch(apiUrl(`/api/recreate/jobs/${jobId}?project=${encodeURIComponent(activeProjectName)}`), {
+      const response = await fetchApiResponse(`/api/recreate/jobs/${jobId}?project=${encodeURIComponent(activeProjectName)}`, {
         method: 'DELETE',
       });
       if (!response.ok) {
@@ -589,7 +589,7 @@ export function RecreatePage() {
                         console.log('[recreate] generate-prompt: sending request',
                           { first_frame_len: frames.firstClean?.length ?? 0, last_frame_len: frames.lastClean?.length ?? 0, body_size: bodyStr.length });
                         try {
-                          const resp = await fetch(apiUrl('/api/recreate/generate-prompt'), {
+                          const resp = await fetchApiResponse('/api/recreate/generate-prompt', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: bodyStr,
@@ -642,7 +642,7 @@ export function RecreatePage() {
                             setGeneratedPrompt(null);
                             setPromptLoading(true);
                             try {
-                              const resp = await fetch(apiUrl('/api/recreate/generate-prompt'), {
+                              const resp = await fetchApiResponse('/api/recreate/generate-prompt', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
                                 body: JSON.stringify({

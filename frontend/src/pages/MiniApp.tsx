@@ -10,7 +10,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { apiUrl, staticUrl } from '../lib/api';
+import { staticUrl, fetchApiResponse } from '../lib/api';
 import { LazyVideo } from '../components/LazyVideo';
 
 // Minimal shape of the Telegram WebApp SDK surface we touch.
@@ -67,7 +67,7 @@ function authHeaders(): Record<string, string> {
 }
 
 async function apiGet<T>(path: string): Promise<T> {
-  const res = await fetch(apiUrl(path), { headers: authHeaders() });
+  const res = await fetchApiResponse(path, { headers: authHeaders() });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.detail || body.error || `Request failed (${res.status})`);
@@ -76,7 +76,7 @@ async function apiGet<T>(path: string): Promise<T> {
 }
 
 async function apiPost<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(apiUrl(path), {
+  const res = await fetchApiResponse(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
