@@ -1,0 +1,71 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: backend (pytest, regressions only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: ffmpeg
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            for i in 1 2 3 4; do
+              sudo timeout 150 apt-get install -y --no-install-recommends \
+                -o Acquire::Retries=3 -o Acquire::http::Timeout=20 ffmpeg && break
+              sudo apt-get update -o Acquire::http::Timeout=20 || true
+            done
+          fi
+          ffmpeg -version | head -1
+      - name: Install Python deps
+        run: |
+          python -m pip install -q uv
+          uv pip install --system -r requirements.txt pytest pytest-asyncio pytest-xdist pytest-timeout
+      - name: Offline pytest suite (fails only on regressions)
+        env:
+          CI_GATE_XDIST: "4"
+          CI_GATE_TIMEOUT: "420"
+        run: python tools/ci_gate.py --failed-out failed-tests.txt
+      - name: Upload failing test ids
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failed-tests
+          path: failed-tests.txt
+          if-no-files-found: ignore
+
+  frontend:
+    name: frontend (tsc + vitest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc -b
+      - run: npm test
