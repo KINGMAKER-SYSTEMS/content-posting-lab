@@ -131,6 +131,10 @@ interface WorkflowState {
   uploadJobs: UploadJob[];
   uploadStats: UploadQueueStats | null;
 
+  // Deployment capability flags surfaced by /api/health
+  profileListingAvailable: boolean;
+  setProfileListingAvailable: (available: boolean) => void;
+
   setActiveProjectName: (name: string | null) => void;
   updateProjectStats: (projects: Project[]) => void;
   addNotification: (type: 'success' | 'error' | 'info', message: string) => void;
@@ -194,6 +198,10 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   rosterLoading: false,
   uploadJobs: [],
   uploadStats: null,
+
+  // Default true: absent capability info means the UI should not hide the
+  // scrape form; only an explicit `false` from /api/health degrades it.
+  profileListingAvailable: true,
 
   setActiveProjectName: (name) => {
     set({
@@ -445,6 +453,10 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
 
   setUploadStats: (stats) => {
     set({ uploadStats: stats });
+  },
+
+  setProfileListingAvailable: (available) => {
+    set({ profileListingAvailable: available });
   },
 
   addUploadJob: (job) => {

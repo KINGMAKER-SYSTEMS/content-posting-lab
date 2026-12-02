@@ -23,7 +23,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { apiUrl, staticUrl } from "../lib/api";
+import { staticUrl, fetchApiResponse } from "../lib/api";
 
 type AssetKind = "image" | "video" | "audio" | "title" | string;
 
@@ -513,8 +513,8 @@ export function EditorBayPage() {
     setError("");
     setLoading(true);
     try {
-      const response = await fetch(
-        apiUrl(`/api/agenticnews/editor-timelines/${projectId}`),
+      const response = await fetchApiResponse(
+        `/api/agenticnews/editor-timelines/${projectId}`,
       );
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
@@ -527,10 +527,8 @@ export function EditorBayPage() {
       setAssetHealth(null);
       setAssetHealthError("");
       try {
-        const healthResponse = await fetch(
-          apiUrl(
-            `/api/agenticnews/editor-timelines/${projectId}/asset-health`,
-          ),
+        const healthResponse = await fetchApiResponse(
+          `/api/agenticnews/editor-timelines/${projectId}/asset-health`,
         );
         if (healthResponse.ok) {
           setAssetHealth((await healthResponse.json()) as EditorAssetHealth);
@@ -620,10 +618,8 @@ export function EditorBayPage() {
       setBusyOp(op);
       setError("");
       try {
-        const response = await fetch(
-          apiUrl(
-            `/api/agenticnews/editor-timelines/${project.projectId}/commands`,
-          ),
+        const response = await fetchApiResponse(
+          `/api/agenticnews/editor-timelines/${project.projectId}/commands`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -656,10 +652,8 @@ export function EditorBayPage() {
     setBusyOp("revert-last");
     setError("");
     try {
-      const response = await fetch(
-        apiUrl(
-          `/api/agenticnews/editor-timelines/${project.projectId}/commands/revert-last`,
-        ),
+      const response = await fetchApiResponse(
+        `/api/agenticnews/editor-timelines/${project.projectId}/commands/revert-last`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -803,8 +797,8 @@ export function EditorBayPage() {
     setBusyOp("render.frame");
     setError("");
     try {
-      const response = await fetch(
-        apiUrl(`/api/agenticnews/editor-render/${project.projectId}/frame`),
+      const response = await fetchApiResponse(
+        `/api/agenticnews/editor-render/${project.projectId}/frame`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -856,8 +850,8 @@ export function EditorBayPage() {
     setBusyOp(busyKey);
     setError("");
     try {
-      const response = await fetch(
-        apiUrl(`/api/agenticnews/editor-render/${project.projectId}/render`),
+      const response = await fetchApiResponse(
+        `/api/agenticnews/editor-render/${project.projectId}/render`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },

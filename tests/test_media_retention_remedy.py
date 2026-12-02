@@ -24,6 +24,7 @@ TOKEN = "test-control-plane-token"
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     monkeypatch.setenv("CONTROL_PLANE_TOKEN", TOKEN)
+    monkeypatch.delenv("CONTENT_LAB_MEDIA_RETENTION", raising=False)
     app = FastAPI()
     app.include_router(cp.router, prefix="/api/control-plane")
     return TestClient(app)
@@ -48,21 +49,63 @@ def _remedy(monkeypatch):
     return calls
 
 
+_HEADERS = {
+    "Authorization": f"Bearer {TOKEN}",
+    "X-RT-Lane": "content-bucket-control-plane",
+}
+
+
+def test_remedy_honors_the_operator_kill_switch(client, monkeypatch):
+    _quiet_threads(monkeypatch)
+    calls = _remedy(monkeypatch)
+    for value in ("off", "OFF", " Off "):
+        monkeypatch.setenv("CONTENT_LAB_MEDIA_RETENTION", value)
+        response = client.post(
+            "/api/control-plane/v1/media-retention/remedy",
+            headers=_HEADERS,
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["schema"] == "content-lab.media-retention-remedy.v1"
+        # Dead threads are still revived; the sweep itself stays paused.
+        assert body["revivedThreads"] == ["compaction", "media_retention"]
+        assert body["paused"] is True
+        assert "summary" not in body
+    assert calls == []                      # no forced pass, no D1 probes, no deletes
+
+
+def test_remedy_runs_when_the_switch_is_unset_or_not_off(client, monkeypatch):
+    _quiet_threads(monkeypatch)
+    calls = _remedy(monkeypatch)
+    for value in (None, "", "on", "of", "false"):
+        if value is None:
+            monkeypatch.delenv("CONTENT_LAB_MEDIA_RETENTION", raising=False)
+        else:
+            monkeypatch.setenv("CONTENT_LAB_MEDIA_RETENTION", value)
+        response = client.post(
+            "/api/control-plane/v1/media-retention/remedy",
+            headers=_HEADERS,
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["paused"] is False
+        assert body["summary"]["bytes_freed"] == 123
+    assert calls == ["floor"] * 5
+
+
 def test_remedy_revives_dead_threads_and_runs_one_floor_pass(client, monkeypatch):
     _quiet_threads(monkeypatch)
     calls = _remedy(monkeypatch)
     response = client.post(
         "/api/control-plane/v1/media-retention/remedy",
-        headers={
-            "Authorization": f"Bearer {TOKEN}",
-            "X-RT-Lane": "content-bucket-control-plane",
-        },
+        headers=_HEADERS,
     )
     assert response.status_code == 200
     body = response.json()
     assert body["schema"] == "content-lab.media-retention-remedy.v1"
     assert body["revivedThreads"] == ["compaction", "media_retention"]
     assert calls == ["floor"]                      # one forced pass, floor pressure
+    assert body["paused"] is False
     assert body["summary"]["bytes_freed"] == 123
 
 
@@ -76,10 +119,7 @@ def test_remedy_is_idempotent_and_reports_no_revivals_when_threads_alive(client,
     monkeypatch.setattr(cp, "_MEDIA_RETENTION_THREAD", _Alive())
     response = client.post(
         "/api/control-plane/v1/media-retention/remedy",
-        headers={
-            "Authorization": f"Bearer {TOKEN}",
-            "X-RT-Lane": "content-bucket-control-plane",
-        },
+        headers=_HEADERS,
     )
     assert response.status_code == 200
     assert response.json()["revivedThreads"] == []

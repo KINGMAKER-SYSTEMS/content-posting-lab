@@ -491,6 +491,12 @@
   Missing artifacts and absent/null optional thumbnails remain supported. Keep
   missing-list legacy behavior, current newest/old probe fairness and backoff,
   job/probe caps, private checkpoints and active recovery masters protected.
+  The `CONTENT_LAB_MEDIA_RETENTION=off` kill switch is checked by every entry
+  point, not just the scheduler tick: the watcher remedy route
+  `POST /api/control-plane/v1/media-retention/remedy` still revives dead
+  compaction/retention threads but skips its forced floor pass and answers
+  `paused: true` with no `summary`, so the Lab adds no Control Plane D1 reads
+  and deletes nothing while the operator holds the switch off.
 - Advertised origin recipes describe the active render lane's actual loop draw:
   Scrambler uses `split_swap`, Layer B uses `loop_swap`. Preserve default-off
   origin advertising, nonloop null metadata and existing treatment receipts.
@@ -607,6 +613,10 @@
 - `routers/upload.py` passes the legacy cookie-login account to its static
   Python subprocess runner as an argv value. Request values must never be
   interpolated into executable source; the exact account argument is preserved.
+  One process-local task owns each account's login from launch through child
+  reap; concurrent starts for that account return 409. Child output goes to
+  DEVNULL and the exit code is logged. A disconnected request does not cancel
+  the owner. This limit does not coordinate separate server processes.
 - TikTok upload and cookie-login admission refuse Railway before queue writes
   or login subprocess creation:
   a mounted JSON file alone cannot coordinate worker claims or reconcile an
@@ -1336,10 +1346,10 @@
   HDR encode cases need only ffmpeg/ffprobe; real-master cases additionally
   use the optional `HDR_FIXTURES_DIR` fixture directory.
 
-- Run `pytest -q tests/test_upload_login_account_data.py tests/test_upload_api.py tests/test_upload_locking.py tests/test_upload_cookies.py`
-  for literal account transport, injected expressions, login failure responses
-  and existing upload/cookie behavior without launching a browser. Spawned-process
-  races cover competing claims and cancellation before the winning claim is saved.
+- Run `pytest -q tests/test_upload_login_account_data.py tests/test_upload_login_lifecycle.py tests/test_upload_api.py tests/test_upload_locking.py tests/test_upload_cookies.py`
+  for literal account transport, login subprocess ownership and existing
+  upload/cookie behavior without launching a browser. Spawned-process races
+  cover competing claims and cancellation before the winning claim is saved.
 
 - Run `pytest -q tests/test_visual_admission.py` for observed boat-frame OCR
   noise, short readable text, rotated single-frame text, complete coverage,

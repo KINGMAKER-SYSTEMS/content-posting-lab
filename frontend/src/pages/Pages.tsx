@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { apiUrl } from '@/lib/api';
+import { apiUrl, withApiKey } from '@/lib/api';
 import { useWorkflowStore } from '@/stores/workflowStore';
 
 // Pages — the page is the unit. What actually goes on a page: the library
@@ -49,7 +49,7 @@ interface ProjectInfo {
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  const res = await fetch(url, withApiKey(init));
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `Request failed (${res.status})`);

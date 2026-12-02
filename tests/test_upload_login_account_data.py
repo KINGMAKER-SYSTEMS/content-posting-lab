@@ -23,7 +23,9 @@ def test_login_preserves_account_as_data_without_execution(monkeypatch, account)
 
     async def fake_exec(*args, **kwargs):
         commands.append(args)
-        return SimpleNamespace(pid=4242)
+        async def wait():
+            return 0
+        return SimpleNamespace(pid=4242, wait=wait)
 
     monkeypatch.setattr(upload.asyncio, "create_subprocess_exec", fake_exec)
     monkeypatch.setattr(upload, "require_upload_runtime", lambda: None)

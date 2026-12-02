@@ -2241,17 +2241,32 @@ async def run_media_retention_remedy(
     floor pressure, so it never deletes anything the sweep would not delete on its
     own. It is idempotent: a repeat call re-plans from the same job snapshot and
     finds nothing new. Fail closed behind the machine bearer.
+
+    The operator kill switch is honored here too: with
+    ``CONTENT_LAB_MEDIA_RETENTION=off`` the forced floor pass is skipped, because
+    each pass probes the Control Plane once per unconfirmed clip and deletes
+    files, which is exactly what the switch pauses. Dead threads are still
+    revived — the revived loop re-checks the switch on every tick — and the
+    response carries ``paused: true`` with no ``summary``, so the watcher can
+    tell a deliberately paused Lab from a remedy that ran and freed nothing.
     """
     require_control_plane_bearer(authorization)
     if x_rt_lane != CONTROL_PLANE_LANE:
         raise HTTPException(status_code=400, detail="X-RT-Lane must be content-bucket-control-plane")
     revived = _dead_retention_threads()
     start_compaction_scheduler()
+    if _media_retention_paused():
+        return {
+            "schema": "content-lab.media-retention-remedy.v1",
+            "paused": True,
+            "revivedThreads": revived,
+        }
     summary = await anyio.to_thread.run_sync(
         lambda: run_generated_media_retention_once(pressure="floor"),
     )
     return {
         "schema": "content-lab.media-retention-remedy.v1",
+        "paused": False,
         "revivedThreads": revived,
         "summary": summary,
     }
