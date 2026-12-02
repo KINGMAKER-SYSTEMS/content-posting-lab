@@ -38,6 +38,7 @@ function AppShell() {
     setActiveProjectName,
     updateProjectStats,
     addNotification,
+    setProfileListingAvailable,
   } = useWorkflowStore();
 
   const [projects, setProjects] = useState<Project[]>([]);
@@ -93,6 +94,16 @@ function AppShell() {
       const items: HealthBannerItem[] = [];
       if (!payload.ffmpeg) items.push({ id: 'ffmpeg', tone: 'warn', message: 'ffmpeg not found - generation and burn jobs will fail.' });
       if (!payload.ytdlp) items.push({ id: 'ytdlp', tone: 'warn', message: 'yt-dlp not found - caption scraping will fail.' });
+      // Absent capabilities means an older backend: keep the UI permissive
+      // rather than hiding a working scrape form.
+      setProfileListingAvailable(payload.capabilities?.profile_listing !== false);
+      if (payload.capabilities?.profile_listing === false) {
+        items.push({
+          id: 'profile-listing',
+          tone: 'warn',
+          message: 'Profile listing is unavailable on this deployment - TikTok profile scraping is disabled (Playwright fallback not installed).',
+        });
+      }
       const providerCount = Object.values(payload.providers || {}).filter(Boolean).length;
       if (providerCount === 0) items.push({ id: 'providers', tone: 'info', message: 'No video providers configured. Add API keys to .env to enable generation.' });
       setHealthItems(items);
