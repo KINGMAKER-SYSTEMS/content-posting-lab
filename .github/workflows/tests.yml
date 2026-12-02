@@ -28,7 +28,11 @@ jobs:
       - name: ffmpeg
         run: |
           if ! command -v ffmpeg >/dev/null; then
-            sudo timeout 240 apt-get install -y --no-install-recommends -o Acquire::Retries=3 ffmpeg
+            for i in 1 2 3 4; do
+              sudo timeout 150 apt-get install -y --no-install-recommends \
+                -o Acquire::Retries=3 -o Acquire::http::Timeout=20 ffmpeg && break
+              sudo apt-get update -o Acquire::http::Timeout=20 || true
+            done
           fi
           ffmpeg -version | head -1
       - name: Install Python deps
