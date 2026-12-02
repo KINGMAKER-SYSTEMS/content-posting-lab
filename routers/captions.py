@@ -19,6 +19,8 @@ router = APIRouter()
 
 # ── WebSocket client registry ────────────────────────────────────────
 _ws_clients: dict[str, list[WebSocket]] = {}
+# Retain tasks across disconnects and claim each id before yielding.
+_running_jobs: dict[str, asyncio.Task] = {}
 
 
 async def _broadcast(job_id: str, event: str, data: dict):
@@ -282,9 +284,13 @@ async def websocket_scrape(ws: WebSocket, job_id: str):
         while True:
             raw = await ws.receive_text()
             msg = json.loads(raw)
-            if msg.get("action") == "start":
+            if msg.get("action") == "ping":
+                await ws.send_text(json.dumps({"event": "pong"}))
+            elif msg.get("action") == "start":
+                if job_id in _running_jobs:
+                    continue
                 log.info("start scrape: profile=%s max=%s job=%s", msg.get('profile_url', '')[:60], msg.get('max_videos'), job_id[:8])
-                asyncio.create_task(
+                task = asyncio.create_task(
                     _run_pipeline(
                         job_id,
                         msg["profile_url"],
@@ -293,6 +299,8 @@ async def websocket_scrape(ws: WebSocket, job_id: str):
                         msg.get("project"),
                     )
                 )
+                _running_jobs[job_id] = task
+                task.add_done_callback(lambda _task: _running_jobs.pop(job_id, None))
     except WebSocketDisconnect:
         log.info("WS disconnected: %s", job_id[:8])
     finally:
