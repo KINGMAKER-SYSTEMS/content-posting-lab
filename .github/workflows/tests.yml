@@ -38,6 +38,7 @@ jobs:
       - name: Offline pytest suite (fails only on regressions)
         env:
           CI_GATE_XDIST: "4"
+          CI_GATE_TIMEOUT: "180"
         run: python tools/ci_gate.py --failed-out failed-tests.txt
       - name: Upload failing test ids
         if: always()

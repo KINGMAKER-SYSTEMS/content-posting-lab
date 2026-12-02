@@ -41,7 +41,9 @@ def main():
     env = dict(os.environ)
     env.pop("RAILWAY_VOLUME_MOUNT_PATH", None)
     cmd = [sys.executable, "-m", "pytest", "tests", "-q", "-p", "no:cacheprovider",
-           "-rfE", "--tb=short", "-W", "ignore", *a.pytest_args]
+           "-rfE", "--tb=short", "-W", "ignore", "--durations=15", *a.pytest_args]
+    if os.environ.get("CI_GATE_TIMEOUT"):
+        cmd += ["--timeout", os.environ["CI_GATE_TIMEOUT"]]
     if os.environ.get("CI_GATE_XDIST"):
         cmd += ["-n", os.environ["CI_GATE_XDIST"]]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
