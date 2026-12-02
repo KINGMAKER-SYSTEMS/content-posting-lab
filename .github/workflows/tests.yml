@@ -34,7 +34,7 @@ jobs:
       - name: Install Python deps
         run: |
           python -m pip install -q uv
-          uv pip install --system -r requirements.txt pytest pytest-asyncio pytest-xdist
+          uv pip install --system -r requirements.txt pytest pytest-asyncio pytest-xdist pytest-timeout
       - name: Offline pytest suite (fails only on regressions)
         env:
           CI_GATE_XDIST: "4"
