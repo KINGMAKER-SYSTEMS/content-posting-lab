@@ -52,6 +52,7 @@ from routers.local_worker import router as local_worker_router
 from routers.agenticnews import router as agenticnews_router
 import services.agenticnews as agenticnews_db
 from services.post_render import source_duration_repair_enabled
+from scraper.frame_extractor import profile_listing_available
 from services.json_store import JsonStoreUnavailable
 
 load_dotenv()
@@ -443,6 +444,10 @@ async def health_check():
         "ytdlp": ytdlp_ok,
         "capabilities": {
             "source_duration_repair_v1": source_duration_repair_enabled(),
+            # Coarse capability signal (bool) for the UI; no provider or spend
+            # detail. False on the production image, which deliberately omits
+            # the Playwright profile-listing fallback.
+            "profile_listing": profile_listing_available(),
         },
         "providers": providers,
         # This route is deliberately unauthenticated. Keep only the integrity

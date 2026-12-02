@@ -280,6 +280,10 @@ export interface HealthResponse {
   status: "ok" | "degraded";
   ffmpeg: boolean;
   ytdlp: boolean;
+  capabilities?: {
+    profile_listing?: boolean;
+    [key: string]: boolean | undefined;
+  };
   providers: Record<string, boolean>;
   postiz?: boolean;
 }

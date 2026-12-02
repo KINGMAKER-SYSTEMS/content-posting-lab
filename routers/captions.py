@@ -53,7 +53,7 @@ async def _run_pipeline(
     sort: str,
     project: str | None = None,
 ):
-    from scraper.frame_extractor import list_profile_videos, get_thumbnail
+    from scraper.frame_extractor import ProfileListingUnavailable, list_profile_videos, get_thumbnail
     from scraper.caption_extractor import extract_caption
     from scraper.sentiment_analyzer import analyze_mood
 
@@ -266,6 +266,11 @@ async def _run_pipeline(
             },
         )
 
+    except ProfileListingUnavailable as e:
+        # The deployment has no Playwright fallback for profile listing. Say
+        # exactly that to the client instead of a generic failure.
+        log.warning("profile listing unavailable for job=%s", job_id[:8])
+        await _broadcast(job_id, "error", {"error": str(e)})
     except Exception as e:
         log.error("pipeline failed for job=%s: %s", job_id[:8], e, exc_info=True)
         await _broadcast(job_id, "error", {"error": str(e)})
