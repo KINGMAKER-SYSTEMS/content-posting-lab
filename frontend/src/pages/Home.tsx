@@ -8,7 +8,7 @@ import {
   FolderOpenIcon,
   type IconProps,
 } from '@phosphor-icons/react';
-import { apiUrl } from '../lib/api';
+import { fetchApiResponse } from '../lib/api';
 import { useWorkflowStore } from '../stores/workflowStore';
 import { ConfirmModal, EmptyState } from '../components';
 import type {
@@ -26,14 +26,14 @@ import { Input } from '@/components/ui/input';
 // ── API helpers ─────────────────────────────────────────────────────
 
 async function fetchProjects(): Promise<Project[]> {
-  const res = await fetch(apiUrl('/api/projects'));
+  const res = await fetchApiResponse('/api/projects');
   if (!res.ok) throw new Error(`Failed to fetch projects (${res.status})`);
   const payload = (await res.json()) as ProjectListResponse;
   return payload.projects;
 }
 
 async function createProjectApi(data: CreateProjectRequest): Promise<Project> {
-  const res = await fetch(apiUrl('/api/projects'), {
+  const res = await fetchApiResponse('/api/projects', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -47,7 +47,7 @@ async function createProjectApi(data: CreateProjectRequest): Promise<Project> {
 }
 
 async function deleteProjectApi(name: string): Promise<DeleteProjectResponse> {
-  const res = await fetch(apiUrl(`/api/projects/${encodeURIComponent(name)}`), { method: 'DELETE' });
+  const res = await fetchApiResponse(`/api/projects/${encodeURIComponent(name)}`, { method: 'DELETE' });
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `Failed to delete project (${res.status})`);

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { apiUrl, staticUrl } from '../lib/api';
+import { staticUrl, fetchApiResponse } from '../lib/api';
 import { useWorkflowStore } from '../stores/workflowStore';
 import type {
   ColorCorrection,
@@ -237,7 +237,7 @@ function startPolling(
     }
 
     try {
-      const res = await fetch(apiUrl(`/api/video/jobs/${jobId}`));
+      const res = await fetchApiResponse(`/api/video/jobs/${jobId}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const job: Job = await res.json();
       consecutiveErrors = 0;
@@ -422,7 +422,7 @@ export function GeneratePage() {
 
     let isCancelled = false;
 
-    fetch(apiUrl('/api/video/providers'))
+    fetchApiResponse('/api/video/providers')
       .then(async (res) => {
         if (!res.ok) {
           const text = await res.text();
@@ -445,7 +445,7 @@ export function GeneratePage() {
         addNotification('error', message);
       });
 
-    fetch(apiUrl('/api/video/provider-schemas'))
+    fetchApiResponse('/api/video/provider-schemas')
       .then((r) => (r.ok ? r.json() : {}))
       .then((data: ProviderSchemas) => {
         if (!isCancelled) setProviderSchemas(data);
@@ -459,7 +459,7 @@ export function GeneratePage() {
 
   const fetchHistory = useCallback(() => {
     if (!activeProjectName) return;
-    fetch(apiUrl(`/api/video/prompts?project=${encodeURIComponent(activeProjectName)}`))
+    fetchApiResponse(`/api/video/prompts?project=${encodeURIComponent(activeProjectName)}`)
       .then((r) => (r.ok ? r.json() : []))
       .then((data: PromptEntry[]) => setPromptHistory(data))
       .catch(() => {});
@@ -480,7 +480,7 @@ export function GeneratePage() {
 
     const recover = async () => {
       try {
-        const res = await fetch(apiUrl(`/api/video/jobs?project=${encodeURIComponent(activeProjectName)}`));
+        const res = await fetchApiResponse(`/api/video/jobs?project=${encodeURIComponent(activeProjectName)}`);
         if (!res.ok || cancelled) return;
         const serverJobs: Job[] = await res.json();
 
@@ -576,7 +576,7 @@ export function GeneratePage() {
 
   const clearHistory = async () => {
     if (!activeProjectName) return;
-    await fetch(apiUrl(`/api/video/prompts?project=${encodeURIComponent(activeProjectName)}`), { method: 'DELETE' });
+    await fetchApiResponse(`/api/video/prompts?project=${encodeURIComponent(activeProjectName)}`, { method: 'DELETE' });
     setPromptHistory([]);
   };
 
@@ -620,7 +620,7 @@ export function GeneratePage() {
     }
 
     try {
-      const res = await fetch(apiUrl('/api/video/generate'), {
+      const res = await fetchApiResponse('/api/video/generate', {
         method: 'POST',
         body: formData,
       });
@@ -806,7 +806,7 @@ export function GeneratePage() {
       for (let idx = 0; idx < chunks.length; idx++) {
         const paths = chunks[idx];
         const items = paths.map((p) => ({ path: p, color_correction: cc }));
-        const res = await fetch(apiUrl('/api/video/color-correct/bulk'), {
+        const res = await fetchApiResponse('/api/video/color-correct/bulk', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ project: activeProjectName, items }),
@@ -1076,7 +1076,7 @@ export function GeneratePage() {
                           e.stopPropagation();
                           const project = job.project || 'quick-test';
                           try {
-                            const r = await fetch(apiUrl(`/api/video/file?project=${encodeURIComponent(project)}&path=${encodeURIComponent(file!)}`), { method: 'DELETE' });
+                            const r = await fetchApiResponse(`/api/video/file?project=${encodeURIComponent(project)}&path=${encodeURIComponent(file!)}`, { method: 'DELETE' });
                             if (!r.ok) throw new Error('Failed');
                             const updatedVideos = job.videos.map((vv, vi) => {
                               if (vi !== vIdx) return vv;

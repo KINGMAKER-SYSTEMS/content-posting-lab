@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useWorkflowStore } from '@/stores/workflowStore';
-import { apiUrl, withApiKey } from '@/lib/api';
+import { apiUrl, withApiKey, fetchApiResponse } from '@/lib/api';
 import { TabNav } from '@/components/TabNav';
 import type {
   TelegramStatus,
@@ -307,12 +307,12 @@ export function DistributionPage() {
 
   const fetchEmailStatus = useCallback(async () => {
     try {
-      const resp = await fetch(apiUrl('/api/email/status'));
+      const resp = await fetchApiResponse('/api/email/status');
       if (!resp.ok) throw new Error('Failed');
       const data = (await resp.json()) as EmailStatusResponse;
       setEmailStatus(data);
       if (data.configured) {
-        const destResp = await fetch(apiUrl('/api/email/destinations'));
+        const destResp = await fetchApiResponse('/api/email/destinations');
         if (destResp.ok) {
           const destData = await destResp.json();
           setDestinations(destData.destinations ?? []);
@@ -326,7 +326,7 @@ export function DistributionPage() {
   const fetchRoster = useCallback(async () => {
     setRosterLoading(true);
     try {
-      const resp = await fetch(apiUrl('/api/roster/'));
+      const resp = await fetchApiResponse('/api/roster/');
       if (!resp.ok) throw new Error(`Failed (${resp.status})`);
       const data = await resp.json();
       storeSetRosterPages(data.pages ?? []);
@@ -339,7 +339,7 @@ export function DistributionPage() {
 
   const fetchCookies = useCallback(async () => {
     try {
-      const resp = await fetch(apiUrl('/api/upload/cookies'));
+      const resp = await fetchApiResponse('/api/upload/cookies');
       if (!resp.ok) return;
       const data = await resp.json();
       const statuses: Record<string, string> = {};
@@ -352,7 +352,7 @@ export function DistributionPage() {
 
   const fetchUploadJobs = useCallback(async () => {
     try {
-      const resp = await fetch(apiUrl('/api/upload/jobs'));
+      const resp = await fetchApiResponse('/api/upload/jobs');
       if (!resp.ok) return;
       const data = await resp.json();
       setUploadJobs(data.jobs ?? []);
@@ -363,7 +363,7 @@ export function DistributionPage() {
   const syncFromPostiz = useCallback(async () => {
     setSyncing(true);
     try {
-      const resp = await fetch(apiUrl('/api/roster/sync'), { method: 'POST' });
+      const resp = await fetchApiResponse('/api/roster/sync', { method: 'POST' });
       if (!resp.ok) {
         const text = await resp.text();
         throw new Error(text || `Sync failed (${resp.status})`);
@@ -390,7 +390,7 @@ export function DistributionPage() {
     setTgLoading(true);
     refreshTelegram().finally(() => {
       setTgLoading(false);
-      fetch(apiUrl('/api/telegram/sounds/sync'), withApiKey({ method: 'POST' }))
+      fetchApiResponse('/api/telegram/sounds/sync', { method: 'POST' })
         .then(() => refreshTelegram())
         .catch(() => {});
     });
@@ -560,7 +560,7 @@ export function DistributionPage() {
   const syncFromNotion = useCallback(async () => {
     setPagesNotionSyncing(true);
     try {
-      const resp = await fetch(apiUrl('/api/roster/sync-notion'), { method: 'POST' });
+      const resp = await fetchApiResponse('/api/roster/sync-notion', { method: 'POST' });
       if (!resp.ok) {
         const text = await resp.text();
         throw new Error(text || `Notion sync failed (${resp.status})`);
@@ -591,18 +591,18 @@ export function DistributionPage() {
     setAssignChainLoading(page.integration_id);
     try {
       // 1. Assign the page to the poster
-      const assignRes = await fetch(apiUrl(`/api/telegram/posters/${encodeURIComponent(posterId)}/pages`), withApiKey({
+      const assignRes = await fetchApiResponse(`/api/telegram/posters/${encodeURIComponent(posterId)}/pages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ page_ids: [page.integration_id], page_names: { [page.integration_id]: page.name } }),
-      }));
+      });
       if (!assignRes.ok) {
         const text = await assignRes.text();
         throw new Error(text || `Assign failed (${assignRes.status})`);
       }
 
       // 2. Sync topics — creates the forum topic in the poster's group
-      const syncRes = await fetch(apiUrl(`/api/telegram/posters/${encodeURIComponent(posterId)}/sync-topics`), withApiKey({ method: 'POST' }));
+      const syncRes = await fetchApiResponse(`/api/telegram/posters/${encodeURIComponent(posterId)}/sync-topics`, { method: 'POST' });
       if (!syncRes.ok) {
         const text = await syncRes.text();
         throw new Error(text || `Topic sync failed (${syncRes.status})`);
@@ -628,10 +628,10 @@ export function DistributionPage() {
         const page = rosterPages.find((p) => p.integration_id === pid);
         if (page?.name) pageNames[pid] = page.name;
       }
-      const res = await fetch(apiUrl(`/api/telegram/posters/${encodeURIComponent(posterId)}/pages`), withApiKey({
+      const res = await fetchApiResponse(`/api/telegram/posters/${encodeURIComponent(posterId)}/pages`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ page_ids: pageIds, page_names: pageNames }),
-      }));
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.detail || JSON.stringify(data) || `Request failed (${res.status})`);
       setPosterSelectedPages((prev) => ({ ...prev, [posterId]: new Set() }));
@@ -740,7 +740,7 @@ export function DistributionPage() {
   const handleScanInventory = useCallback(async () => {
     setScanning(true); setScanResult(null); setScanProgress('Starting scan...');
     try {
-      await fetch(apiUrl('/api/telegram/staging-group/scan-inventory'), withApiKey({ method: 'POST' }));
+      await fetchApiResponse('/api/telegram/staging-group/scan-inventory', { method: 'POST' });
       for (let i = 0; i < 300; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         try {
@@ -763,7 +763,7 @@ export function DistributionPage() {
   const handleDiscoverTopics = useCallback(async () => {
     setDiscovering(true); setDiscoverProgress('Starting discovery...');
     try {
-      await fetch(apiUrl('/api/telegram/staging-group/discover-topics'), withApiKey({ method: 'POST' }));
+      await fetchApiResponse('/api/telegram/staging-group/discover-topics', { method: 'POST' });
       for (let i = 0; i < 600; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         try {
@@ -826,7 +826,7 @@ export function DistributionPage() {
 
   const assignProject = useCallback(async (integrationId: string, project: string | null) => {
     try {
-      const resp = await fetch(apiUrl(`/api/roster/${integrationId}`), {
+      const resp = await fetchApiResponse(`/api/roster/${integrationId}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ project }),
       });
@@ -843,7 +843,7 @@ export function DistributionPage() {
     }
     setCreatingEmailFor(page.integration_id);
     try {
-      const resp = await fetch(apiUrl('/api/email/auto-create'), {
+      const resp = await fetchApiResponse('/api/email/auto-create', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ integration_id: page.integration_id, account_name: page.name, destination: verifiedDestinations[0].email }),
       });
@@ -861,7 +861,7 @@ export function DistributionPage() {
       return;
     }
     try {
-      const resp = await fetch(apiUrl(`/api/email/rules/${page.email_rule_id}?integration_id=${page.integration_id}`), { method: 'DELETE' });
+      const resp = await fetchApiResponse(`/api/email/rules/${page.email_rule_id}?integration_id=${page.integration_id}`, { method: 'DELETE' });
       if (!resp.ok) throw new Error('Failed to delete');
       storeSetRosterPages(rosterPages.map((p) =>
         p.integration_id === page.integration_id ? { ...p, email_alias: null, email_rule_id: null, fwd_destination: null } : p));
@@ -873,7 +873,7 @@ export function DistributionPage() {
     if (!newDestEmail.trim()) return;
     setAddingDest(true);
     try {
-      const resp = await fetch(apiUrl('/api/email/destinations'), {
+      const resp = await fetchApiResponse('/api/email/destinations', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: newDestEmail.trim() }),
       });
@@ -888,7 +888,7 @@ export function DistributionPage() {
   const triggerLogin = useCallback(async (accountName: string) => {
     setLoggingIn(accountName);
     try {
-      const resp = await fetch(apiUrl(`/api/upload/login/${accountName}`), { method: 'POST' });
+      const resp = await fetchApiResponse(`/api/upload/login/${accountName}`, { method: 'POST' });
       if (!resp.ok) throw new Error('Login failed');
       addNotification('info', `Browser opened for ${accountName}. Complete login manually.`);
       setTimeout(() => void fetchCookies(), 10000);
@@ -900,7 +900,7 @@ export function DistributionPage() {
     if (!uploadTarget) return;
     setSubmittingUpload(true);
     try {
-      const resp = await fetch(apiUrl('/api/upload/submit'), {
+      const resp = await fetchApiResponse('/api/upload/submit', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildUploadSubmitRequest({
           videoPath,
@@ -929,7 +929,7 @@ export function DistributionPage() {
 
   const cancelUploadJob = useCallback(async (jobId: string) => {
     try {
-      const resp = await fetch(apiUrl(`/api/upload/jobs/${jobId}/cancel`), { method: 'POST' });
+      const resp = await fetchApiResponse(`/api/upload/jobs/${jobId}/cancel`, { method: 'POST' });
       if (!resp.ok) throw new Error('Cancel failed');
       const data = await resp.json();
       updateUploadJob(data.job as UploadJob);

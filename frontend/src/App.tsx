@@ -15,7 +15,7 @@ import { BrandLogo } from './components/BrandLogo';
 import { useTheme } from './components/ThemeProvider';
 import { useWorkflowStore } from './stores/workflowStore';
 import { type HealthResponse, type Project, type ProjectListResponse } from './types/api';
-import { apiUrl } from './lib/api';
+import { fetchApiResponse } from './lib/api';
 import { Badge } from '@/components/ui/badge';
 
 interface HealthBannerItem {
@@ -72,7 +72,7 @@ function AppShell() {
 
   const fetchProjects = useCallback(async () => {
     try {
-      const response = await fetch(apiUrl('/api/projects'));
+      const response = await fetchApiResponse('/api/projects');
       if (!response.ok) throw new Error(`Failed to load projects (${response.status})`);
       const payload = (await response.json()) as ProjectListResponse;
       const list = payload.projects ?? [];
@@ -87,7 +87,7 @@ function AppShell() {
 
   const fetchHealth = useCallback(async () => {
     try {
-      const response = await fetch(apiUrl('/api/health'));
+      const response = await fetchApiResponse('/api/health');
       if (!response.ok) throw new Error(`Health check failed (${response.status})`);
       const payload = (await response.json()) as HealthResponse;
       const items: HealthBannerItem[] = [];
@@ -127,7 +127,7 @@ function AppShell() {
     let cancelled = false;
     const refresh = async () => {
       try {
-        const resp = await fetch(apiUrl('/api/pipeline/stages'));
+        const resp = await fetchApiResponse('/api/pipeline/stages');
         if (!resp.ok) return;
         const data = await resp.json();
         if (cancelled) return;
@@ -205,7 +205,7 @@ function AppShell() {
                   const trimmed = name.trim();
                   if (!trimmed) return;
                   try {
-                    const response = await fetch(apiUrl('/api/projects'), {
+                    const response = await fetchApiResponse('/api/projects', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ name: trimmed }),
