@@ -593,9 +593,11 @@ describe("EditorBayPage v2 timeline", () => {
 
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/agenticnews/editor-timelines/ep_real",
+      expect.objectContaining({ headers: expect.any(Headers) }),
     );
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/agenticnews/editor-timelines/ep_real/asset-health",
+      expect.objectContaining({ headers: expect.any(Headers) }),
     );
   });
 

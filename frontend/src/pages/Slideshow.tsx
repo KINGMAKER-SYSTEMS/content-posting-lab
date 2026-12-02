@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useWorkflowStore } from '../stores/workflowStore';
-import { apiUrl, withApiKey } from '../lib/api';
+import { apiUrl, fetchApiResponse } from '../lib/api';
 import { captureTextOverlay, fontFamilyName, getTextTranslateX } from '../lib/textOverlay';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -108,7 +108,7 @@ export function SlideshowPage() {
   const fetchImages = useCallback(async () => {
     if (!activeProjectName) return;
     try {
-      const res = await fetch(apiUrl(`/api/slideshow/images?project=${encodeURIComponent(activeProjectName)}`));
+      const res = await fetchApiResponse(`/api/slideshow/images?project=${encodeURIComponent(activeProjectName)}`);
       if (res.ok) { const data = await res.json(); setImages(data.images ?? []); }
     } catch { /* ignore */ }
   }, [activeProjectName]);
@@ -116,7 +116,7 @@ export function SlideshowPage() {
   const fetchRenders = useCallback(async () => {
     if (!activeProjectName) return;
     try {
-      const res = await fetch(apiUrl(`/api/slideshow/renders?project=${encodeURIComponent(activeProjectName)}`));
+      const res = await fetchApiResponse(`/api/slideshow/renders?project=${encodeURIComponent(activeProjectName)}`);
       if (res.ok) { const data = await res.json(); setRenders(data.renders ?? []); }
     } catch { /* ignore */ }
   }, [activeProjectName]);
@@ -124,7 +124,7 @@ export function SlideshowPage() {
   const fetchAudio = useCallback(async () => {
     if (!activeProjectName) return;
     try {
-      const res = await fetch(apiUrl(`/api/slideshow/audio?project=${encodeURIComponent(activeProjectName)}`));
+      const res = await fetchApiResponse(`/api/slideshow/audio?project=${encodeURIComponent(activeProjectName)}`);
       if (res.ok) { const data = await res.json(); setAudioFiles(data.audio ?? []); }
     } catch { /* ignore */ }
   }, [activeProjectName]);
@@ -132,14 +132,14 @@ export function SlideshowPage() {
   const fetchProjectVideos = useCallback(async () => {
     if (!activeProjectName) return;
     try {
-      const res = await fetch(apiUrl(`/api/slideshow/project-videos?project=${encodeURIComponent(activeProjectName)}`));
+      const res = await fetchApiResponse(`/api/slideshow/project-videos?project=${encodeURIComponent(activeProjectName)}`);
       if (res.ok) { const data = await res.json(); setProjectVideos(data.videos ?? []); }
     } catch { /* ignore */ }
   }, [activeProjectName]);
 
   const fetchFonts = useCallback(async () => {
     try {
-      const res = await fetch(apiUrl('/api/burn/fonts'));
+      const res = await fetchApiResponse('/api/burn/fonts');
       if (res.ok) { const data = await res.json(); setFonts(data.fonts ?? []); }
     } catch { /* ignore */ }
   }, []);
@@ -147,7 +147,7 @@ export function SlideshowPage() {
   const fetchCaptions = useCallback(async () => {
     if (!activeProjectName) return;
     try {
-      const res = await fetch(apiUrl(`/api/slideshow/captions?project=${encodeURIComponent(activeProjectName)}`));
+      const res = await fetchApiResponse(`/api/slideshow/captions?project=${encodeURIComponent(activeProjectName)}`);
       if (res.ok) { const data = await res.json(); setCaptionSources(data.sources ?? []); }
     } catch { /* ignore */ }
   }, [activeProjectName]);
@@ -155,14 +155,14 @@ export function SlideshowPage() {
   const fetchFormats = useCallback(async () => {
     if (!activeProjectName) return;
     try {
-      const res = await fetch(apiUrl(`/api/slideshow/formats?project=${encodeURIComponent(activeProjectName)}`));
+      const res = await fetchApiResponse(`/api/slideshow/formats?project=${encodeURIComponent(activeProjectName)}`);
       if (res.ok) { const data = await res.json(); setFormats(data.formats ?? []); }
     } catch { /* ignore */ }
   }, [activeProjectName]);
 
   const fetchCampaignSounds = useCallback(async () => {
     try {
-      const res = await fetch(apiUrl('/api/telegram/sounds?active_only=true'), withApiKey());
+      const res = await fetchApiResponse('/api/telegram/sounds?active_only=true', undefined);
       if (res.ok) {
         const data = await res.json();
         // /api/telegram/sounds returns an array directly, not { sounds: [...] }
@@ -179,7 +179,7 @@ export function SlideshowPage() {
     setPreparingSound(true);
 
     try {
-      const res = await fetch(apiUrl('/api/slideshow/sounds/prepare'), {
+      const res = await fetchApiResponse('/api/slideshow/sounds/prepare', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -259,7 +259,7 @@ export function SlideshowPage() {
       const formData = new FormData();
       formData.append('project', activeProjectName);
       for (let i = 0; i < files.length; i++) formData.append('files', files[i]);
-      const res = await fetch(apiUrl('/api/slideshow/upload'), { method: 'POST', body: formData });
+      const res = await fetchApiResponse('/api/slideshow/upload', { method: 'POST', body: formData });
       if (!res.ok) throw new Error(`Upload failed (${res.status})`);
       addNotification('success', `Uploaded ${files.length} image(s)`);
       void fetchImages();
@@ -274,8 +274,8 @@ export function SlideshowPage() {
   const handleDeleteImage = useCallback(async (filename: string) => {
     if (!activeProjectName) return;
     try {
-      const res = await fetch(
-        apiUrl(`/api/slideshow/images/${encodeURIComponent(filename)}?project=${encodeURIComponent(activeProjectName)}`),
+      const res = await fetchApiResponse(
+        `/api/slideshow/images/${encodeURIComponent(filename)}?project=${encodeURIComponent(activeProjectName)}`,
         { method: 'DELETE' },
       );
       if (!res.ok) throw new Error(`Delete failed (${res.status})`);
@@ -296,7 +296,7 @@ export function SlideshowPage() {
       const formData = new FormData();
       formData.append('project', activeProjectName);
       formData.append('file', files[0]);
-      const res = await fetch(apiUrl('/api/slideshow/audio/upload'), { method: 'POST', body: formData });
+      const res = await fetchApiResponse('/api/slideshow/audio/upload', { method: 'POST', body: formData });
       if (!res.ok) throw new Error(`Upload failed (${res.status})`);
       const data = await res.json();
       addNotification('success', `Uploaded audio: ${files[0].name}`);
@@ -313,8 +313,8 @@ export function SlideshowPage() {
   const handleDeleteAudio = useCallback(async (filename: string) => {
     if (!activeProjectName) return;
     try {
-      const res = await fetch(
-        apiUrl(`/api/slideshow/audio/${encodeURIComponent(filename)}?project=${encodeURIComponent(activeProjectName)}`),
+      const res = await fetchApiResponse(
+        `/api/slideshow/audio/${encodeURIComponent(filename)}?project=${encodeURIComponent(activeProjectName)}`,
         { method: 'DELETE' },
       );
       if (!res.ok) throw new Error(`Delete failed`);
@@ -363,7 +363,7 @@ export function SlideshowPage() {
         audio: selectedAudio || undefined,
       };
 
-      const res = await fetch(apiUrl('/api/slideshow/render-v2'), {
+      const res = await fetchApiResponse('/api/slideshow/render-v2', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
       if (!res.ok) throw new Error(`Render request failed (${res.status})`);
@@ -372,7 +372,7 @@ export function SlideshowPage() {
 
       pollingRef.current = setInterval(async () => {
         try {
-          const pollRes = await fetch(apiUrl(`/api/slideshow/job/${newJobId}`));
+          const pollRes = await fetchApiResponse(`/api/slideshow/job/${newJobId}`);
           if (!pollRes.ok) return;
           const pollData = (await pollRes.json()) as SlideshowRenderJob;
           setJob(pollData);
@@ -415,7 +415,7 @@ export function SlideshowPage() {
         body.audio = selectedAudio;
       }
 
-      const res = await fetch(apiUrl('/api/slideshow/render-meme'), {
+      const res = await fetchApiResponse('/api/slideshow/render-meme', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
       if (!res.ok) throw new Error(`Meme render failed (${res.status})`);
@@ -424,7 +424,7 @@ export function SlideshowPage() {
 
       memePollingRef.current = setInterval(async () => {
         try {
-          const pollRes = await fetch(apiUrl(`/api/slideshow/job/${newJobId}`));
+          const pollRes = await fetchApiResponse(`/api/slideshow/job/${newJobId}`);
           if (!pollRes.ok) return;
           const pollData = (await pollRes.json()) as BatchJobStatus;
           setBatchJob(pollData);
@@ -461,8 +461,8 @@ export function SlideshowPage() {
   const handleDeleteRender = useCallback(async (filename: string) => {
     if (!activeProjectName) return;
     try {
-      const res = await fetch(
-        apiUrl(`/api/slideshow/renders/${encodeURIComponent(filename)}?project=${encodeURIComponent(activeProjectName)}`),
+      const res = await fetchApiResponse(
+        `/api/slideshow/renders/${encodeURIComponent(filename)}?project=${encodeURIComponent(activeProjectName)}`,
         { method: 'DELETE' },
       );
       if (!res.ok) throw new Error(`Delete failed`);
@@ -496,7 +496,7 @@ export function SlideshowPage() {
     }
 
     try {
-      const res = await fetch(apiUrl('/api/slideshow/formats'), {
+      const res = await fetchApiResponse('/api/slideshow/formats', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ project: activeProjectName, name: formatName.trim(), mode, config }),
       });
@@ -544,8 +544,8 @@ export function SlideshowPage() {
     if (!activeProjectName) return;
     try {
       const safeName = name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-      const res = await fetch(
-        apiUrl(`/api/slideshow/formats/${encodeURIComponent(safeName)}?project=${encodeURIComponent(activeProjectName)}`),
+      const res = await fetchApiResponse(
+        `/api/slideshow/formats/${encodeURIComponent(safeName)}?project=${encodeURIComponent(activeProjectName)}`,
         { method: 'DELETE' },
       );
       if (!res.ok) throw new Error('Delete failed');

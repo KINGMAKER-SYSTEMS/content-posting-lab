@@ -7,7 +7,7 @@ import {
   WarningIcon,
   ArrowRightIcon,
 } from '@phosphor-icons/react';
-import { apiUrl, wsUrl } from '../lib/api';
+import { apiUrl, wsUrl, fetchApiResponse } from '../lib/api';
 import { EmptyState, ProgressBar } from '../components';
 import { useWebSocket, type WebSocketStatus } from '../hooks/useWebSocket';
 import { useWorkflowStore } from '../stores/workflowStore';
@@ -739,7 +739,7 @@ function CaptionHistory({
 
   const loadHistory = async () => {
     try {
-      const r = await fetch(apiUrl(`/api/captions/history?project=${encodeURIComponent(projectName)}`));
+      const r = await fetchApiResponse(`/api/captions/history?project=${encodeURIComponent(projectName)}`);
       if (!r.ok) return;
       const d = await r.json();
       setBatches(d.batches ?? []);
@@ -752,7 +752,7 @@ function CaptionHistory({
     const newName = renameValue.trim();
     if (!newName || newName === oldName) { setRenamingId(null); return; }
     try {
-      const r = await fetch(apiUrl('/api/captions/rename-batch'), {
+      const r = await fetchApiResponse('/api/captions/rename-batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ project: projectName, old_name: oldName, new_name: newName }),

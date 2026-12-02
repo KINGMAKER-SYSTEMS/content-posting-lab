@@ -44,6 +44,12 @@ export function withApiKey(init?: RequestInit): RequestInit {
   return { ...init, headers };
 }
 
+/** Fetch an API path with authentication, preserving the raw response for
+ * streams, blobs, custom error handling and status/header inspection. */
+export function fetchApiResponse(path: string, init?: RequestInit): Promise<Response> {
+  return fetch(apiUrl(path), withApiKey(init));
+}
+
 /**
  * Fetch wrapper with standardized error handling.
  *
@@ -56,7 +62,7 @@ export async function fetchApi<T = unknown>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
-  const res = await fetch(apiUrl(path), withApiKey(init));
+  const res = await fetchApiResponse(path, init);
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
     try {
