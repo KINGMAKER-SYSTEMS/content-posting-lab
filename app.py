@@ -234,8 +234,12 @@ async def lifespan(app: FastAPI):
         import services.abn_factory as abn_factory
         await abn_factory.start_factory()
     except Exception as e:
+        # The whole factory stays down when this fires, and a warning line
+        # scrolls by unnoticed in deploy logs (which is exactly how the image
+        # omitting scripts/ shipped ModuleNotFoundError here). Log at ERROR so
+        # a never-started factory is visible without digging.
         import logging
-        logging.getLogger(__name__).warning(f"agenticnews init failed: {e}")
+        logging.getLogger(__name__).error(f"agenticnews init failed: {e}")
 
     await _refresh_tool_status()
     ffmpeg_ok, ytdlp_ok = _tool_status
