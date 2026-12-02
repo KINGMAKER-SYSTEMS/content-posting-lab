@@ -1918,36 +1918,3 @@ Python 3.13: 8646 passed, 26 skipped, 4 failed; the same 4 fail on main
 `test_generation_moderation_retry` christmas-pov cases, one
 `test_offline_guard` case). Local branch only: not pushed, no PR, no deployment.
 _________________________________________________________________________________
-
-## 2026-11-24 — Media-retention remedy route honors the off kill switch
-
-worktree: factory/467-media-retention-remedy-route-ign-67bc51
-
-`CONTENT_LAB_MEDIA_RETENTION=off` is documented as the operator kill switch
-that pauses every retention pass (each pass probes the Control Plane once per
-unconfirmed clip, a production D1 read, and deletes files). The switch was
-only checked in `_media_retention_tick`, so the watcher remedy route
-`POST /api/control-plane/v1/media-retention/remedy` — which the control-plane
-lab-volume-watch job calls automatically when the volume is above 80% and not
-dropping, exactly the state a paused retention loop produces — still ran its
-forced floor sweep and hammered D1 while the operator had paused the Lab.
-`run_media_retention_remedy` in `routers/control_plane.py` now checks
-`_media_retention_paused()` after the bearer/lane gates: it still revives any
-dead compaction/retention thread (the revived loop re-checks the switch every
-tick), but skips the sweep and answers `paused: true` with no `summary`, so
-the watcher can tell a deliberately paused Lab from a remedy that ran and
-freed nothing. The un-paused response now carries `paused: false` beside the
-unchanged `summary`. `tests/test_media_retention_remedy.py` gained a kill-switch
-case (off/OFF/" Off " → no pass, `paused` true, no `summary`, threads still
-reported revived) and a not-off case (unset/""/on/of/false → the forced floor
-pass still runs), and the fixture clears the env var so the suite stays
-independent of the host environment. AGENTS.md's retention contract records
-that every entry point, not just the tick, must check the switch. Full suite
-under Python 3.13: 8741 passed, 26 skipped, 4 failed — the same 4 fail on the
-base merge commit 6184965 (`test_dossier_ingredients` unused-provider, two
-`test_generation_moderation_retry` christmas-pov cases, one
-`test_offline_guard` case), so they are pre-existing and unrelated. Focused:
-`tests/test_media_retention_remedy.py` + `tests/test_media_retention_killswitch.py`
-12 passed. Local branch only: not pushed, no PR, no deployment.
-_________________________________________________________________________________
-
