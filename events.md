@@ -1918,3 +1918,18 @@ Python 3.13: 8646 passed, 26 skipped, 4 failed; the same 4 fail on main
 `test_generation_moderation_retry` christmas-pov cases, one
 `test_offline_guard` case). Local branch only: not pushed, no PR, no deployment.
 _________________________________________________________________________________
+time:      [02:05] [02-12-26]
+agent:     [codex] [codex]
+worktree:  [factory/466-job-creation-treats-an-unreadabl-283f4d]
+type:      [bug report]
+area:      [backend]
+
+Job-store mutations now refuse unreadable or invalid existing stores rather
+than replacing their history with an empty base. Create-job regressions cover
+invalid bytes and missing jobs, with separate I/O-error and first-use checks.
+The focused job-store and creation suite passed 244 tests. The full `make test`
+run was interrupted after 1,971 passes and 12 failures: socket binds were denied
+by the sandbox and two performance checks missed their rate under load. The
+frontend unit suite passed 54 tests under Node 24; its end-to-end server could
+not bind in the sandbox.
+_________________________________________________________________________________
