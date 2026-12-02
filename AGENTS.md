@@ -109,6 +109,11 @@
   parent traversal and symlinked job directories; listing skips unsafe jobs and
   symlinked frame assets. The browser's UUID job IDs remain supported.
 
+- `routers/slideshow.py` streams image and audio uploads in bounded chunks.
+  Image requests accept at most 20 files of 25 MiB each; audio accepts one
+  file of 50 MiB. Oversized requests return 413 and remove staged files before
+  publishing images. Image cropping runs off the event loop.
+
 - Recreate LaMa frame cleaning records a private exact-image/mask/version
   budget-pending identity before the debit and a separate submission intent
   after debit and before the paid POST, then the returned Replicate prediction
@@ -1276,6 +1281,8 @@
   module and return the same versioned schema and hashes.
 
 ## Verification
+- Run `python -m pytest -q tests/test_slideshow_upload_cleanup.py tests/test_slideshow_upload_limits.py`
+  for slideshow upload limits, cleanup and off-thread cropping.
 - Run `pytest -q tests/test_generated_media_retention.py tests/test_source_import_flat_retention.py tests/test_scrambler_private_retention.py tests/test_slideshow_runner_ownership.py tests/test_truck_recovery_runner_ownership.py`
   for retention deadlines, malformed-job holds, probe fairness and protected media ownership.
 - Run `pytest -q tests/test_retention_descriptor_plan_peer_probe.py tests/test_retention_directory_descriptor_peer_probe.py tests/test_retention_resolver_plan_peer_probe.py tests/test_layerb_loop_recipe_runtime.py`

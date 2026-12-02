@@ -1918,3 +1918,16 @@ Python 3.13: 8646 passed, 26 skipped, 4 failed; the same 4 fail on main
 `test_generation_moderation_retry` christmas-pov cases, one
 `test_offline_guard` case). Local branch only: not pushed, no PR, no deployment.
 _________________________________________________________________________________
+time:      [03:56] [02-12-26]
+agent:     [codex] [codex]
+worktree:  [factory/460-slideshow-image-and-audio-upload-9f01a9]
+type:      [issues]
+area:      [backend]
+
+Bounded slideshow image and audio uploads, staged image batches before cropping,
+and moved cropping off the event loop. The focused upload tests passed (12).
+`make test` was interrupted after 13 minutes with 1,973 backend tests passed and
+11 failed: ten require socket binding denied by the sandbox and one concurrent
+writer performance check missed its rate under load. The separate frontend unit
+run failed on localStorage and timeouts; Playwright could not bind its server.
+_________________________________________________________________________________
