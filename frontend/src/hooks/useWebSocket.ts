@@ -103,6 +103,8 @@ export function useWebSocket(url: string | null, options: WebSocketOptions = {})
           reconnectAttemptsRef.current = 0;
           startHeartbeat();
 
+          const queuedStart = lastStartPayloadRef.current !== null
+            && queuedMessagesRef.current.includes(lastStartPayloadRef.current);
           if (queuedMessagesRef.current.length > 0) {
             for (const payload of queuedMessagesRef.current) {
               socket.send(payload);
@@ -110,11 +112,13 @@ export function useWebSocket(url: string | null, options: WebSocketOptions = {})
             queuedMessagesRef.current = [];
           }
 
-          if (hadReconnects && lastStartPayloadRef.current) {
-            socket.send(lastStartPayloadRef.current);
+          if (!queuedStart) {
+            if (hadReconnects && lastStartPayloadRef.current) {
+              socket.send(lastStartPayloadRef.current);
+            } else {
+              onOpenRef.current?.(event);
+            }
           }
-
-          onOpenRef.current?.(event);
         };
 
         socket.onmessage = (event) => {

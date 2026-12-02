@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import importlib.util
 import os
 import shutil
 import stat
@@ -83,9 +84,67 @@ def _check_deps():
             )
 
 
+class ProfileListingUnavailable(RuntimeError):
+    """The Playwright fallback for TikTok profile listing is not installed.
+
+    The production image intentionally omits `playwright`/`playwright-stealth`
+    (~500 MB of browser + libs). yt-dlp remains the primary lister; when it
+    refuses the listing (the normal case for TikTok profiles now), there is
+    no fallback on such a deployment, and the job must fail with a message
+    that says so instead of an `ImportError` traceback.
+    """
+
+
+_playwright_available: bool | None = None
+
+
+def _playwright_import_error() -> Exception | None:
+    """Return the import failure when Playwright is missing, else None.
+
+    Checked once per process. Only `ModuleNotFoundError` counts: the production
+    image never installs the package, so a missing module is the deployment
+    signal. Any other exception propagates and is treated as a runtime fault.
+    """
+    global _playwright_available
+    if _playwright_available is False:
+        return _playwright_missing_error
+    try:
+        importlib.util.find_spec("playwright")
+        importlib.util.find_spec("playwright_stealth")
+    except ModuleNotFoundError as e:
+        _playwright_available = False
+        return e
+    _playwright_available = True
+    return None
+
+
+# Snapshot of the first observed import failure, kept for repeat reports.
+_playwright_missing_error: ModuleNotFoundError | None = None
+
+
+def profile_listing_available() -> bool:
+    """True when the Playwright profile-listing fallback can be imported."""
+    return _playwright_import_error() is None
+
+
+def _require_playwright_for_profile_listing() -> None:
+    """Raise `ProfileListingUnavailable` once when Playwright is missing."""
+    global _playwright_missing_error
+    err = _playwright_import_error()
+    if err is not None:
+        if _playwright_missing_error is None:
+            _playwright_missing_error = err
+        raise ProfileListingUnavailable(
+            "profile listing is unavailable on this deployment: the "
+            "Playwright fallback is not installed and yt-dlp could not list "
+            "the profile"
+        ) from err
+
+
 async def _list_profile_videos_with_playwright(
     profile_url: str, max_videos: int, sort: str
 ) -> list[str]:
+    _require_playwright_for_profile_listing()
     from scraper.tiktok_scraper import _create_browser, collect_video_urls
 
     pw = None
@@ -109,12 +168,22 @@ async def list_profile_videos(
     _check_deps()
 
     if sort == "popular":
+        # Playwright is the only path that can sort by popularity. When it is
+        # not installed on this deployment, say so instead of falling through
+        # to a "latest" listing the caller did not ask for.
+        if not profile_listing_available():
+            raise ProfileListingUnavailable(
+                "profile listing by popular is unavailable on this deployment: "
+                "the Playwright path is not installed"
+            )
         try:
             urls = await _list_profile_videos_with_playwright(
                 profile_url, max_videos, sort
             )
             if urls:
                 return urls[:max_videos]
+        except ProfileListingUnavailable:
+            raise
         except Exception as e:
             print(f"[frame_extractor] Playwright fallback failed: {e}", flush=True)
 
@@ -137,23 +206,43 @@ async def list_profile_videos(
     )
     stdout, stderr = await proc.communicate()
     if proc.returncode != 0:
-        # yt-dlp can't list TikTok profiles directly anymore — fall back to Playwright
-        print(
-            f"[frame_extractor] yt-dlp listing failed, trying Playwright fallback",
-            flush=True,
-        )
-        try:
-            urls = await _list_profile_videos_with_playwright(
-                profile_url, max_videos, sort
-            )
-            if urls:
-                return urls[:max_videos]
-        except Exception as pw_err:
+        # yt-dlp can't list TikTok profiles directly anymore — fall back to Playwright.
+        # On the production image Playwright is deliberately not installed
+        # (~500 MB): report the deployment gap once instead of printing a
+        # missing-import traceback that reads as a scraper bug.
+        missing = not profile_listing_available()
+        if missing:
             print(
-                f"[frame_extractor] Playwright fallback also failed: {pw_err}",
+                "[frame_extractor] yt-dlp listing failed and Playwright is not "
+                "installed on this deployment: profile listing unavailable",
                 flush=True,
             )
+        else:
+            print(
+                "[frame_extractor] yt-dlp listing failed, trying Playwright fallback",
+                flush=True,
+            )
+        if not missing:
+            try:
+                urls = await _list_profile_videos_with_playwright(
+                    profile_url, max_videos, sort
+                )
+                if urls:
+                    return urls[:max_videos]
+            except ProfileListingUnavailable:  # pragma: no cover - guarded above
+                raise
+            except Exception as pw_err:
+                print(
+                    f"[frame_extractor] Playwright fallback also failed: {pw_err}",
+                    flush=True,
+                )
         err = stderr.decode(errors="replace").strip()
+        if missing:
+            raise ProfileListingUnavailable(
+                "profile listing is unavailable on this deployment: the "
+                "Playwright fallback is not installed and yt-dlp could not "
+                f"list the profile (yt-dlp said: {err[-300:]})"
+            )
         raise RuntimeError(f"yt-dlp listing failed: {err[-300:]}")
     urls = [
         line.strip() for line in stdout.decode().strip().splitlines() if line.strip()

@@ -1060,6 +1060,9 @@ def test_trigger_login_does_not_spawn_real_browser(sync_client, cookie_dir, monk
     class _FakeProc:
         pid = 4242
 
+        async def wait(self):
+            return 0
+
     async def _fake_exec(*args, **kwargs):
         return _FakeProc()
 

@@ -19,6 +19,8 @@ router = APIRouter()
 
 # ── WebSocket client registry ────────────────────────────────────────
 _ws_clients: dict[str, list[WebSocket]] = {}
+# Retain tasks across disconnects and claim each id before yielding.
+_running_jobs: dict[str, asyncio.Task] = {}
 
 
 async def _broadcast(job_id: str, event: str, data: dict):
@@ -51,7 +53,7 @@ async def _run_pipeline(
     sort: str,
     project: str | None = None,
 ):
-    from scraper.frame_extractor import list_profile_videos, get_thumbnail
+    from scraper.frame_extractor import ProfileListingUnavailable, list_profile_videos, get_thumbnail
     from scraper.caption_extractor import extract_caption
     from scraper.sentiment_analyzer import analyze_mood
 
@@ -264,6 +266,11 @@ async def _run_pipeline(
             },
         )
 
+    except ProfileListingUnavailable as e:
+        # The deployment has no Playwright fallback for profile listing. Say
+        # exactly that to the client instead of a generic failure.
+        log.warning("profile listing unavailable for job=%s", job_id[:8])
+        await _broadcast(job_id, "error", {"error": str(e)})
     except Exception as e:
         log.error("pipeline failed for job=%s: %s", job_id[:8], e, exc_info=True)
         await _broadcast(job_id, "error", {"error": str(e)})
@@ -282,9 +289,13 @@ async def websocket_scrape(ws: WebSocket, job_id: str):
         while True:
             raw = await ws.receive_text()
             msg = json.loads(raw)
-            if msg.get("action") == "start":
+            if msg.get("action") == "ping":
+                await ws.send_text(json.dumps({"event": "pong"}))
+            elif msg.get("action") == "start":
+                if job_id in _running_jobs:
+                    continue
                 log.info("start scrape: profile=%s max=%s job=%s", msg.get('profile_url', '')[:60], msg.get('max_videos'), job_id[:8])
-                asyncio.create_task(
+                task = asyncio.create_task(
                     _run_pipeline(
                         job_id,
                         msg["profile_url"],
@@ -293,6 +304,8 @@ async def websocket_scrape(ws: WebSocket, job_id: str):
                         msg.get("project"),
                     )
                 )
+                _running_jobs[job_id] = task
+                task.add_done_callback(lambda _task: _running_jobs.pop(job_id, None))
     except WebSocketDisconnect:
         log.info("WS disconnected: %s", job_id[:8])
     finally:

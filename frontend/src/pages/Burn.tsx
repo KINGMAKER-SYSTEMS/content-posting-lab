@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FolderOpenIcon, FlameIcon } from '@phosphor-icons/react';
-import { apiUrl, staticUrl } from '../lib/api';
+import { apiUrl, staticUrl, fetchApiResponse } from '../lib/api';
 import { EmptyState, LazyVideo, ProgressBar } from '../components';
 import { AssignToPagesDialog } from '../components/AssignToPagesDialog';
 import { useWorkflowStore } from '../stores/workflowStore';
@@ -649,7 +649,7 @@ export function BurnPage() {
   const loadBatches = useCallback(async () => {
     if (!projectName) { setBatches([]); return; }
     try {
-      const r = await fetch(apiUrl(`/api/burn/batches?project=${encodeURIComponent(projectName)}`));
+      const r = await fetchApiResponse(`/api/burn/batches?project=${encodeURIComponent(projectName)}`);
       if (!r.ok) throw new Error('Failed');
       const d = (await r.json()) as BatchesResponse;
       setBatches(d.batches ?? []);
@@ -663,8 +663,8 @@ export function BurnPage() {
     try {
       const pq = encodeURIComponent(activeProjectName);
       const [vR, cR, fR, bR] = await Promise.all([
-        fetch(apiUrl(`/api/burn/videos?project=${pq}`)), fetch(apiUrl(`/api/burn/captions?project=${pq}`)),
-        fetch(apiUrl('/api/burn/fonts')), fetch(apiUrl(`/api/burn/batches?project=${pq}`)),
+        fetchApiResponse(`/api/burn/videos?project=${pq}`), fetchApiResponse(`/api/burn/captions?project=${pq}`),
+        fetchApiResponse('/api/burn/fonts'), fetchApiResponse(`/api/burn/batches?project=${pq}`),
       ]);
       if (!vR.ok || !cR.ok || !fR.ok || !bR.ok) throw new Error('Failed to load burn workspace data');
 
@@ -945,7 +945,7 @@ export function BurnPage() {
    * We then poll batch-status to track progress.
    */
   const submitBurnItem = useCallback(async (pair: BurnPairState, index: number, batchId: string, overlayPng: string | null): Promise<void> => {
-    const r = await fetch(apiUrl('/api/burn/overlay'), {
+    const r = await fetchApiResponse('/api/burn/overlay', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ project: projectName, batchId, index, videoPath: pair.videoPath, overlayPng, colorCorrection: pair.colorCorrection }),
     });
@@ -1001,7 +1001,7 @@ export function BurnPage() {
         await new Promise((resolve) => setTimeout(resolve, pollInterval));
         polls++;
         try {
-          const statusRes = await fetch(apiUrl(`/api/burn/batch-status/${encodeURIComponent(batchId)}`));
+          const statusRes = await fetchApiResponse(`/api/burn/batch-status/${encodeURIComponent(batchId)}`);
           if (!statusRes.ok) continue;
           const status = await statusRes.json();
           finalResults = status.items || {};
@@ -1056,7 +1056,7 @@ export function BurnPage() {
   const handleRenameBatch = useCallback(async (batchId: string, label: string) => {
     if (!projectName || !label.trim()) return;
     try {
-      const r = await fetch(apiUrl(`/api/burn/batches/${encodeURIComponent(batchId)}/rename?project=${encodeURIComponent(projectName)}`), {
+      const r = await fetchApiResponse(`/api/burn/batches/${encodeURIComponent(batchId)}/rename?project=${encodeURIComponent(projectName)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label: label.trim() }),
@@ -1082,7 +1082,7 @@ export function BurnPage() {
       return;
     }
     try {
-      const r = await fetch(apiUrl(`/api/burn/folders/rename?project=${encodeURIComponent(projectName)}`), {
+      const r = await fetchApiResponse(`/api/burn/folders/rename?project=${encodeURIComponent(projectName)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ folder: oldFolder, new_name: trimmed }),
