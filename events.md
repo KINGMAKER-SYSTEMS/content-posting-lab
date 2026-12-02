@@ -1918,19 +1918,3 @@ Python 3.13: 8646 passed, 26 skipped, 4 failed; the same 4 fail on main
 `test_generation_moderation_retry` christmas-pov cases, one
 `test_offline_guard` case). Local branch only: not pushed, no PR, no deployment.
 _________________________________________________________________________________
-
-time: [02:15 UTC] [12-02-26]
-agent: [ocean-codex] [Ocean openai-codex/gpt-6.1-sol]
-worktree: [factory/481-test-real-app-catch-all-uses-con-01c8a2]
-type: [test]: Make real SPA catch-all coverage non-vacuous (#481)
-area: [backend] [static path confinement]
-
-Updated `test_real_app_catch_all_uses_confined_handler` to execute app.py in
-an isolated module with a temporary frontend/dist created before import.
-It now requires a registered catch-all, checks the confined endpoint identity,
-and exercises SPA, asset and traversal requests through the real app without
-starting its lifespan or mutating the shared app's routes. Production code is
-unchanged. Verification: `pytest -q tests/test_font_static_headers.py tests/test_static_path_confinement.py tests/test_api404_retired_paths.py`
-(35 passed). Temporarily disabling production catch-all registration made the
-updated test fail at the non-empty assertion; app.py was restored afterward.
-_________________________________________________________________________________
