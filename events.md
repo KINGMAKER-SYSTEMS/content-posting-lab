@@ -1918,3 +1918,16 @@ Python 3.13: 8646 passed, 26 skipped, 4 failed; the same 4 fail on main
 `test_generation_moderation_retry` christmas-pov cases, one
 `test_offline_guard` case). Local branch only: not pushed, no PR, no deployment.
 _________________________________________________________________________________
+time:      [04:19] [02-12-26]
+agent:     [codex] [codex]
+worktree:  [factory/459-post-api-upload-login-account-sp-778dbb]
+type:      [bug report]
+area:      [backend]
+
+Owned each manual TikTok login child through exit, rejected overlapping logins
+for the same account, discarded child output, and logged the exit code. The
+owner survives request cancellation. The focused upload regression suite passed
+94 tests. The full backend run was interrupted after sandbox-denied localhost
+socket binds and performance failures under concurrent test load; frontend
+end-to-end setup is blocked by the socket restriction.
+_________________________________________________________________________________
