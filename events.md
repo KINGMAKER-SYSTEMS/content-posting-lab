@@ -1918,19 +1918,3 @@ Python 3.13: 8646 passed, 26 skipped, 4 failed; the same 4 fail on main
 `test_generation_moderation_retry` christmas-pov cases, one
 `test_offline_guard` case). Local branch only: not pushed, no PR, no deployment.
 _________________________________________________________________________________
-
-time: [2026-12-02 UTC]
-agent: [ocean-codex] [Ocean openai-codex/gpt-6.1-sol]
-worktree: [factory/478-abn-competitor-intel-is-never-re-2c937d]
-type: [bugfix]: #478 Refresh ABN competitor intelligence each factory cycle
-area: [backend]: services/abn_factory.py
-
-Run abn_competitors.refresh through asyncio.to_thread before cycle production,
-respecting its existing 12-hour TTL while keeping packaging reads cache-only.
-Emit competitor.empty when no titles return and competitor.error on non-fatal
-refresh errors. Added offline cycle tests for missing/fresh/stale caches,
-worker-thread execution, TTL reuse, warning/error events, continued production,
-and cache-only playbook reads. Verification:
-`/opt/homebrew/bin/python3.13 -m pytest -q tests/test_abn_*.py` — 697 passed.
-`git diff --check` passed. No live scraping, publishing, or deployment.
-_________________________________________________________________________________
