@@ -52,6 +52,7 @@ from routers.local_worker import router as local_worker_router
 from routers.agenticnews import router as agenticnews_router
 import services.agenticnews as agenticnews_db
 from services.post_render import source_duration_repair_enabled
+from scraper.frame_extractor import profile_listing_available
 from services.json_store import JsonStoreUnavailable
 
 load_dotenv()
@@ -234,8 +235,12 @@ async def lifespan(app: FastAPI):
         import services.abn_factory as abn_factory
         await abn_factory.start_factory()
     except Exception as e:
+        # The whole factory stays down when this fires, and a warning line
+        # scrolls by unnoticed in deploy logs (which is exactly how the image
+        # omitting scripts/ shipped ModuleNotFoundError here). Log at ERROR so
+        # a never-started factory is visible without digging.
         import logging
-        logging.getLogger(__name__).warning(f"agenticnews init failed: {e}")
+        logging.getLogger(__name__).error(f"agenticnews init failed: {e}")
 
     await _refresh_tool_status()
     ffmpeg_ok, ytdlp_ok = _tool_status
@@ -443,6 +448,10 @@ async def health_check():
         "ytdlp": ytdlp_ok,
         "capabilities": {
             "source_duration_repair_v1": source_duration_repair_enabled(),
+            # Coarse capability signal (bool) for the UI; no provider or spend
+            # detail. False on the production image, which deliberately omits
+            # the Playwright profile-listing fallback.
+            "profile_listing": profile_listing_available(),
         },
         "providers": providers,
         # This route is deliberately unauthenticated. Keep only the integrity

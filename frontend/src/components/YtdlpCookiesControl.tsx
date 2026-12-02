@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiUrl } from '../lib/api';
+import { fetchApiResponse } from '../lib/api';
 import { Button } from '@/components/ui/button';
 
 interface CookiesStatus {
@@ -19,7 +19,7 @@ export function YtdlpCookiesControl({ onNotify, className }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const refresh = useCallback(() => {
-    fetch(apiUrl('/api/clipper/cookies/status'))
+    fetchApiResponse('/api/clipper/cookies/status')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => { if (data) setStatus({ configured: !!data.configured, source: data.source ?? null }); })
       .catch(() => {});
@@ -32,7 +32,7 @@ export function YtdlpCookiesControl({ onNotify, className }: Props) {
     try {
       const form = new FormData();
       form.append('file', file);
-      const resp = await fetch(apiUrl('/api/clipper/cookies'), { method: 'POST', body: form });
+      const resp = await fetchApiResponse('/api/clipper/cookies', { method: 'POST', body: form });
       if (!resp.ok) throw new Error((await resp.text()) || `Upload failed (${resp.status})`);
       onNotify?.('success', 'Cookies uploaded — yt-dlp will use them on next download');
       refresh();
@@ -47,7 +47,7 @@ export function YtdlpCookiesControl({ onNotify, className }: Props) {
 
   const handleDelete = async () => {
     try {
-      const resp = await fetch(apiUrl('/api/clipper/cookies'), { method: 'DELETE' });
+      const resp = await fetchApiResponse('/api/clipper/cookies', { method: 'DELETE' });
       if (!resp.ok) throw new Error((await resp.text()) || `Delete failed (${resp.status})`);
       onNotify?.('success', 'Cookies removed');
       refresh();

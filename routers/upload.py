@@ -4,6 +4,7 @@ Manages upload job queue and cookie login sessions.
 """
 
 import asyncio
+import logging
 import subprocess
 import sys
 
@@ -26,6 +27,10 @@ from services.upload import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+# A task reserves its account before it starts the child and owns it until reaped.
+_login_tasks: dict[str, asyncio.Task] = {}
 
 
 # ── Job submission ───────────────────────────────────────────────────────────
@@ -171,25 +176,14 @@ async def check_cookie(account_name: str):
     return {"account": account_name, "status": status}
 
 
-@router.post("/login/{account_name}")
-async def trigger_login(account_name: str):
-    """Trigger a non-headless browser login for TikTok cookie acquisition.
-
-    Opens a visible browser window for manual login. The user must complete
-    the login flow manually. Cookies are saved to TK_cookies_{account}.json.
-    """
+async def _run_login(account_name: str, started: asyncio.Future):
+    """Own the subprocess through exit, including after request cancellation."""
     try:
-        require_upload_runtime()
-    except UploadUnavailable as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-    # Run login in a subprocess so it doesn't block the event loop
-    # tiktokautouploader opens a browser window for manual login on first run
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-c",
-            """
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-c",
+                """
 import sys
 from tiktokautouploader import upload_tiktok
 # Trigger login flow by attempting upload with headless=False
@@ -205,18 +199,50 @@ try:
 except Exception:
     pass  # Expected — we just need the login/cookie save
 """,
-            account_name,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+                account_name,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception as exc:
+            started.set_exception(exc)
+            return
+
+        started.set_result(proc.pid)
+        exit_code = await proc.wait()
+        logger.info(
+            "TikTok login for account %s (pid %s) exited with code %s",
+            account_name, proc.pid, exit_code,
         )
+    finally:
+        if _login_tasks.get(account_name) is asyncio.current_task():
+            del _login_tasks[account_name]
+
+
+@router.post("/login/{account_name}")
+async def trigger_login(account_name: str):
+    """Open a visible browser for manual TikTok cookie acquisition."""
+    try:
+        require_upload_runtime()
+    except UploadUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    if account_name in _login_tasks:
+        raise HTTPException(status_code=409, detail="Login already in progress for this account")
+
+    started = asyncio.get_running_loop().create_future()
+    # Consume a launch exception even if the requesting client disconnects.
+    started.add_done_callback(lambda result: result.exception() if not result.cancelled() else None)
+    _login_tasks[account_name] = asyncio.create_task(_run_login(account_name, started))
+    try:
+        pid = await asyncio.shield(started)
         return {
             "status": "login_started",
             "account": account_name,
             "message": "Browser window opened. Complete the TikTok login manually.",
-            "pid": proc.pid,
+            "pid": pid,
         }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to start login: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to start login: {e}") from e
 
 
 # ── Queue stats ──────────────────────────────────────────────────────────────

@@ -20,4 +20,14 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/lib/api.ts'],
+    rules: {
+      'no-restricted-syntax': ['error', {
+        selector: 'CallExpression[callee.name="fetch"] > CallExpression.arguments[callee.name="apiUrl"]',
+        message: 'Use fetchApi or fetchApiResponse so API requests include the configured key.',
+      }],
+    },
+  },
 ])
