@@ -9,8 +9,10 @@ import html
 import time
 import uuid
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Iterator
+from zoneinfo import ZoneInfo
 
 import os
 
@@ -605,6 +607,11 @@ def get_schedule() -> dict:
     return config.get("schedule", _empty_config()["schedule"])
 
 
+def schedule_now() -> datetime:
+    """Return the current time in the configured forwarding schedule timezone."""
+    return datetime.now(ZoneInfo(get_schedule().get("timezone", "America/New_York")))
+
+
 def set_schedule(enabled: bool | None = None, forward_time: str | None = None, timezone: str | None = None) -> dict:
     """Update schedule fields (only provided ones). Returns updated schedule."""
     with mutate_config() as config:
@@ -764,8 +771,6 @@ def build_poster_message(poster_id: str, page_name_lookup: dict[str, str]) -> di
             ],
         }
     """
-    from datetime import datetime
-
     poster = get_poster(poster_id)
     if poster is None:
         raise ValueError(f"Poster {poster_id} not found")
@@ -796,7 +801,7 @@ def build_poster_message(poster_id: str, page_name_lookup: dict[str, str]) -> di
         })
         total_songs += len(sounds)
 
-    today = datetime.now().strftime("%B %d, %Y")
+    today = schedule_now().strftime("%B %d, %Y")
     # Message uses Telegram HTML parse_mode so song names are clickable links.
     # Labels are escaped because titles contain &, <, etc.
     lines = [f"\U0001f3b5 <b>Today's Sound Assignments — {today}</b>", ""]

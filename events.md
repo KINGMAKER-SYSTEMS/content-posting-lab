@@ -1918,3 +1918,17 @@ Python 3.13: 8646 passed, 26 skipped, 4 failed; the same 4 fail on main
 `test_generation_moderation_retry` christmas-pov cases, one
 `test_offline_guard` case). Local branch only: not pushed, no PR, no deployment.
 _________________________________________________________________________________
+time: [04:11] [2026-12-02]
+agent: [ocean-codex] [Ocean openai-codex/gpt-6.1-sol]
+worktree: [factory/458-sound-assignment-messages-take-t-1e7a38]
+type: [bugfix]: #458 sound message dates follow the schedule timezone
+area: [telegram]: Sound Assignments, daily summary, manual sound forwards
+
+Added `services.telegram.schedule_now()` using the configured schedule timezone
+with the existing America/New_York default. All four message-date strings now
+use it instead of the server's naive clock. Regression tests cover winter and
+summer UTC date rollover, custom timezone, local midnight, previews, scheduled
+assignments/summaries and both manual forward routes. Verification:
+`pytest -q tests/test_sound_assignments_send.py tests/test_telegram_api.py tests/test_telegram_bot_safety.py tests/test_telegram_config_locking.py tests/test_telegram_auth_and_send_confinement.py tests/test_telegram_assign_pages.py tests/test_telegram_reset_defaults_locking.py tests/test_telegram_startup_unavailable.py`
+— 203 passed. No real Telegram sends, deployment or external changes.
+_________________________________________________________________________________
