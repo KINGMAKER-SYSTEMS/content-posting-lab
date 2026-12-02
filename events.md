@@ -1918,21 +1918,3 @@ Python 3.13: 8646 passed, 26 skipped, 4 failed; the same 4 fail on main
 `test_generation_moderation_retry` christmas-pov cases, one
 `test_offline_guard` case). Local branch only: not pushed, no PR, no deployment.
 _________________________________________________________________________________
-
-time: [2026-12-02 UTC]
-agent: [ocean-codex] [Ocean openai-codex/gpt-6.1-sol]
-worktree: [factory/456-every-websocket-reconnect-re-sen-d28036]
-type: [fix]: Prevent duplicate caption/recreate pipelines on reconnect (#456)
-area: [websocket]: Hook replay, running-job guards, heartbeat replies
-
-Caption and recreate WebSockets retain one task per running job id across
-socket disconnects, ignore duplicate starts, release claims on task completion,
-and answer ping with pong. The hook sends a saved start or calls onOpen, not
-both; queued starts also suppress replay/onOpen duplication. Added backend
-completion/failure/cancellation/reconnect tests and hook/heartbeat tests; the
-unknown-action regression now uses a genuinely unknown action instead of ping.
-Verification: `pytest -q tests/test_websocket_job_reconnect.py tests/test_burn_and_captions_api.py tests/test_recreate_api.py tests/test_recreate_lama_recovery.py`
-96 passed. `cd frontend && NODE_OPTIONS=--no-experimental-webstorage npm test`
-58 passed (10 files). The Node option avoids Node 26's experimental global
-localStorage overriding jsdom in existing tests. No deployment or provider calls.
-_________________________________________________________________________________
