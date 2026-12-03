@@ -1,5 +1,58 @@
 # Content Lab Devlog
 
+## Start here (one page)
+
+**What the Lab does.** It produces the short-form video that Rising Tides' posting
+fleet distributes: AI generation (paid hosted providers plus an operator-owned local
+ComfyUI), source-video cutting, caption banks and burn-in, prepared final renders,
+slideshow and recreate workflows, and the Control Plane API that Dossier, recipes
+and jobs go through. It runs on Railway with state on a mounted volume.
+
+**Main parts.**
+
+| Where | What |
+|---|---|
+| `app.py`, `main.py` | FastAPI app, router registration, lifespan. `main.py` is the entrypoint (one worker). |
+| `routers/` | HTTP surface. `control_plane*.py` is the Control Plane API; `video.py`, `agent_renders.py`, `local_worker.py` are generation. |
+| `services/` | Business logic: job store and budget ledger, source cutting, post rendering, retention, Telegram/roster data. |
+| `providers/` | Generation backends and `backend_order.json` (which backend serves a job). |
+| `recipes/`, `contracts/` | Recipe and format definitions and vendored contracts. |
+| `frontend/` | React + Vite UI, built into `frontend/dist`, served by the same process. |
+| `scripts/`, `burn_server.py`, `telegram_bot.py` | Worker and gate scripts; the port-8002 Burn runtime; the send-only bot. |
+
+**Run.** `python app.py` (port 8000). For the UI with hot reload, run
+`cd frontend && npm run dev` (port 5173, proxies `/api`). Needs `ffmpeg`, `yt-dlp`
+and `tesseract` on PATH. Keys come from `.env`; see `setup.sh` and the Environment
+section of `CLAUDE.md`.
+
+**Test.** Run the narrowest file that covers your change, for example
+`pytest -q tests/test_<area>.py`. The "Verification" section below lists the
+focused commands per area. CI runs the full offline suite (`python tools/ci_gate.py`)
+on each PR; do not run it locally on the shared machine. Frontend: `npm run test`
+in `frontend/`. Add the `npm run build` step before `tests/test_no_shipped_default_password.py`.
+
+**Deploy.** Railway builds the `Dockerfile` (`CMD ["python", "main.py"]`, volume at
+`/app/projects`). The Dockerfile copies explicit paths: a new backend module or
+directory must be added to its `COPY` lines, and the build's `python -c "import app"`
+smoke check must pass. Procfile and `railway.toml` also start `python main.py`. Production:
+`https://risingtides-content-lab-production.up.railway.app`. After deploy, check `/api/health`.
+
+**Logs and alerts.**
+
+- Python logs go to the service's stdout (Railway service logs). Alert lines start
+  with `ALERT`, for example `ALERT-LABJOBSTORE`, `ALERT backend-order`, `ALERT pool-supplied-pages`.
+  Search for `ALERT` first.
+- `/api/debug/logs`, `/api/debug/errors` and `/api/debug/health` read an in-memory
+  ring buffer. It is lost on restart.
+- `/api/health` is the anonymous liveness and integrity probe. It never reports
+  exact budget or spend.
+- Audit files: `logs/agent_renders.jsonl` and `logs/ocean_gate.jsonl` (both gitignored).
+
+**Where the history is.** Dated architecture and the former CLAUDE.md are in
+`docs/claude-md-2026-04-archive.md`. Per-event devlog notes are in `events/`, and
+`events.md` is the append-only ledger. The sections below are the current contracts
+and verification commands; read the relevant one before changing a service.
+
 ## Purpose
 
 - Owns the Content Lab generation, source clipping, caption-bank, visual render,

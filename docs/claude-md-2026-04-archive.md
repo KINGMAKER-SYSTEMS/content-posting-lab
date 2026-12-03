@@ -1,0 +1,336 @@
+<!-- Archived snapshot of the former CLAUDE.md (last updated 2026-04-27). Kept for history; the current guide is CLAUDE.md and the contract reference is AGENTS.md. Do not edit as current guidance. -->
+
+# Content Posting Lab
+
+> **Last updated:** 2026-04-27
+> **Status:** Deployed to Railway. Active development on Telegram distribution and Sound Assignments.
+
+## Team & Repo Routing
+
+**This repo is the canonical home for the `Content-hub` Linear team.** Linear issue prefix: `CON-NNN`.
+
+Team is the routing primitive — not project. Workspace-wide map:
+
+| Linear team | Canonical GitHub repo |
+|---|---|
+| Campaign Hub | `Risingtides-dev/risingtides-campaign-hub` |
+| Sales-Agents | `Risingtides-dev/sales-agent` |
+| Ocean-OS    | `Risingtides-dev/ocean-os` |
+| Content-hub | `KINGMAKER-SYSTEMS/content-posting-lab` *(this repo)* |
+
+**Rules for agents working on `CON-NNN` issues:**
+
+- Use **only** `KINGMAKER-SYSTEMS/content-posting-lab` for implementation, branches, commits, PRs, and code investigation.
+- If a Linear issue mentions or links to a different repo, **flag it as misrouted** and state which repo it should belong to — do not start implementation.
+- Before coding, inspect the issue title, description, parent/related issues, existing GitHub links, and recent PRs to confirm repo fit. If still ambiguous, **stop and ask** instead of guessing.
+- Post all implementation updates back to the Linear issue: branch name, PR link, merge status, and any required follow-up steps.
+- Never open PRs in `risingtides-campaign-hub`, `sales-agent`, or `ocean-os` for Content-hub work.
+
+**Hard rule:** do not guess the repository. Do not silently switch repositories. If cross-repo work is genuinely required, state that explicitly on the Linear issue before proceeding.
+
+## What This Is
+
+Internal tooling for Rising Tides — a social media marketing agency running TikTok/Instagram UGC influencer campaigns. The lab covers the full content production + distribution loop:
+
+1. **Generate** AI videos
+2. **Scrape** TikTok captions for inspiration
+3. **Clip** long-form videos into 9:16 shorts
+4. **Burn** captions onto videos
+5. **Distribute** via Telegram (to internal posters) and direct upload jobs
+6. **Manage** the page roster, posters, and sound library
+
+It is **not** a single-user local tool — despite the original positioning. It is **deployed**, **multi-user**, and stores persistent data on a Railway volume.
+
+## Live Deployment
+
+| Component | URL |
+|---|---|
+| Backend + frontend (single FastAPI process) | https://risingtides-content-lab-production.up.railway.app |
+| Railway volume (persistent state) | `RAILWAY_VOLUME_MOUNT_PATH` (typically `/app/projects`) |
+
+Local dev: `python app.py` on port 8000. Frontend dev mode: `cd frontend && npm run dev` on port 5173 with Vite proxy.
+
+## Architecture
+
+```
+python app.py (port 8000)
+└── FastAPI (single process)
+    ├── Lifespan: starts Telegram bot if token configured
+    ├── Routers (registered in app.py under /api/*):
+    │   ├── /api/control-plane/* → jobs, recipes, dossier, source libraries and renders
+    │   ├── /api/video/*, /api/local-worker/*, /api/agent/* → generation, local worker and agent renders
+    │   ├── /api/captions/*, /api/clipper/*, /api/burn/* → captions and video processing
+    │   ├── /api/projects/*, /api/recreate/*, /api/slideshow/* → content workflows
+    │   ├── /api/roster/*, /api/pages/*, /api/pipeline/* → page and intake management
+    │   ├── /api/telegram/*, /api/miniapp/* → poster distribution and requests
+    │   ├── /api/email/*, /api/upload/* → email routing and direct upload jobs
+    │   └── /api/debug/* → diagnostics
+    ├── Static mounts: /fonts, /projects, /output, /caption-output, /burn-output
+    └── SPA fallback: serves frontend/dist/index.html
+
+frontend (React 19 + Vite + Tailwind v4 + shadcn/ui)
+└── Pages: Home, Generate, Captions, CaptionsStage, Clipper, Burn,
+          Recreate, Slideshow, Create, Distribution
+```
+
+## Persistent State (Railway Volume)
+
+All runtime config and data lives on the Railway volume, mounted at `RAILWAY_VOLUME_MOUNT_PATH`. Falls back to repo root locally.
+
+| File | Purpose |
+|---|---|
+| `telegram_config.json` | Bot token, posters, page assignments, sounds and playlists |
+| `page_roster.json` | Page roster and project mappings (Master Pages cache) |
+| `content_requests.json` | Mini App content-request queue (poster → agent) |
+| `email_rules.json` | Email routing rules |
+| `projects/` | Per-project videos, clips, captions, burns |
+
+These files are the source of truth at runtime. Railway env vars override stored values where applicable (e.g., `TELEGRAM_BOT_TOKEN` env beats stored token).
+
+## Source of Truth Boundaries
+
+| System | Owns |
+|---|---|
+| Page roster (`page_roster.json`) | Page identities, assignments and project mappings |
+| Campaign Hub (separate service) | Active campaign list, financial data, creator roster |
+| Notion CRM | Client relationships, TikTok Sound Links per campaign |
+| Telegram config (`telegram_config.json`) | Posters, sounds pool and page playlists |
+
+The lab does **not** own active-campaign status — Campaign Hub does. The lab pulls active campaigns from Hub when syncing the sound library.
+
+## Telegram Distribution System
+
+The main Telegram bot sends personalized sound assignments to poster groups.
+Each poster has a forum-enabled group, a Campaign Sounds topic and a `page_ids[]`
+list. A missing Campaign Sounds topic is created when an assignment is sent.
+Poster registration stores the supplied group ID without contacting Telegram.
+
+### Sound library
+
+A pool of TikTok sound URLs synced from:
+- **Campaign Hub** → which campaigns are active (`completion_status != "completed"`)
+- **Notion CRM** → the TikTok Sound Link for each campaign
+- **AI fuzzy matching** (GPT-4.1-mini) → bridges name spelling differences between systems
+
+Sync endpoint: `POST /api/telegram/sounds/sync`. Returns matched/unmatched/AI counts and surfaces campaigns whose Notion entry can't be found.
+
+### Bot lifecycle
+
+- **aiogram** — send-only main bot; no polling, forwarding, media sends or deletion
+- Sound library sync runs independently of the bot session
+- Bot token: `TELEGRAM_BOT_TOKEN` env var > `telegram_config.json` stored value
+- Auto-starts in `app.py` lifespan if token present
+
+## Telegram Mini App (per-poster client)
+
+A lightweight client posters open from Telegram — served standalone by the SPA
+under any `/m*` path (no admin shell). It re-federates content delivery from
+**per-page** to **per-poster**: a poster sees the union of content across all
+the pages they run, and can request more from the attached agent.
+
+- **Which pages a poster runs** comes from the **Notion Master Pages** roster
+  (`page_roster.json`, synced from `NOTION_PAGES_DB`): each page's `poster_name`
+  is resolved to a registered poster via `services/poster_router.py`. Pages on
+  the poster's `page_ids` are unioned in as a manual override.
+- **Content** = rendered videos from each page's `project` folder, served via
+  the `/projects` static mount. Aggregation lives in `services/poster_content.py`
+  (read-only; it does **not** send anything).
+- **Auth**: Telegram `initData` is HMAC-validated against the bot token
+  (`services/miniapp_auth.py`), then the Telegram user is resolved to a poster
+  via `telegram_user_ids` / `telegram_username` bindings on the poster record.
+  Bind a user with `POST /api/telegram/posters/{poster_id}/users`.
+- **Content requests** live in `content_requests.json` (`services/content_requests.py`).
+  Posters file them via `POST /api/miniapp/requests`; the external agent reads
+  the queue via `GET /api/miniapp/agent/requests` and marks them
+  `in_progress`/`fulfilled` via `PATCH /api/miniapp/agent/requests/{id}`
+  (requires a matching `X-Agent-Key`; endpoints return 503 if
+  `MINIAPP_AGENT_KEY` is unset).
+- Local dev without Telegram: run with `MINIAPP_DEV_AUTH=1` and open
+  `/m?dev=<poster_id>` (sends an `X-Dev-Poster-Id` header).
+
+## Backend File Map
+
+### Routers (`routers/`)
+
+The registered prefixes in `app.py` are the source of truth; several
+Control Plane modules share one prefix.
+
+| File | Prefix | Purpose |
+|---|---|---|
+| `control_plane.py` | `/api/control-plane` | Control Plane router assembly, supply capabilities and source-cut execution |
+| `control_plane_jobs.py`, `control_plane_artifacts.py` | `/api/control-plane` | Job submission, reservations, receipts, status, artifact downloads and visual admission |
+| `control_plane_roster.py`, `control_plane_source_imports.py`, `control_plane_maintenance.py` | `/api/control-plane` | Roster and formats, source intake and cut records, and retention |
+| `finished_clips.py`, `post_renders.py` | `/api/control-plane` | Finished clips and prepared renders |
+| `control_plane_dossier.py`, `control_plane_recipes.py`, `control_plane_external_pages.py`, `control_plane_source_libraries.py` | `/api/control-plane` | Dossier, recipes, external pages and source libraries |
+| `video.py`, `local_worker.py` | `/api/video`, `/api/local-worker` | Generation and local worker hand-off |
+| `agent_renders.py` | `/api/agent` | Agent-scoped local ComfyUI renders (`X-Agent-Token`) |
+| `captions.py`, `clipper.py`, `burn.py` | `/api/captions`, `/api/clipper`, `/api/burn` | Caption scraping, clipping and rendering |
+| `projects.py`, `recreate.py`, `slideshow.py` | `/api/projects`, `/api/recreate`, `/api/slideshow` | Project and content workflows |
+| `roster.py`, `pages.py`, `pipeline.py` | `/api/roster`, `/api/pages`, `/api/pipeline` | Page roster and intake |
+| `telegram.py`, `miniapp.py` | `/api/telegram`, `/api/miniapp` | Bot, posters, sounds, playlists, user binding, distribution and poster requests |
+| `email_routing.py`, `upload.py` | `/api/email`, `/api/upload` | Email routing and upload jobs |
+| `debug.py` | `/api/debug` | Diagnostics |
+
+### Services (`services/`)
+
+| File | Purpose |
+|---|---|
+| `telegram.py` | `telegram_config.json` data access (posters, sounds, playlists and user bindings) |
+| `roster.py` | `page_roster.json` data access |
+| `poster_content.py` | Per-poster content federation: resolve a poster → their Master-Pages → rendered videos |
+| `content_requests.py` | `content_requests.json` data access — Mini App content-request intake queue |
+| `miniapp_auth.py` | Telegram Mini App `initData` HMAC validation + user→poster resolution |
+| `notion.py` | Query Notion CRM for campaigns + TikTok Sound Links |
+| `campaign_hub.py` | Hub-as-source-of-truth + Notion sound matching with AI fuzzy fallback |
+| `upload.py` | TikTok/IG direct upload service |
+| `email_routing.py` | Cloudflare email routing API client |
+| `r2.py` | Cloudflare R2 storage |
+| `ffmpeg.py` | ffmpeg primitives |
+| `cropper.py` | Video cropping helpers |
+| `captions.py` | Caption extraction helpers |
+| `sound_cache.py` | Cached sound metadata |
+
+### Core files
+
+| File | Lines | Purpose |
+|---|---|---|
+| `app.py` | 276 | FastAPI entry, router registration, lifespan, CORS, request logging |
+| `telegram_bot.py` | — | Send-only sound assignments and sounds-topic creation |
+| `project_manager.py` | ~300 | Project CRUD, path utilities, sanitization |
+| `debug_logger.py` | ~200 | Structured logging setup |
+
+## Frontend
+
+### Tech stack
+- React 19, TypeScript, Vite 7
+- Tailwind CSS v4 (`@tailwindcss/vite`, lightningcss for oklch→rgb)
+- React Router DOM v7 (URL only, not for mount/unmount)
+- Zustand for global state (`workflowStore`)
+- shadcn/ui components (Button, Card, Badge, Input, etc.)
+
+### Page structure (`frontend/src/pages/`)
+
+| Page | Purpose |
+|---|---|
+| `Home.tsx` | Dashboard / project landing |
+| `Generate.tsx` | AI video generation |
+| `Captions.tsx` | Caption scraping (legacy single-page flow) |
+| `CaptionsStage.tsx` | Caption staging |
+| `Clipper.tsx` | 9:16 video clipping |
+| `Burn.tsx` | Caption burning |
+| `Recreate.tsx` | Recreate workflow |
+| `Slideshow.tsx` | Slideshow renderer |
+| `Create.tsx` | Unified create flow |
+| `Distribution.tsx` | Distribution hub — wraps 4 sub-tabs |
+
+### Distribution sub-tabs (`frontend/src/pages/distribution/`)
+
+| Sub-tab | File | Purpose |
+|---|---|---|
+| Roster | `RosterTab.tsx` | Page roster CRUD and project assignment |
+| Telegram | `TelegramTab.tsx` | Bot config, posters and page assignments |
+| Sounds | `SoundsTab.tsx` | Sound library: sync from Hub/Notion and manual add/edit |
+| Uploads | `UploadsTab.tsx` | TikTok/IG direct upload jobs and status |
+
+### Tab switching
+
+Some pages use CSS-based tab switching (display:none for inactive) to preserve state across tabs. Distribution sub-tabs use URL routing (`/distribute/roster`, `/distribute/telegram`, etc.).
+
+## Environment Variables
+
+The example file covers common configuration; feature-specific options live in
+`.env.example`, the relevant service, and `AGENTS.md`. No single provider is
+required for every workflow.
+
+### Generation backends and AI services
+
+The generation catalog is `providers/__init__.py`; model IDs are entries, not
+separate provider integrations.
+
+| Variable | Purpose |
+|---|---|
+| `REPLICATE_API_TOKEN` | Hosted MiniMax, Wan, FLUX and P-Video catalog entries |
+| `XAI_API_KEY` | Direct xAI Grok generation |
+| `COMFYUI_URL` or `LOCAL_WORKER_KEY` | Operator-owned local H3 and Wan engines |
+| `AGENT_RENDER_TOKENS` | `requester=token,...` for `POST /api/agent/renders`. Unset answers 503. Caps: `AGENT_RENDER_MAX_ACTIVE` (default 2), `AGENT_RENDER_DAILY` (default 20) |
+| `OPENAI_API_KEY` | Recreate and other AI features, including sound matching; not a video generation backend |
+
+### Integrations
+
+| Variable | Purpose |
+|---|---|
+| `TELEGRAM_BOT_TOKEN` | Telegram bot (overrides stored token) |
+| `NOTION_API_KEY` | Notion CRM access |
+| `NOTION_CAMPAIGNS_DB` | Notion campaigns database ID |
+| `NOTION_PAGES_DB` | Notion Master Pages database ID (account roster + Poster assignment) |
+| `NOTION_SOUND_CUTOFF` | Filter Notion campaigns by created_time (default `2026-03-01`) |
+| `MINIAPP_INITDATA_MAX_AGE` | Max age (s) of Mini App `initData` auth_date; `0` disables (default `86400`) |
+| `MINIAPP_AGENT_KEY` | Required to enable Mini App agent endpoints; unset = 503, missing or incorrect `X-Agent-Key` = 401 |
+| `MINIAPP_DEV_AUTH` | `1` enables the `X-Dev-Poster-Id` bypass — **local dev only** |
+| `CAMPAIGN_HUB_URL` | Campaign Hub base URL. Required, no default: unset = sound sync/prepare answer 503, library calls raise `ConfigError` |
+| `SHIPSTREAM_VAULT_ORIGIN` | ShipStream vault origin (https, no path). Required, no default: unset = sourced pages read the vault as "unavailable" |
+| `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | Cloudflare R2 storage |
+| `CF_API_TOKEN`, `CF_ZONE_ID`, `CF_ACCOUNT_ID`, `CF_EMAIL_DOMAIN` | Cloudflare email routing |
+| `SLACK_WEBHOOK_URL` | Slack handoffs; pipeline-specific webhook variables can override it |
+| `RESEND_API_KEY`, `EMAIL_FROM`, `EMAIL_HANDOFF_TO` | Email-send integration status check |
+
+### Infrastructure
+
+| Variable | Purpose |
+|---|---|
+| `APP_API_KEY` | Enables the global `/api` key check when set; some routes have their own authentication and exemptions |
+| `RAILWAY_VOLUME_MOUNT_PATH` | Volume mount path (set by Railway) |
+| `CORS_ORIGINS` | Additional CORS origins (comma-separated) |
+| `PORT` | Auto-set by Railway |
+
+## Key Technical Decisions
+
+- **`telegram_config.json` and `page_roster.json` are the live DB.** Atomic writes (tmp + rename). They live on the Railway volume so they survive deploys and restarts.
+- **Bot token priority: env var > stored config.** Lets ops override without redeploys.
+- **Source-of-truth split for sounds:** Campaign Hub owns "what's active," Notion owns "what's the URL," AI bridges naming differences.
+- **Campaign Sounds topics.** The bot creates a poster's sounds topic only when an assignment needs one. Legacy staging and inventory keys are ignored and retained on disk. A legacy `schedule.timezone` still dates the assignment message (default America/New_York); other schedule fields are ignored.
+- **In-memory job state** — restart loses background job tracking, but files on disk and Telegram messages survive.
+- **Single FastAPI process** — frontend served from same origin as API in production. No separate Node server.
+
+## Conventions
+
+- **All async** — FastAPI throughout, no sync I/O in routes
+- **Project-scoped data** — most endpoints accept `?project=` query param
+- **WebSocket for real-time** — captions, burn, clipper-pipeline; HTTP polling for video gen; SSE for clipper-batch
+- **Atomic JSON writes** — every config save uses tmp file + rename
+- **No DB ORM** — JSON files on volume; switch to Postgres if scale demands
+
+## What NOT To Do
+
+- Don't break the bot token priority (env over config)
+- Don't write to `telegram_config.json` non-atomically (use `save_config`)
+- Don't bypass `services.telegram` — go through the data layer, not raw JSON
+- Don't add destructive bot operations (delete + repost) — append-only sends are safer
+- Don't auto-trigger sound assignment sends on app startup
+
+## Pending Work / Known Issues
+
+- **5 active campaigns unmatched** in latest sound sync (Liam St John, In Color, Alex Nicol, Gregory Alan Isakov, Matilda Lyn) — either missing TikTok Sound Links in Notion or names differ enough that AI matcher fails.
+- **Sound Assignments feature** — in development. Per-page sound playlists, with sends grouped per poster by their pages. UI lives in Campaign Hub (separate repo); lab provides backend data + endpoints + send primitives.
+
+## Dev Workflow
+
+```bash
+# Backend (also serves built frontend)
+python app.py
+# → http://127.0.0.1:8000
+
+# Frontend dev (hot reload)
+cd frontend && npm run dev
+# → http://localhost:5173 (proxies /api/*, /ws/* to :8000)
+
+# Tests
+python -m pytest tests/ -v
+cd frontend && npm test
+```
+
+System deps: `ffmpeg`, `yt-dlp`, `tesseract` on PATH.
+
+## Legacy / Reference
+
+`burn_server.py` serves the shared caption renderer on the posting Mac (port 8002).
