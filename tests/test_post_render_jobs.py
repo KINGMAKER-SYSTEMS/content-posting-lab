@@ -14,6 +14,7 @@ from routers import post_renders as routes
 from services import post_render_jobs as jobs
 from services.post_render import PostRenderRequest, sha256, source_visual_matches
 from services.pool_supplied_pages import is_pool_supplied
+from services import slot_source_regeneration as slot_source
 from tests.test_post_render import NOW, actual_source, request as render_request
 
 
@@ -1488,3 +1489,57 @@ def test_validator_rechecks_the_clean_only_authority_itself(tmp_path, monkeypatc
     queued = instance.enqueue(submission(caption_delivery="in_app"), "clean-only-tampered")
     instance.run_one()
     assert instance.status(queued["id"])["state"] != "succeeded"
+
+
+def test_job_parked_before_its_page_was_listed_is_readmitted_and_renders(tmp_path, monkeypatch):
+    """Miles 11-27 -> 12-03: adding a page to the list (or the Worker starting to
+    attest) must also free the jobs that were parked BEFORE it, not only new keys.
+    enqueue() returns the stored row for a repeated key, so the runner re-decides
+    parked provenance-missing jobs under the pool authority as it is now."""
+    page_id = "acct:never-listed-pool-page"
+    assert not is_pool_supplied(page_id)
+    rendered = []
+    def renderer(source, output, request, **kwargs):
+        rendered.append((request.page_id, kwargs.get("allow_pool_supplied_without_provenance")))
+        fake_render(source, output, request, **kwargs)
+    worker = service(tmp_path, renderer=renderer,
+                     fetcher=lambda _request, path: path.write_bytes(b"vault-pool-finished-clip"))
+    parked = worker.enqueue(
+        vault_pool_submission(page_id=page_id, account="pool.account", slot_id="slot:parked-before-listing"),
+        "parked-before-listing-0001")
+    assert (parked["state"], parked["error_code"]) == ("regeneration_needed", "source_treatment_provenance_missing")
+    # Still unlisted: a sweep changes nothing and the runner has nothing to do.
+    assert worker.readmit_pool_jobs() == 0
+    assert not worker.run_one()
+    assert worker.status(parked["id"])["state"] == "regeneration_needed"
+    # The page is listed now (the same change #533 made for Miles).
+    monkeypatch.setattr(jobs, "is_pool_supplied", lambda candidate: candidate == page_id)
+    assert worker.run_one()
+    assert worker.status(parked["id"])["state"] == "succeeded"
+    assert rendered == [(page_id, True)]
+    # A repeat sweep is idempotent and a job owned by a source repair is left alone.
+    assert worker.readmit_pool_jobs() == 0
+    other = worker.enqueue(
+        vault_pool_submission(page_id="page-a", account="pool.account", slot_id="slot:owned-by-source-repair"),
+        "owned-by-source-repair-0001")
+    assert other["state"] == "regeneration_needed"
+    with worker._db() as db:
+        db.execute("UPDATE jobs SET output_authority_json=? WHERE id=?",
+                   (json.dumps({"schema": slot_source.COMMAND_SCHEMA, "command": "regenerate"}), other["id"]))
+    # A parked job whose planned posting time has passed is left parked too: its
+    # slot was re-planned and nobody would collect the render.
+    passed = worker.enqueue(
+        vault_pool_submission(page_id="acct:chemically-lit2", account="pool.account", slot_id="slot:already-passed"),
+        "already-passed-0001")
+    assert passed["state"] == "regeneration_needed"
+    with worker._db() as db:
+        db.execute("UPDATE jobs SET planned_at_ms=? WHERE id=?", (NOW - 1, passed["id"]))
+    monkeypatch.setattr(jobs, "is_pool_supplied", lambda candidate: True)
+    assert worker.readmit_pool_jobs() == 0
+    assert worker.status(other["id"])["state"] == "regeneration_needed"
+    assert worker.status(passed["id"])["state"] == "regeneration_needed"
+    # The same job with its posting time still ahead is readmitted on the next tick.
+    with worker._db() as db:
+        db.execute("UPDATE jobs SET planned_at_ms=? WHERE id=?", (NOW + 1, passed["id"]))
+    assert worker.readmit_pool_jobs() == 1
+    assert worker.status(passed["id"])["state"] == "queued"
