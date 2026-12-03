@@ -4,17 +4,19 @@ Declared PQ/HLG transfers restore each known source field independently after
 colour correction. A complete BT.2020 tuple is diagnostic information; partial
 or mixed metadata must not be described as SDR or cause known fields to be lost.
 
-Committed real-file fixtures contain SDR footage with changed tags. They test
-metadata handling, not HDR image quality. Self-contained synthetic tests encode
-PQ/HLG values computed from linear light into 10-bit video. Optional external
-master tests require HDR_FIXTURES_DIR. None proves phone display behavior.
+Committed partial and mixed clips are SDR footage with changed tags. Committed
+SDR and HLG probe fixtures are small synthetic clips that carry the tuples
+those checks require. They test metadata handling, not HDR image quality.
+Self-contained synthetic tests encode PQ/HLG values computed from linear light
+into 10-bit video. The real PQ master excerpt is a separate named opt-in and
+requires HDR_FIXTURES_DIR. A configured directory that is missing a required
+file fails instead of skipping. None of these proves phone display behavior.
 
 Only run_color_correct callers receive this restoration. The separate Burn
 commands use build_cc_filter/TIKTOK_ENCODE_ARGS and remain outside its scope.
 """
 
 import asyncio
-from array import array
 import functools
 import logging
 import math
@@ -23,6 +25,9 @@ import shutil
 import subprocess
 import sys
 import threading
+from array import array
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -38,12 +43,139 @@ from services.ffmpeg import (
 )
 
 
-def _fixture(name: str) -> Path:
-    root = os.environ.get("HDR_FIXTURES_DIR", "~/rt-base-wt/hdr-fixtures")
-    return Path(root).expanduser() / name
-
-
 _REPO_FIXTURE_DIR = Path(__file__).parent / "fixtures" / "real"
+_ENV = "HDR_FIXTURES_DIR"
+
+# Lavfi clips committed under tests/fixtures/real. Tags only: not camera HDR.
+PROBE_FIXTURE_COLORS = {
+    "sdr-bt709.mp4": {
+        "color_space": "bt709",
+        "color_transfer": "bt709",
+        "color_primaries": "bt709",
+        "color_range": "tv",
+    },
+    "sdr-bt2020-primaries-bt709-transfer.mp4": {
+        "color_space": "bt709",
+        "color_transfer": "bt709",
+        "color_primaries": "bt2020",
+        "color_range": "tv",
+    },
+    "sdr-incomplete-metadata.mp4": {
+        "color_space": "bt709",
+        "color_transfer": "unknown",
+        "color_primaries": "bt2020",
+        "color_range": "tv",
+    },
+    "hlg-arib-std-b67.mp4": {
+        "color_space": "bt2020nc",
+        "color_transfer": "arib-std-b67",
+        "color_primaries": "bt2020",
+        "color_range": "tv",
+    },
+}
+PQ_MASTER_NAME = "master-excerpt-400-416.mp4"
+PQ_MASTER_COLOR = {
+    "color_space": "bt2020nc",
+    "color_transfer": "smpte2084",
+    "color_primaries": "bt2020",
+    "color_range": "tv",
+}
+PQ_MASTER_COMMAND = (
+    "HDR_FIXTURES_DIR=/path/to/hdr-fixtures "
+    "pytest -q tests/test_hdr_color_matrix.py::"
+    "test_hdr_render_restores_matrix_tag_and_keeps_pixels_identical"
+)
+PQ_MASTER_SKIP = (
+    "The real PQ master excerpt is outside this checkout "
+    f"({PQ_MASTER_NAME}). Committed SDR and HLG fixtures are synthetic "
+    "tagged media and do not replace it. "
+    f"Opt in with: {PQ_MASTER_COMMAND}"
+)
+
+
+@dataclass(frozen=True)
+class FixtureResolution:
+    path: Path | None = None
+    failure: str = ""
+    skip: str = ""
+
+
+def _configured_fixture_dir(environ: Mapping[str, str]) -> Path | None:
+    raw = str(environ.get(_ENV, "")).strip()
+    if not raw:
+        return None
+    return Path(raw).expanduser()
+
+
+def _missing_required(root: Path, names: tuple[str, ...]) -> str:
+    if not root.exists():
+        return f"{_ENV} does not exist: {root}"
+    if not root.is_dir():
+        return f"{_ENV} is not a directory: {root}"
+    missing = [name for name in names if not (root / name).is_file()]
+    if missing:
+        return f"{_ENV}={root} is missing required files: " + ", ".join(missing)
+    return ""
+
+
+def resolve_probe_fixture(
+    name: str,
+    environ: Mapping[str, str],
+    repo_dir: Path = _REPO_FIXTURE_DIR,
+) -> FixtureResolution:
+    """Committed synthetic fixture by default.
+
+    An explicit HDR_FIXTURES_DIR replaces the committed SDR and HLG files.
+    A configured directory that lacks any of those files fails. It does not
+    fall back and it does not skip.
+    """
+    if name not in PROBE_FIXTURE_COLORS:
+        return FixtureResolution(failure=f"unknown probe fixture: {name}")
+    root = _configured_fixture_dir(environ)
+    if root is None:
+        path = repo_dir / name
+        if not path.is_file():
+            return FixtureResolution(failure=f"committed probe fixture is missing: {path}")
+        return FixtureResolution(path=path)
+    failure = _missing_required(root, tuple(PROBE_FIXTURE_COLORS))
+    if failure:
+        return FixtureResolution(failure=failure)
+    return FixtureResolution(path=root / name)
+
+
+def resolve_pq_master(environ: Mapping[str, str]) -> FixtureResolution:
+    """Named opt-in for the uncommitted real PQ master excerpt.
+
+    Unset HDR_FIXTURES_DIR skips. A configured directory that lacks
+    master-excerpt-400-416.mp4 fails.
+    """
+    root = _configured_fixture_dir(environ)
+    if root is None:
+        return FixtureResolution(skip=PQ_MASTER_SKIP)
+    failure = _missing_required(root, (PQ_MASTER_NAME,))
+    if failure:
+        return FixtureResolution(failure=failure)
+    return FixtureResolution(path=root / PQ_MASTER_NAME)
+
+
+def _require_probe_fixture(name: str) -> Path:
+    resolution = resolve_probe_fixture(name, os.environ)
+    if resolution.failure:
+        pytest.fail(resolution.failure)
+    if resolution.path is None:
+        pytest.fail(f"probe fixture {name} did not resolve")
+    return resolution.path
+
+
+def _require_pq_master() -> Path:
+    resolution = resolve_pq_master(os.environ)
+    if resolution.skip:
+        pytest.skip(resolution.skip)
+    if resolution.failure:
+        pytest.fail(resolution.failure)
+    if resolution.path is None:
+        pytest.fail("PQ master fixture did not resolve")
+    return resolution.path
 
 
 def _repo_fixture(name: str) -> Path:
@@ -396,9 +528,8 @@ async def test_partial_hdr_restores_known_fields_and_logs_partial_metadata(
     assert "hdr_probe: hdr_partial_or_mixed input=partial-pq.mp4" in caplog.text
 
 
-# --- integration: real HDR excerpt through the production colour path ------
+# --- integration: real PQ master excerpt through the production colour path ---
 
-_EXCERPT = "master-excerpt-400-416.mp4"
 LOOK = {"brightness": -15, "contrast": 75, "saturation": 55}  # 0.85 / 1.75 / 1.55
 
 
@@ -556,20 +687,16 @@ def _render(excerpt: Path, output: Path) -> None:
     not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
     reason="ffmpeg/ffprobe required",
 )
-@pytest.mark.skipif(not _fixture(_EXCERPT).is_file(), reason="HDR fixture not present")
 def test_hdr_render_restores_matrix_tag_and_keeps_pixels_identical(tmp_path, monkeypatch):
-    excerpt = _fixture(_EXCERPT)
+    """Opt-in stream copy of the real PQ master. Synthetic fixtures do not replace it."""
+    excerpt = _require_pq_master()
+    assert _probe_color(excerpt) == PQ_MASTER_COLOR
     tagged = tmp_path / "tagged.mp4"
     untagged = tmp_path / "untagged.mp4"
 
     # Head: production path emits the explicit HDR matrix/primaries/transfer tags.
     _render(excerpt, tagged)
-    assert _probe_color(tagged) == {
-        "color_space": "bt2020nc",
-        "color_transfer": "smpte2084",
-        "color_primaries": "bt2020",
-        "color_range": "tv",
-    }
+    assert _probe_color(tagged) == PQ_MASTER_COLOR
 
     # Base: same pixels, tags suppressed (simulates the pre-change command).
     monkeypatch.setattr(ffmpeg_module, "_is_hdr_color", lambda color: False)
@@ -577,15 +704,13 @@ def test_hdr_render_restores_matrix_tag_and_keeps_pixels_identical(tmp_path, mon
     assert _framemd5(tagged) == _framemd5(untagged)
 
 
-# --- integration: real probe path on real files (review B) ------------------
+# --- integration: real probe path on committed synthetic fixtures -----------
 
-# Real files, cut on seeno from the real SDR master
-# ~/source-archive/lovenightwalks/master-2qo-3600-4500.mp4 (bt709/bt709/bt709).
-# See ~/rt-base-wt/hdr-fixtures/README.md for the exact ffmpeg commands.
-_SDR_FIXTURES = (
-    "sdr-bt709.mp4",                               # plain BT.709 SDR
-    "sdr-bt2020-primaries-bt709-transfer.mp4",     # bt2020 primaries + bt709 transfer
-    "sdr-incomplete-metadata.mp4",                 # bt2020 primaries + unknown transfer
+# Small lavfi clips with the tuples below. Not cuts of the SDR master.
+# Regeneration commands: tests/fixtures/real/README.md.
+_SDR_FIXTURES = tuple(
+    name for name, color in PROBE_FIXTURE_COLORS.items()
+    if color["color_transfer"] not in {"smpte2084", "arib-std-b67"}
 )
 _HLG_FIXTURE = "hlg-arib-std-b67.mp4"
 
@@ -616,19 +741,18 @@ def _render_probe_path(source: Path, output: Path, cc: dict | None = None) -> No
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fixture_name", _SDR_FIXTURES)
 async def test_real_probe_path_sdr_inputs_keep_pre_change_argv(monkeypatch, fixture_name):
-    """A real ffprobe on a real SDR file must append no colour tags (pre-change argv).
+    """A real ffprobe on a synthetic SDR fixture must append no colour tags.
 
     This exercises the probe path directly (no ``input_color`` seam): the
     BT.2020 primaries alone must not synthesize a PQ/HLG transfer, including
-    when the existing transfer is absent or unknown.
+    when the existing transfer is absent or unknown. The picture is lavfi
+    with selected tags, not camera footage.
     """
-    source = _fixture(fixture_name)
-    if not source.is_file():
-        pytest.skip(f"fixture {fixture_name} not present")
-
+    source = _require_probe_fixture(fixture_name)
+    expected = PROBE_FIXTURE_COLORS[fixture_name]
+    assert _probe_color(source) == expected
     probed = _probe_input_color(str(source))
-    assert probed is not None, "fixture must be probeable"
-    assert probed.get("color_transfer") not in {"smpte2084", "arib-std-b67"}
+    assert probed == expected
 
     captured = _capture_argv(monkeypatch)
     await run_color_correct(
@@ -653,10 +777,9 @@ async def test_real_probe_path_sdr_inputs_keep_pre_change_argv(monkeypatch, fixt
 def test_real_probe_path_sdr_output_is_never_tagged_hdr(
     tmp_path, fixture_name, expected_transfer
 ):
-    """Rendering a real SDR file must not emit HDR tags on the output."""
-    source = _fixture(fixture_name)
-    if not source.is_file():
-        pytest.skip(f"fixture {fixture_name} not present")
+    """Rendering a synthetic SDR fixture must not emit HDR tags on the output."""
+    source = _require_probe_fixture(fixture_name)
+    assert PROBE_FIXTURE_COLORS[fixture_name]["color_transfer"] == expected_transfer
     output = tmp_path / "out.mp4"
     _render_probe_path(source, output)
     tags = _probe_color(output)
@@ -726,15 +849,234 @@ def test_real_probe_path_partial_or_mixed_hdr_preserves_output_tuple(
     not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
     reason="ffmpeg/ffprobe required",
 )
-@pytest.mark.skipif(not _fixture(_HLG_FIXTURE).is_file(), reason="HLG fixture not present")
 def test_hlg_render_restores_matrix_tag(tmp_path):
-    """HLG is HDR and must keep bt2020nc / arib-std-b67 / bt2020 / tv end to end."""
-    source = _fixture(_HLG_FIXTURE)
+    """Synthetic HLG tags must keep bt2020nc / arib-std-b67 / bt2020 / tv.
+
+    The clip is lavfi with a complete HLG tuple. It is not a camera-HDR master
+    and it does not stand in for the opt-in PQ excerpt.
+    """
+    source = _require_probe_fixture(_HLG_FIXTURE)
+    expected = PROBE_FIXTURE_COLORS[_HLG_FIXTURE]
+    assert _probe_color(source) == expected
     output = tmp_path / "hlg-out.mp4"
     _render_probe_path(source, output)
-    assert _probe_color(output) == {
-        "color_space": "bt2020nc",
-        "color_transfer": "arib-std-b67",
-        "color_primaries": "bt2020",
-        "color_range": "tv",
-    }
+    assert _probe_color(output) == expected
+
+
+# --- fixture location: committed by default, configured dir fails closed ---
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _touch(directory: Path, names: tuple[str, ...]) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (directory / name).write_bytes(b"configured-input")
+
+
+def test_default_probe_fixtures_come_from_the_repo():
+    for name in PROBE_FIXTURE_COLORS:
+        resolution = resolve_probe_fixture(name, {})
+        assert resolution.failure == "" and resolution.skip == ""
+        assert resolution.path == _REPO_FIXTURE_DIR / name
+        assert resolution.path.is_file()
+
+
+def test_default_pq_master_skips_and_names_the_command():
+    resolution = resolve_pq_master({})
+    assert resolution.path is None and resolution.failure == ""
+    assert PQ_MASTER_NAME in resolution.skip
+    assert PQ_MASTER_COMMAND in resolution.skip
+    assert "synthetic" in resolution.skip
+
+
+@pytest.mark.parametrize("raw", ["", "   ", "\n"])
+def test_a_blank_hdr_fixtures_dir_is_unset(raw):
+    environ = {_ENV: raw}
+    probe = resolve_probe_fixture("sdr-bt709.mp4", environ)
+    master = resolve_pq_master(environ)
+    assert probe.path == _REPO_FIXTURE_DIR / "sdr-bt709.mp4"
+    assert probe.failure == ""
+    assert master.skip and master.failure == ""
+
+
+def test_a_missing_committed_probe_fixture_fails(tmp_path):
+    resolution = resolve_probe_fixture("sdr-bt709.mp4", {}, repo_dir=tmp_path)
+    assert resolution.skip == ""
+    assert resolution.path is None
+    assert "committed probe fixture is missing" in resolution.failure
+    assert str(tmp_path / "sdr-bt709.mp4") in resolution.failure
+
+
+def test_a_missing_configured_directory_fails(tmp_path):
+    missing = tmp_path / "no-such-hdr-fixtures"
+    environ = {_ENV: str(missing)}
+    probe = resolve_probe_fixture("hlg-arib-std-b67.mp4", environ)
+    master = resolve_pq_master(environ)
+    assert probe.skip == "" and master.skip == ""
+    assert probe.path is None and master.path is None
+    assert f"{_ENV} does not exist: {missing}" in probe.failure
+    assert f"{_ENV} does not exist: {missing}" in master.failure
+
+
+def test_a_file_configured_as_hdr_fixtures_dir_fails(tmp_path):
+    payload = tmp_path / "not-a-directory"
+    payload.write_bytes(b"not-a-fixture-dir")
+    environ = {_ENV: str(payload)}
+    probe = resolve_probe_fixture("sdr-bt709.mp4", environ)
+    master = resolve_pq_master(environ)
+    assert f"{_ENV} is not a directory: {payload}" in probe.failure
+    assert f"{_ENV} is not a directory: {payload}" in master.failure
+    assert probe.skip == "" and master.skip == ""
+
+
+def test_configured_dir_missing_probe_files_names_each_one(tmp_path):
+    environ = {_ENV: str(tmp_path)}
+    resolution = resolve_probe_fixture("sdr-bt709.mp4", environ)
+    assert resolution.skip == "" and resolution.path is None
+    assert "missing required files: " in resolution.failure
+    missing = resolution.failure.split("missing required files: ", 1)[1]
+    assert missing == ", ".join(PROBE_FIXTURE_COLORS)
+
+    present = next(iter(PROBE_FIXTURE_COLORS))
+    _touch(tmp_path, (present,))
+    resolution = resolve_probe_fixture(present, environ)
+    missing = resolution.failure.split("missing required files: ", 1)[1]
+    assert present not in missing.split(", ")
+    for name in PROBE_FIXTURE_COLORS:
+        if name != present:
+            assert name in missing.split(", ")
+
+
+def test_configured_dir_missing_the_pq_master_fails(tmp_path):
+    _touch(tmp_path, tuple(PROBE_FIXTURE_COLORS))
+    environ = {_ENV: str(tmp_path)}
+    probe = resolve_probe_fixture("sdr-incomplete-metadata.mp4", environ)
+    master = resolve_pq_master(environ)
+    assert probe.failure == ""
+    assert probe.path == tmp_path / "sdr-incomplete-metadata.mp4"
+    assert master.skip == "" and master.path is None
+    assert f"missing required files: {PQ_MASTER_NAME}" in master.failure
+
+
+def test_configured_probe_fixtures_replace_the_committed_files(tmp_path):
+    _touch(tmp_path, tuple(PROBE_FIXTURE_COLORS))
+    resolution = resolve_probe_fixture("sdr-bt709.mp4", {_ENV: str(tmp_path)})
+    assert resolution.failure == "" and resolution.skip == ""
+    assert resolution.path == tmp_path / "sdr-bt709.mp4"
+    assert resolution.path.read_bytes() == b"configured-input"
+    assert resolution.path != _REPO_FIXTURE_DIR / "sdr-bt709.mp4"
+
+
+def test_a_complete_configured_directory_resolves_the_pq_master(tmp_path):
+    _touch(tmp_path, (*PROBE_FIXTURE_COLORS, PQ_MASTER_NAME))
+    resolution = resolve_pq_master({_ENV: str(tmp_path)})
+    assert resolution.failure == "" and resolution.skip == ""
+    assert resolution.path == tmp_path / PQ_MASTER_NAME
+
+
+def test_hdr_fixtures_dir_expands_a_home_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / "hdr-fixtures"
+    _touch(root, tuple(PROBE_FIXTURE_COLORS))
+    resolution = resolve_probe_fixture("sdr-bt2020-primaries-bt709-transfer.mp4", {
+        _ENV: "~/hdr-fixtures",
+    })
+    assert resolution.failure == ""
+    assert resolution.path == root / "sdr-bt2020-primaries-bt709-transfer.mp4"
+
+
+def test_an_unknown_probe_fixture_name_fails():
+    resolution = resolve_probe_fixture("not-a-fixture.mp4", {})
+    assert resolution.path is None
+    assert "unknown probe fixture: not-a-fixture.mp4" in resolution.failure
+
+
+@pytest.mark.skipif(not shutil.which("ffprobe"), reason="ffprobe required")
+@pytest.mark.parametrize("fixture_name", tuple(PROBE_FIXTURE_COLORS))
+def test_committed_probe_fixtures_have_required_color_tuples(fixture_name):
+    path = _REPO_FIXTURE_DIR / fixture_name
+    assert path.is_file()
+    assert _probe_color(path) == PROBE_FIXTURE_COLORS[fixture_name]
+
+
+def test_the_pq_master_command_is_documented():
+    readme = (_REPO_FIXTURE_DIR / "README.md").read_text(encoding="utf-8")
+    guide = (_REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    for document in (readme, guide):
+        assert " ".join(PQ_MASTER_COMMAND.split()) in " ".join(document.split())
+    assert "synthetic" in readme.lower()
+    assert "re-tagged" in readme.lower()
+    assert "stream copy" in readme.lower()
+    assert "missing required files" in readme
+    for name in (*PROBE_FIXTURE_COLORS, PQ_MASTER_NAME):
+        assert name in readme
+
+
+def _run_one_test(env: dict[str, str], node: str) -> subprocess.CompletedProcess[str]:
+    child = os.environ.copy()
+    child.pop(_ENV, None)
+    child.pop("PYTEST_ADDOPTS", None)
+    child.update(env)
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", node],
+        cwd=_REPO_ROOT,
+        env=child,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+
+
+@pytest.mark.skipif(
+    not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
+    reason="ffmpeg/ffprobe required",
+)
+def test_an_unconfigured_pq_master_pytest_run_skips():
+    proc = _run_one_test(
+        {},
+        "tests/test_hdr_color_matrix.py::"
+        "test_hdr_render_restores_matrix_tag_and_keeps_pixels_identical",
+    )
+    combined = proc.stdout + proc.stderr
+    assert proc.returncode == 0, combined
+    assert "1 skipped" in combined
+    assert PQ_MASTER_COMMAND in combined
+    assert "1 failed" not in combined
+
+
+@pytest.mark.skipif(
+    not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
+    reason="ffmpeg/ffprobe required",
+)
+def test_a_configured_pq_master_pytest_run_fails_when_the_file_is_missing(tmp_path):
+    proc = _run_one_test(
+        {_ENV: str(tmp_path)},
+        "tests/test_hdr_color_matrix.py::"
+        "test_hdr_render_restores_matrix_tag_and_keeps_pixels_identical",
+    )
+    combined = proc.stdout + proc.stderr
+    assert proc.returncode != 0, combined
+    assert "missing required files" in combined
+    assert PQ_MASTER_NAME in combined
+    assert "1 failed" in combined
+    assert "1 skipped" not in combined
+
+
+@pytest.mark.skipif(
+    not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
+    reason="ffmpeg/ffprobe required",
+)
+def test_a_configured_sdr_pytest_run_fails_when_probe_files_are_missing(tmp_path):
+    proc = _run_one_test(
+        {_ENV: str(tmp_path)},
+        "tests/test_hdr_color_matrix.py::"
+        "test_real_probe_path_sdr_output_is_never_tagged_hdr",
+    )
+    combined = proc.stdout + proc.stderr
+    assert proc.returncode != 0, combined
+    assert "missing required files" in combined
+    for name in PROBE_FIXTURE_COLORS:
+        assert name in combined
+    assert "skipped" not in combined.lower()
