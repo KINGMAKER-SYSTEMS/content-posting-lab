@@ -1934,3 +1934,29 @@ Verification: `pytest -q tests/test_feed_snapshot_eligibility.py tests/test_scra
 — 70 passed. The failing test passed 20 consecutive isolated runs.
 `pytest -q tests/test_static_path_confinement.py` — 12 passed.
 `git diff --check` — passed. Full offline suite not rerun locally.
+time:      [19:24] [12-02-26]
+agent:     [claude] [opus 5.5]
+worktree:  chore/remove-abn
+type:      [refactor]
+area:      [backend]
+
+Removed the AgenticBuilderNews (ABN) YouTube pipeline from the Lab entirely, at john's request. Gone:
+the /api/agenticnews router; services agenticnews, abn_assets, abn_capture, abn_competitors,
+abn_experts, abn_factory, abn_memory and abn_youtube; the Editor Bay / OpenShot stack (editor_render,
+editor_timeline, openshot_bridge) and its SCHEMA.md; the factory startup gate, the
+/agenticnews-assets mount and the /workspace, /factory and /abn-editor pages in app.py; yt-pipeline/;
+tools/gh-capture and tools/seekable-html-video; scripts/migrate_abn_assets.py and the post-checkout
+hook (plus its installer) that only guarded openshot_bridge.py; the frontend EditorBay page, its
+/editor/ route and its CSS; the ABN_TTS env block, the Dockerfile ABN import check, the Flux/WAN raw
+pricing only ABN used, and the ABN sections of CLAUDE.md and AGENTS.md. About 30 ABN-only test
+files went with it, and the shared tests that stubbed ABN (conftest, startup, fsutil, production
+image, outbound-census, raw-submission budget, static mounts, 404 contract) were trimmed. Nothing
+outside ABN imported any of it. Kept on purpose: agenticnews_assets stays a reserved volume dir and
+the volume-root agenticnews.db / abn_memory.json stay unserved, because that data is still on the
+production volume; deleting it is a separate operator call. Verification: python -c "import app"
+clean; tsc -b clean; vitest 10/10 files, 38 tests (with NODE_OPTIONS=--no-experimental-webstorage
+under local Node 26; CI uses Node 20). tools/ci_gate.py under xdist -n 8: 7386 passed, 14 skipped,
+9 failed. Rerun serially, 4 still fail and the same 4 fail on main 61f904ff (offline_guard
+teardown, dossier_ingredients unselected model, two generation_moderation_retry christmas-pov
+cases); the other 5 are load-timing tests that pass alone.
+_________________________________________________________________________________

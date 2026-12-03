@@ -163,8 +163,6 @@ def test_real_application_lifespan_repairs_before_workers_or_keeps_serving_witho
     import services.telegram as telegram
     import telegram_bot
     import scraper.frame_extractor as extractor
-    import services.abn_assets as assets
-    import scripts.migrate_abn_assets as migration
 
     history(volume)
     install_real_proof_fixture(volume, monkeypatch, mountinfo=volume[4] if qualified is True else "")
@@ -176,11 +174,8 @@ def test_real_application_lifespan_repairs_before_workers_or_keeps_serving_witho
     monkeypatch.setattr(cp, "_generation_root_path", lambda: volume[1])
     monkeypatch.setattr(cp, "_GENERATION_RUNTIME_ID", CURRENT)
     monkeypatch.setattr(extractor, "sweep_private_cookie_jars", lambda: None)
-    monkeypatch.setattr(assets, "assert_migration_complete", lambda: None)
-    monkeypatch.setattr(migration, "verify_voice_symlinks", lambda: [])
     async def nothing(*_args, **_kwargs):
         return None
-    monkeypatch.setattr(app_module.agenticnews_db, "init_db", nothing)
     monkeypatch.setattr(app_module, "_refresh_tool_status", nothing)
     monkeypatch.setattr(app_module, "_log_startup_validation", lambda *_: None)
     monkeypatch.setattr(telegram, "get_bot_token", lambda: None)

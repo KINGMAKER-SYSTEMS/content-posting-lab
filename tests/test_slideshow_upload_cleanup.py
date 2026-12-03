@@ -2,7 +2,7 @@
 
 Regression guard for the slideshow router: raw images are removed on
 successful crop, and both raw + partial cropped files are removed when
-crop_to_916 raises (mirrors the clipper/agenticnews safe_unlink precedent).
+crop_to_916 raises (mirrors the clipper safe_unlink precedent).
 """
 
 import pytest

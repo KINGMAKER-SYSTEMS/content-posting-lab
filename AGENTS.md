@@ -129,17 +129,6 @@
   only when both clean frames exist, and the browser retains a job after a
   refused DELETE instead of claiming removal.
 
-- `tools/seekable-html-video/render_seekable.cjs` owns seekable HTML-to-MP4 frame capture.
-  An explicit `--frames-dir` may be an existing empty, real directory or a
-  missing path, which is created; populated or symlink paths are refused.
-  Caller-selected contents are never recursively removed. Writes check the
-  selected directory identity and create frame paths exclusively. Cleanup
-  checks directory identity before its pass and unlinks only tracked frame paths
-  whose file identity still matches. These checks guard ordinary replacement
-  and preexisting-file accidents, not hostile concurrent same-account actors.
-  Recursive cleanup is limited to the renderer's unique managed temporary
-  directory.
-
 - `services/source_byte_facts.py` reuses cached audio and visual facts only
   after the current regular artifact matches its bound SHA-256 and byte size;
   otherwise facts remain unknown or follow the existing exact-byte probe path.
@@ -353,14 +342,13 @@
   `error`/`errorClass`/`errorDetail` fields with `daily_budget reset=<UTC Z>`;
   retained paid outputs and consumer reset-aware scheduling require their own
   artifact/admission evidence. No top-level status reset field is added.
-  Raw WAN2.5's unchanged 5s/default-720p request reserves $0.50. LaMa reserves
-  a conservative $0.405 for its pinned T4 public version at $0.000225/second
-  and Replicate's documented default 30-minute server maximum. Local polling
+  LaMa reserves a conservative $0.405 for its pinned T4 public version at
+  $0.000225/second and Replicate's documented default 30-minute server maximum. Local polling
   does not cancel server work; the reservation is retained in full, not an
   invoice-exact cost. Reverify hardware/rate/default-timeout assumptions when
   these external contracts change. Provider headers and creative inputs stay
   unchanged.
-  Raw ABN Flux/WAN and recreate LaMa creates reserve a distinct submission id
+  Raw recreate LaMa creates reserve a distinct submission id
   before every POST, including identical inputs. Only resuming a known provider
   operation may reuse a debit; prompt text, image bytes and output names are not
   provider identities.
@@ -464,8 +452,6 @@
 - The canonical repository root `events.md` is the single append-only
   chronological ledger. Linked worktrees append there and name their branch/ref
   in a `worktree:` field. Preserve historical `events/` entries unchanged.
-- `SCHEMA.md` describes the current Editor Bay timeline, edit-command, ABN import,
-  and render-cache contracts; `services/editor_timeline.py` and `routers/agenticnews.py` own the implementation.
 
 ## Local Contracts
 
@@ -578,9 +564,6 @@
   original job. A later completed photo job or thirty minutes after the latest
   failure reopens admission. The pause is inferred from saved job rows only:
   no schema or stored breaker state, and it never cancels running jobs.
-
-- `services/abn_factory.py` kinetic-template parameters remain inert JSON inside
-  the HTML script. Escape HTML script delimiters while preserving decoded values.
 
 - Caption word count is diagnostic only; never reject or rewrite a caption for exceeding a word-count threshold.
 
@@ -700,7 +683,10 @@
   `control_plane_recipes`, `agenticnews_assets`, `lost+found`, and any name
   starting with `_`). `sanitize_project_name` refuses them, project listings
   skip them, and `/send` never serves from them. Put new private volume roots
-  under a leading-underscore name.
+  under a leading-underscore name. `agenticnews_assets` (plus the volume-root
+  `agenticnews.db` / `abn_memory.json`) is leftover data from the retired
+  AgenticBuilderNews (ABN) pipeline, removed from the code on 2026-12-02; it
+  stays reserved and unserved until the volume data is deleted.
 - Format-contract HTTP reads use a separate two-permit thread limiter, not the
   shared synchronous endpoint pool. Preserve per-request registry validation,
   authentication, current-file visibility and fail-closed errors; disk reads
@@ -1304,11 +1290,6 @@
   the public health response.
 
 
-- Run `node --test tools/seekable-html-video/frame_directory.test.cjs` for caller-directory preservation, exclusive writes, directory replacement, cleanup ownership, and managed temporary-directory cleanup.
-
-- Run `pytest -q tests/test_abn_factory_atomic_text.py tests/test_abn_factory.py -k 'atomic_write_text or kinetic'`
-  for atomic scratch writes, inert script parameters and exact JSON round trips.
-
 - Run `pytest -q tests/test_generation_budget_request_boundaries.py` for queued
   UTC rollover, current-day refusal and each bounded HTTP-create retry debit.
 
@@ -1317,7 +1298,7 @@
   migration/audit, corruption/loss refusal, and preserved partial paid outputs
   within the existing status schema.
 
-- Run `pytest -q tests/test_generation_budget_raw_submissions.py tests/test_replicate_text_removal.py tests/test_abn_factory.py`
+- Run `pytest -q tests/test_generation_budget_raw_submissions.py tests/test_replicate_text_removal.py`
   for repeated raw creates, actual ledger totals, exhausted caps and the explicit
   zero-budget stop without paid requests.
 
@@ -1415,9 +1396,6 @@
   Run `pytest -q tests/test_burn_quality_gate.py` for legacy and
   typed overlay placement gates. Run the control-plane recipe, generation, and
   source-execution test files together when changing a Dossier recipe schema.
-- Run `node --test tools/gh-capture/target_policy.test.cjs` for GitHub URL,
-  browser-request, duration, missing-parent creation and output-path confinement
-  rules.
 
 ## Child devlog Index
 

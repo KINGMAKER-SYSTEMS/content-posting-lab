@@ -61,8 +61,8 @@ def _drop_spa_catchall():
 
 
 def _client():
-    # No context manager: entering it would run the lifespan (DB seed + the
-    # autonomous factory loop), which tests/conftest.py deliberately avoids.
+    # No context manager: entering it would run the app lifespan, which
+    # tests/conftest.py deliberately avoids.
     return TestClient(app_module.app)
 
 
@@ -114,7 +114,7 @@ def test_known_api_wrong_method_keeps_405_behind_auth(tmp_path, monkeypatch):
     client = _client()
     # GET-only, non-exempt route: wrong verb + valid key must still 405.
     resp = client.post(
-        "/api/agenticnews/factory/state", headers={"Authorization": f"Bearer {KEY}"}
+        "/api/pipeline/stages", headers={"Authorization": f"Bearer {KEY}"}
     )
     assert resp.status_code == 405, resp.text
     assert resp.headers.get("allow") == "GET"
