@@ -138,7 +138,7 @@ def lab(monkeypatch, tmp_path):
     monkeypatch.setattr(cp, "_start_dossier_generation", started.append)
     monkeypatch.setattr(
         cp, "_start_truck_master_recovery",
-        lambda job_id: started.append(f"recovery:{job_id}"),
+        lambda job_id, *_attempt: started.append(f"recovery:{job_id}"),
     )
 
     app = FastAPI()

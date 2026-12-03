@@ -61,6 +61,7 @@ from services.control_plane_job_store import (
     _exception_failure_reason,
     _GENERATION_RUNTIME_ID,
     _get_job_or_404,
+    _get_job_or_404_async,
     _guarded_job_runner,
     _has_slideshow_runner_claim,
     _has_truck_recovery_claim,
@@ -172,11 +173,11 @@ def _validated_provider_candidates(entry: dict[str, Any], crop_mode: Any) -> lis
 
 
 async def _run_dossier_generation(job_id: str) -> None:
-    _get_job_or_404(job_id)  # Validate the id before deriving a lock filename.
+    await _get_job_or_404_async(job_id)  # Validate the id before deriving a lock filename.
     with runner_lock(_jobs_path(), job_id) as acquired:
         if not acquired:
             return  # Another live runtime still owns this exact provider work.
-        job = _get_job_or_404(job_id)
+        job = await _get_job_or_404_async(job_id)
         if job.get("status") not in GENERATION_ACTIVE_STATUSES:
             return
         await asyncio.to_thread(_update_job, job_id, runtimeId=_GENERATION_RUNTIME_ID)
@@ -184,7 +185,7 @@ async def _run_dossier_generation(job_id: str) -> None:
 
 
 async def _run_owned_dossier_generation(job_id: str) -> None:
-    job = _get_job_or_404(job_id)
+    job = await _get_job_or_404_async(job_id)
     if not _job_matches_current_master_pages(job):
         await asyncio.to_thread(_update_job,
             job_id,
@@ -876,13 +877,13 @@ _TRUCK_RECOVERY_ATTEMPT_UNSET = object()
 
 async def _run_truck_master_recovery(job_id: str, expected_attempt: Any = _TRUCK_RECOVERY_ATTEMPT_UNSET,
                                      expected_runtime: Any = _TRUCK_RECOVERY_ATTEMPT_UNSET) -> None:
-    initial = _get_job_or_404(job_id)
+    initial = await _get_job_or_404_async(job_id)
     attempt = initial.get("truckRecoveryAttemptId") if expected_attempt is _TRUCK_RECOVERY_ATTEMPT_UNSET else expected_attempt
     runtime = _GENERATION_RUNTIME_ID if expected_runtime is _TRUCK_RECOVERY_ATTEMPT_UNSET else expected_runtime
     with runner_lock(_jobs_path(), job_id) as acquired:
         if not acquired:
             return
-        current = _get_job_or_404(job_id)
+        current = await _get_job_or_404_async(job_id)
         if (not _has_truck_recovery_claim(current) or current.get("sourceKind") != "truck_master_recovery"
                 or current.get("truckRecoveryAttemptId") != attempt or current.get("runtimeId") != runtime
                 or current.get("status") not in GENERATION_ACTIVE_STATUSES):
@@ -907,7 +908,7 @@ async def _run_owned_truck_master_recovery(job_id: str, attempt: str, runtime: s
     lets the existing Control Plane replenishment transaction download, hash,
     admit, scan and approve the results without a parallel write path.
     """
-    job = _get_job_or_404(job_id)
+    job = await _get_job_or_404_async(job_id)
     if not _job_matches_current_master_pages(job):
         await _settle_source_call(_update_truck_recovery_job, job_id, attempt, runtime,
             status="failed",
@@ -1044,13 +1045,13 @@ _SLIDESHOW_ATTEMPT_UNSET = object()
 
 async def _run_syzygy_slideshow(job_id: str, expected_attempt: Any = _SLIDESHOW_ATTEMPT_UNSET,
                                   expected_runtime: Any = _SLIDESHOW_ATTEMPT_UNSET) -> None:
-    initial = _get_job_or_404(job_id)
+    initial = await _get_job_or_404_async(job_id)
     attempt = initial.get("slideshowAttemptId") if expected_attempt is _SLIDESHOW_ATTEMPT_UNSET else expected_attempt
     runtime = _GENERATION_RUNTIME_ID if expected_runtime is _SLIDESHOW_ATTEMPT_UNSET else expected_runtime
     with runner_lock(_jobs_path(), job_id) as acquired:
         if not acquired:
             return
-        current = _get_job_or_404(job_id)
+        current = await _get_job_or_404_async(job_id)
         if (not _has_slideshow_runner_claim(current) or current.get("sourceKind") != "syzygy_slideshow"
                 or current.get("slideshowAttemptId") != attempt or current.get("runtimeId") != runtime
                 or current.get("status") not in GENERATION_ACTIVE_STATUSES):
@@ -1068,7 +1069,7 @@ async def _run_syzygy_slideshow(job_id: str, expected_attempt: Any = _SLIDESHOW_
 
 async def _run_owned_syzygy_slideshow(job_id: str, attempt: str, runtime: str) -> None:
     """Render reserved Syzygy plans under one page's locked recipe."""
-    job = _get_job_or_404(job_id)
+    job = await _get_job_or_404_async(job_id)
     if not _job_matches_current_master_pages(job):
         await _settle_source_call(_update_slideshow_job, job_id, attempt, runtime,
             status="failed",
@@ -1418,23 +1419,36 @@ async def shutdown_dossier_generation() -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def _start_truck_master_recovery(job_id: str) -> None:
+# Sentinel for a starter called without the attempt its caller already holds.
+_ATTEMPT_UNKNOWN = object()
+
+
+def _start_truck_master_recovery(job_id: str, attempt_id: Any = _ATTEMPT_UNKNOWN) -> None:
+    """Launch the recovery runner.
+
+    Job creation passes the attempt id its worker-thread transaction saved, so
+    this event-loop launch never decodes the job store; other callers may omit
+    it and pay the synchronous lookup.
+    """
     current = _truck_recovery_tasks.get(job_id)
     if current is not None and not current.done():
         return
-    job = _get_job_or_404(job_id)
-    task = asyncio.create_task(_run_truck_master_recovery(job_id, job.get("truckRecoveryAttemptId"), _GENERATION_RUNTIME_ID))
+    if attempt_id is _ATTEMPT_UNKNOWN:
+        attempt_id = _get_job_or_404(job_id).get("truckRecoveryAttemptId")
+    task = asyncio.create_task(_run_truck_master_recovery(job_id, attempt_id, _GENERATION_RUNTIME_ID))
     _truck_recovery_tasks[job_id] = task
     task.add_done_callback(lambda completed: _truck_recovery_tasks.pop(job_id, None)
                            if _truck_recovery_tasks.get(job_id) is completed else None)
 
 
-def _start_syzygy_slideshow(job_id: str) -> None:
+def _start_syzygy_slideshow(job_id: str, attempt_id: Any = _ATTEMPT_UNKNOWN) -> None:
+    """Launch the slideshow runner (see `_start_truck_master_recovery`)."""
     current = _syzygy_slideshow_tasks.get(job_id)
     if current is not None and not current.done():
         return
-    job = _get_job_or_404(job_id)
-    attempt, runtime = job.get("slideshowAttemptId"), _GENERATION_RUNTIME_ID
+    if attempt_id is _ATTEMPT_UNKNOWN:
+        attempt_id = _get_job_or_404(job_id).get("slideshowAttemptId")
+    attempt, runtime = attempt_id, _GENERATION_RUNTIME_ID
     task = asyncio.create_task(_run_syzygy_slideshow(job_id, attempt, runtime))
     _syzygy_slideshow_tasks[job_id] = task
     task.add_done_callback(

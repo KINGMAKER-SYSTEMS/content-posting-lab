@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import hashlib
 import json
 import logging
@@ -64,6 +66,7 @@ from services.control_plane_job_store import (
     _FAILURE_TERMINAL_STATUSES,
     _GENERATION_RUNTIME_ID,
     _get_job_or_404,
+    _get_job_snapshot_or_404,
     _has_slideshow_runner_claim,
     _has_source_import_claim,
     _has_source_runner_claim,
@@ -138,8 +141,13 @@ JOB_FIELDS = {
 
 def _replay_existing_job(
     store: dict[str, Any], idempotency_key: str, job_request_hash: str,
+    resume_generation: list[str],
 ) -> dict[str, Any] | None:
-    """Replay a validated job while the durable jobs-store lock is held."""
+    """Replay a validated job while the durable jobs-store lock is held.
+
+    Runs in a worker thread, so it never launches tasks itself: a checkpointed
+    generation that needs resuming is appended to ``resume_generation`` for
+    the caller to start back on the event loop."""
     existing_id = _idempotency_job_id(store, idempotency_key)
     if not existing_id or existing_id not in store["jobs"]:
         return None
@@ -151,7 +159,7 @@ def _replay_existing_job(
     if (_checkpointed_generation(existing)
             and existing.get("status") in GENERATION_ACTIVE_STATUSES):
         if _needs_generation_resume(existing):
-            _start_dossier_generation(existing["jobId"])
+            resume_generation.append(existing["jobId"])
         return {"schema": RESPONSE_SCHEMA, "jobId": existing["jobId"], "status": existing["status"]}
     if (
         existing.get("sourceKind") in ASYNC_SOURCE_KINDS
@@ -207,6 +215,40 @@ def _replay_existing_job(
             })
             _save_jobs(store)
     return {"schema": RESPONSE_SCHEMA, "jobId": existing["jobId"], "status": existing["status"]}
+
+
+async def _settle_transaction_then_launch(transaction, launch):
+    """Run a locked store transaction in a worker thread, then launch.
+
+    A cancelled caller cannot abandon the thread: it may still persist a queued
+    job, and that job must get its runner (creation-time execution). So the
+    thread is always settled and ``launch`` always runs on its result before
+    the cancellation is re-raised. A failed transaction launches nothing.
+    """
+    context = contextvars.copy_context()
+    worker = asyncio.get_running_loop().run_in_executor(
+        None, functools.partial(context.run, transaction),
+    )
+    cancellation: BaseException | None = None
+    while not worker.done():
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError as error:
+            cancellation = cancellation or error
+        except BaseException:
+            break  # retrieved below
+    try:
+        result = worker.result()
+    except BaseException:
+        if cancellation is not None:
+            raise cancellation
+        raise
+    try:
+        launch(result)
+    finally:
+        if cancellation is not None:
+            raise cancellation
+    return result
 
 
 async def _create_job_impl(
@@ -332,12 +374,19 @@ async def _create_job_impl(
         # A retry must recover its existing receipt even when the library is
         # temporarily unavailable. The locked check below still closes races
         # with a concurrent creator after this lock is released.
-        with lock_for(_jobs_path()):
-            replay = _replay_existing_job(
-                _load_jobs(), idempotency_key, job_request_hash,
-            )
-            if replay is not None:
-                return replay
+        early_resume: list[str] = []
+
+        def _early_replay() -> dict[str, Any] | None:
+            with lock_for(_jobs_path()):
+                return _replay_existing_job(
+                    _load_jobs(), idempotency_key, job_request_hash, early_resume,
+                )
+
+        replay = await asyncio.to_thread(_early_replay)
+        for resume_id in early_resume:
+            _start_dossier_generation(resume_id)
+        if replay is not None:
+            return replay
         # The live library read is network I/O and must happen before the
         # durable jobs-store lock is held; the reservation itself is planned
         # and persisted atomically inside the lock below.
@@ -350,11 +399,6 @@ async def _create_job_impl(
                 status_code=409, detail="recipe_executor_unavailable",
             ) from error
 
-    start_generation = False
-    start_source = False
-    start_truck_recovery = False
-    start_slideshow = False
-    scrambler_draws = None
     # The originality feed parse (up to 64 MiB) runs off the event loop and
     # outside the jobs lock; an ON page only (MED-2). Errors surface below.
     preloaded_originality = None
@@ -363,239 +407,270 @@ async def _create_job_impl(
             preloaded_originality = await asyncio.to_thread(load_originality_index_cached)
         except ScramblerOriginalityUnavailable as error:
             preloaded_originality = error
-    with lock_for(_jobs_path()):
-        store = _load_jobs()
-        replay = _replay_existing_job(store, idempotency_key, job_request_hash)
-        if replay is not None:
-            return replay
-        try:
-            compaction.read_archive_index(store)
-        except compaction.ArchiveIndexUnreadable as error:
-            # Unknown archive history: no new job may plan around it.
-            raise HTTPException(
-                status_code=503, detail="job store temporarily unavailable",
-            ) from error
-
-        job_id = JOB_ID_PREFIX + _secrets.token_hex(8)
-        common = {
-            "jobId": job_id, "idempotencyKey": idempotency_key,
-            "jobRequestHash": job_request_hash,
-            "pageId": page_id, "lane": identity["lane"],
-            "engine": engine, "recipeId": recipe_id,
-            "recipeVersion": recipe_version, "policyHash": policy_hash,
-            "recipePublicationPageId": publication_page_id,
-            "masterPages": master_pages,
-            "masterPagesHash": body["masterPagesHash"],
-            "sourceIsolation": body.get("sourceIsolation") or None,
-            "constraints": constraints or {}, "quantityRequested": quantity,
-            "token": _secrets.token_urlsafe(JOB_TOKEN_BYTES),
-            "createdAt": datetime.now(timezone.utc).isoformat(),
-        }
-        recovery_masters = (
-            _truck_master_candidates(
-                store, page_id, provider_calls,
-                content_engine=engine,
-                recipe_id=recipe_id,
-                generation_recipe=generation_recipe,
+    def _create_locked() -> tuple[dict[str, Any] | None, tuple[Any, ...] | None]:
+        """The whole locked read-decide-save transaction, run in a worker
+        thread so decoding/fsyncing the job store never blocks the event loop."""
+        start_generation = False
+        start_source = False
+        start_truck_recovery = False
+        start_slideshow = False
+        scrambler_draws = None
+        with lock_for(_jobs_path()):
+            store = _load_jobs()
+            replay = _replay_existing_job(
+                store, idempotency_key, job_request_hash, replay_resume,
             )
-            if generation_recipe is not None
-            and recipe_id == TRUCK_RECIPE_ID
-            and master_pages["contentNiche"].strip().upper() == "TRUCK"
-            else []
-        )
-        if len(recovery_masters) != provider_calls:
-            # Recovery is one complete executor path, not a partial prelude to
-            # a fresh provider call. An undersized candidate set cannot satisfy
-            # this exact-quantity job, so fall through to fresh prompt planning.
-            recovery_masters = []
-        if generation_recipe is not None and recovery_masters:
-            job_root = (
-                _generation_root() / page_id / recipe_version / job_id
-            ).resolve()
-            job_root.mkdir(parents=True, exist_ok=False, mode=0o700)
-            job = {
-                **common,
-                "sourceKind": "truck_master_recovery",
-                "truckRecoveryClaimVersion": 1,
-                "truckRecoveryAttemptId": _secrets.token_hex(16),
-                "status": "queued",
-                "progress": 0,
-                "clips": [],
-                "artifactRoot": str(job_root),
-                "recoveryMasters": recovery_masters,
-                "dossierRevision": publication["dossierRevision"],
-                "recipeSpecHash": publication["recipeSpecHash"],
-                "engineRegistryHash": generation_recipe.engine_registry_hash,
-                "engineProfileHash": generation_recipe.engine_profile_hash,
-                "formatContractVersion": generation_recipe.format_contract_version,
-                "materialSource": generation_recipe.material_source,
-                "assetType": generation_recipe.asset_type,
-                "executorVersion": generation_recipe.executor_version,
-                "promptCatalogHash": generation_recipe.prompt_catalog_hash,
-                "family": generation_recipe.family_name,
-                "providerModel": generation_recipe.provider_model,
-                "providerCallsPlanned": 0,
-                "providerCallsCompleted": 0,
-                "runtimeId": _GENERATION_RUNTIME_ID,
-            }
-            start_truck_recovery = True
-        elif generation_recipe is not None:
-            unavailable_hashes, unavailable_slots = _generated_unavailable_prompts(
-                store, generation_recipe, page_id,
-            )
-            prompt_plan = plan_prompt_combinations(
-                generation_recipe,
-                idempotency_key,
-                provider_calls,
-                unavailable_hashes,
-                unavailable_slots,
-            )
-            if len(prompt_plan) != provider_calls:
-                raise HTTPException(
-                    status_code=409,
-                    detail="prompt_inventory_exhausted",
-                    headers={"X-RT-Zero-Reason": PROMPT_INVENTORY_EXHAUSTED},
-                )
-            provider_options = new_generation_options(generation_recipe)
-            _admit_paid_generation(generation_recipe, provider_options)
-            job_root = (
-                _generation_root() / page_id / recipe_version / job_id
-            ).resolve()
-            job_root.mkdir(parents=True, exist_ok=False, mode=0o700)
-            job = {
-                **common,
-                "sourceKind": "generated",
-                "status": "queued",
-                "progress": 0,
-                "clips": [],
-                "artifactRoot": str(job_root),
-                "dossierRevision": publication["dossierRevision"],
-                "recipeSpecHash": publication["recipeSpecHash"],
-                "engineRegistryHash": generation_recipe.engine_registry_hash,
-                "engineProfileHash": generation_recipe.engine_profile_hash,
-                "formatContractVersion": generation_recipe.format_contract_version,
-                "materialSource": generation_recipe.material_source,
-                "assetType": generation_recipe.asset_type,
-                "executorVersion": generation_recipe.executor_version,
-                "promptCatalogHash": generation_recipe.prompt_catalog_hash,
-                "family": generation_recipe.family_name,
-                "providerModel": generation_recipe.provider_model,
-                "providerCallsPlanned": provider_calls,
-                "providerCallsCompleted": 0,
-                "generationOptions": provider_options,
-                "promptPlan": prompt_plan,
-                "generationCheckpointVersion": 1 if PROVIDERS[generation_recipe.engine]["key_id"] == "replicate" else None,
-                "providerCheckpoints": {},
-                "completedGenerationCalls": [],
-                "runtimeId": _GENERATION_RUNTIME_ID,
-            }
-            start_generation = True
-        elif source_recipe is not None:
-            job, scrambler_draws = _plan_dossier_source_job(
-                store, source_recipe, publication, common, excluded_windows, preloaded_originality,
-            )
-            start_source = True
-        elif slideshow_recipe is not None:
-            if _photo_jobs_paused(store, slideshow_recipe, page_id):
-                raise HTTPException(
-                    status_code=409,
-                    detail="photo_jobs_cooldown",
-                    headers={"X-RT-Zero-Reason": PHOTO_JOBS_COOLDOWN},
-                )
+            if replay is not None:
+                return replay, None
             try:
-                unavailable_signatures = _slideshow_unavailable_signatures(
+                compaction.read_archive_index(store)
+            except compaction.ArchiveIndexUnreadable as error:
+                # Unknown archive history: no new job may plan around it.
+                raise HTTPException(
+                    status_code=503, detail="job store temporarily unavailable",
+                ) from error
+
+            job_id = JOB_ID_PREFIX + _secrets.token_hex(8)
+            common = {
+                "jobId": job_id, "idempotencyKey": idempotency_key,
+                "jobRequestHash": job_request_hash,
+                "pageId": page_id, "lane": identity["lane"],
+                "engine": engine, "recipeId": recipe_id,
+                "recipeVersion": recipe_version, "policyHash": policy_hash,
+                "recipePublicationPageId": publication_page_id,
+                "masterPages": master_pages,
+                "masterPagesHash": body["masterPagesHash"],
+                "sourceIsolation": body.get("sourceIsolation") or None,
+                "constraints": constraints or {}, "quantityRequested": quantity,
+                "token": _secrets.token_urlsafe(JOB_TOKEN_BYTES),
+                "createdAt": datetime.now(timezone.utc).isoformat(),
+            }
+            recovery_masters = (
+                _truck_master_candidates(
+                    store, page_id, provider_calls,
+                    content_engine=engine,
+                    recipe_id=recipe_id,
+                    generation_recipe=generation_recipe,
+                )
+                if generation_recipe is not None
+                and recipe_id == TRUCK_RECIPE_ID
+                and master_pages["contentNiche"].strip().upper() == "TRUCK"
+                else []
+            )
+            if len(recovery_masters) != provider_calls:
+                # Recovery is one complete executor path, not a partial prelude to
+                # a fresh provider call. An undersized candidate set cannot satisfy
+                # this exact-quantity job, so fall through to fresh prompt planning.
+                recovery_masters = []
+            if generation_recipe is not None and recovery_masters:
+                job_root = (
+                    _generation_root() / page_id / recipe_version / job_id
+                ).resolve()
+                job_root.mkdir(parents=True, exist_ok=False, mode=0o700)
+                job = {
+                    **common,
+                    "sourceKind": "truck_master_recovery",
+                    "truckRecoveryClaimVersion": 1,
+                    "truckRecoveryAttemptId": _secrets.token_hex(16),
+                    "status": "queued",
+                    "progress": 0,
+                    "clips": [],
+                    "artifactRoot": str(job_root),
+                    "recoveryMasters": recovery_masters,
+                    "dossierRevision": publication["dossierRevision"],
+                    "recipeSpecHash": publication["recipeSpecHash"],
+                    "engineRegistryHash": generation_recipe.engine_registry_hash,
+                    "engineProfileHash": generation_recipe.engine_profile_hash,
+                    "formatContractVersion": generation_recipe.format_contract_version,
+                    "materialSource": generation_recipe.material_source,
+                    "assetType": generation_recipe.asset_type,
+                    "executorVersion": generation_recipe.executor_version,
+                    "promptCatalogHash": generation_recipe.prompt_catalog_hash,
+                    "family": generation_recipe.family_name,
+                    "providerModel": generation_recipe.provider_model,
+                    "providerCallsPlanned": 0,
+                    "providerCallsCompleted": 0,
+                    "runtimeId": _GENERATION_RUNTIME_ID,
+                }
+                start_truck_recovery = True
+            elif generation_recipe is not None:
+                unavailable_hashes, unavailable_slots = _generated_unavailable_prompts(
+                    store, generation_recipe, page_id,
+                )
+                prompt_plan = plan_prompt_combinations(
+                    generation_recipe,
+                    idempotency_key,
+                    provider_calls,
+                    unavailable_hashes,
+                    unavailable_slots,
+                )
+                if len(prompt_plan) != provider_calls:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="prompt_inventory_exhausted",
+                        headers={"X-RT-Zero-Reason": PROMPT_INVENTORY_EXHAUSTED},
+                    )
+                provider_options = new_generation_options(generation_recipe)
+                _admit_paid_generation(generation_recipe, provider_options)
+                job_root = (
+                    _generation_root() / page_id / recipe_version / job_id
+                ).resolve()
+                job_root.mkdir(parents=True, exist_ok=False, mode=0o700)
+                job = {
+                    **common,
+                    "sourceKind": "generated",
+                    "status": "queued",
+                    "progress": 0,
+                    "clips": [],
+                    "artifactRoot": str(job_root),
+                    "dossierRevision": publication["dossierRevision"],
+                    "recipeSpecHash": publication["recipeSpecHash"],
+                    "engineRegistryHash": generation_recipe.engine_registry_hash,
+                    "engineProfileHash": generation_recipe.engine_profile_hash,
+                    "formatContractVersion": generation_recipe.format_contract_version,
+                    "materialSource": generation_recipe.material_source,
+                    "assetType": generation_recipe.asset_type,
+                    "executorVersion": generation_recipe.executor_version,
+                    "promptCatalogHash": generation_recipe.prompt_catalog_hash,
+                    "family": generation_recipe.family_name,
+                    "providerModel": generation_recipe.provider_model,
+                    "providerCallsPlanned": provider_calls,
+                    "providerCallsCompleted": 0,
+                    "generationOptions": provider_options,
+                    "promptPlan": prompt_plan,
+                    "generationCheckpointVersion": 1 if PROVIDERS[generation_recipe.engine]["key_id"] == "replicate" else None,
+                    "providerCheckpoints": {},
+                    "completedGenerationCalls": [],
+                    "runtimeId": _GENERATION_RUNTIME_ID,
+                }
+                start_generation = True
+            elif source_recipe is not None:
+                job, scrambler_draws = _plan_dossier_source_job(
+                    store, source_recipe, publication, common, excluded_windows, preloaded_originality,
+                )
+                start_source = True
+            elif slideshow_recipe is not None:
+                if _photo_jobs_paused(store, slideshow_recipe, page_id):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="photo_jobs_cooldown",
+                        headers={"X-RT-Zero-Reason": PHOTO_JOBS_COOLDOWN},
+                    )
+                try:
+                    unavailable_signatures = _slideshow_unavailable_signatures(
+                        store, slideshow_recipe, page_id,
+                    )
+                except ValueError as error:
+                    raise HTTPException(status_code=503, detail="photo reservation history unavailable") from error
+                reserved_keys, opaque_media = _generic_clean_video_reserved_media(
                     store, slideshow_recipe, page_id,
                 )
-            except ValueError as error:
-                raise HTTPException(status_code=503, detail="photo reservation history unavailable") from error
-            reserved_keys, opaque_media = _generic_clean_video_reserved_media(
-                store, slideshow_recipe, page_id,
-            )
-            used_windows = _curated_used_windows(store, slideshow_recipe, page_id)
-            plans = plan_slideshows(
-                slideshow_recipe, slideshow_library, quantity,
-                unavailable_signatures, job_id,
-                reserved_media_keys=reserved_keys,
-                opaque_reserved_media=opaque_media,
-                used_windows=used_windows,
-            )
-            if len(plans) != quantity:
-                # Only an empty plan is explained (the explainer's contract).
-                # A short-but-non-empty plan is a reservation race between the
-                # capability poll and job creation, not a library diagnosis.
-                reason = (
-                    explain_empty_slideshow_plan(
-                        slideshow_recipe, slideshow_library, quantity,
-                        unavailable_signatures,
-                        reserved_media_keys=reserved_keys,
-                        opaque_reserved_media=opaque_media,
-                        used_windows=used_windows,
+                used_windows = _curated_used_windows(store, slideshow_recipe, page_id)
+                plans = plan_slideshows(
+                    slideshow_recipe, slideshow_library, quantity,
+                    unavailable_signatures, job_id,
+                    reserved_media_keys=reserved_keys,
+                    opaque_reserved_media=opaque_media,
+                    used_windows=used_windows,
+                )
+                if len(plans) != quantity:
+                    # Only an empty plan is explained (the explainer's contract).
+                    # A short-but-non-empty plan is a reservation race between the
+                    # capability poll and job creation, not a library diagnosis.
+                    reason = (
+                        explain_empty_slideshow_plan(
+                            slideshow_recipe, slideshow_library, quantity,
+                            unavailable_signatures,
+                            reserved_media_keys=reserved_keys,
+                            opaque_reserved_media=opaque_media,
+                            used_windows=used_windows,
+                        )
+                        if not plans
+                        else INSUFFICIENT_INVENTORY
                     )
-                    if not plans
-                    else INSUFFICIENT_INVENTORY
-                )
-                raise HTTPException(
-                    status_code=409,
-                    detail="slideshow_inventory_exhausted",
-                    headers={"X-RT-Zero-Reason": reason},
-                )
-            # Pin the exact byte count each planned key carried at admission
-            # so the runner can prove the library still holds those bytes.
-            bytes_by_key = {
-                item.key: item.bytes for item in slideshow_library.objects
-            }
-            for plan in plans:
-                plan["media"] = [
-                    {"objectKey": key, "bytes": bytes_by_key[key]}
-                    for key in plan["mediaKeys"]
-                ]
-            job_root = (
-                _generation_root() / page_id / recipe_version / job_id
-            ).resolve()
-            job_root.mkdir(parents=True, exist_ok=False, mode=0o700)
-            job = {
-                **common,
-                "sourceKind": "syzygy_slideshow",
-                "status": "queued",
-                "progress": 0,
-                "clips": [],
-                "artifactRoot": str(job_root),
-                "slideshowPlan": plans,
-                "slideshowClaimVersion": 1,
-                "slideshowAttemptId": _secrets.token_hex(16),
-                "sourceLibraryId": slideshow_recipe.library_id,
-                "librarySnapshotHash": slideshow_library.snapshot_hash,
-                "engineRegistryHash": slideshow_recipe.engine_registry_hash,
-                "engineProfileHash": slideshow_recipe.engine_profile_hash,
-                "formatContractVersion": slideshow_recipe.format_contract_version,
-                "executorVersion": slideshow_recipe.executor_version,
-                "materialSource": slideshow_recipe.material_source,
-                "assetType": slideshow_recipe.asset_type,
-                "dossierRevision": publication["dossierRevision"],
-                "recipeSpecHash": publication["recipeSpecHash"],
-                "runtimeId": _GENERATION_RUNTIME_ID,
-            }
-            start_slideshow = True
-        store["jobs"][job_id] = job
-        store["byIdempotency"][idempotency_key] = job_id
-        try:
-            _save_jobs(store)
-        except BaseException:
-            # A failed durable save leaves no job, so the Scrambler
-            # reservations it reserved must not survive it.
-            if scrambler_draws is not None:
-                release_job_reservations(page_id, job_id, reason="enqueue_save_failed")
-            raise
+                    raise HTTPException(
+                        status_code=409,
+                        detail="slideshow_inventory_exhausted",
+                        headers={"X-RT-Zero-Reason": reason},
+                    )
+                # Pin the exact byte count each planned key carried at admission
+                # so the runner can prove the library still holds those bytes.
+                bytes_by_key = {
+                    item.key: item.bytes for item in slideshow_library.objects
+                }
+                for plan in plans:
+                    plan["media"] = [
+                        {"objectKey": key, "bytes": bytes_by_key[key]}
+                        for key in plan["mediaKeys"]
+                    ]
+                job_root = (
+                    _generation_root() / page_id / recipe_version / job_id
+                ).resolve()
+                job_root.mkdir(parents=True, exist_ok=False, mode=0o700)
+                job = {
+                    **common,
+                    "sourceKind": "syzygy_slideshow",
+                    "status": "queued",
+                    "progress": 0,
+                    "clips": [],
+                    "artifactRoot": str(job_root),
+                    "slideshowPlan": plans,
+                    "slideshowClaimVersion": 1,
+                    "slideshowAttemptId": _secrets.token_hex(16),
+                    "sourceLibraryId": slideshow_recipe.library_id,
+                    "librarySnapshotHash": slideshow_library.snapshot_hash,
+                    "engineRegistryHash": slideshow_recipe.engine_registry_hash,
+                    "engineProfileHash": slideshow_recipe.engine_profile_hash,
+                    "formatContractVersion": slideshow_recipe.format_contract_version,
+                    "executorVersion": slideshow_recipe.executor_version,
+                    "materialSource": slideshow_recipe.material_source,
+                    "assetType": slideshow_recipe.asset_type,
+                    "dossierRevision": publication["dossierRevision"],
+                    "recipeSpecHash": publication["recipeSpecHash"],
+                    "runtimeId": _GENERATION_RUNTIME_ID,
+                }
+                start_slideshow = True
+            store["jobs"][job_id] = job
+            store["byIdempotency"][idempotency_key] = job_id
+            try:
+                _save_jobs(store)
+            except BaseException:
+                # A failed durable save leaves no job, so the Scrambler
+                # reservations it reserved must not survive it.
+                if scrambler_draws is not None:
+                    release_job_reservations(page_id, job_id, reason="enqueue_save_failed")
+                raise
 
-    if start_generation:
-        _start_dossier_generation(job_id)
-    elif start_source:
-        _start_dossier_source(job_id)
-    elif start_truck_recovery:
-        _start_truck_master_recovery(job_id)
-    elif start_slideshow:
-        _start_syzygy_slideshow(job_id)
-    return {"schema": RESPONSE_SCHEMA, "jobId": job_id, "status": job["status"]}
+        # The attempt id travels with the result so the event-loop launch
+        # never re-reads the store to learn it.
+        attempt_id = (job.get("truckRecoveryAttemptId") if start_truck_recovery
+                      else job.get("slideshowAttemptId") if start_slideshow else None)
+        return None, (job_id, job["status"], start_generation, start_source,
+                      start_truck_recovery, start_slideshow, attempt_id)
+
+    replay_resume: list[str] = []
+
+    def _launch(result: tuple[Any, Any]) -> None:
+        replay, created = result
+        for resume_id in replay_resume:
+            _start_dossier_generation(resume_id)
+        if replay is not None:
+            return
+        (job_id, _status, start_generation, start_source,
+         start_truck_recovery, start_slideshow, attempt_id) = created
+        if start_generation:
+            _start_dossier_generation(job_id)
+        elif start_source:
+            _start_dossier_source(job_id)
+        elif start_truck_recovery:
+            _start_truck_master_recovery(job_id, attempt_id)
+        elif start_slideshow:
+            _start_syzygy_slideshow(job_id, attempt_id)
+
+    replay, created = await _settle_transaction_then_launch(_create_locked, _launch)
+    if replay is not None:
+        return replay
+    return {"schema": RESPONSE_SCHEMA, "jobId": created[0], "status": created[1]}
 
 
 @router.post("/v1/jobs")
@@ -878,6 +953,70 @@ def job_by_idempotency_key(
     }
 
 
+def _expire_stale_runtime_job(job_id: str, job: dict[str, Any]) -> None:
+    """Fail an active job whose runtime is gone (blocking; run in a thread)."""
+    if job.get("sourceKind") == "page_source_import":
+        # Legacy runners do not hold the claim; a free lock alone does
+        # not prove they stopped. New attempts also bind exact identity.
+        if _has_source_import_claim(job):
+            attempt_id = job["sourceImportAttemptId"]
+            with runner_lock(_jobs_path(), job_id) as acquired:
+                if acquired:
+                    _update_source_import_attempt(
+                        job_id, attempt_id, status="failed",
+                        error="source_import_runtime_restarted",
+                        completedAt=datetime.now(timezone.utc).isoformat(),
+                    )
+    elif job.get("sourceKind") == "truck_master_recovery":
+        if _has_truck_recovery_claim(job):
+            with runner_lock(_jobs_path(), job_id) as acquired:
+                if acquired:
+                    _update_truck_recovery_job(job_id, job["truckRecoveryAttemptId"], job["runtimeId"],
+                                               status="failed", error="generation_runtime_restarted",
+                                               completedAt=datetime.now(timezone.utc).isoformat())
+        else:
+            current = _get_job_or_404(job_id)
+            if current.get("status") in GENERATION_ACTIVE_STATUSES:
+                _update_job(job_id, status="failed", error="generation_runtime_restarted",
+                            completedAt=datetime.now(timezone.utc).isoformat())
+    elif job.get("sourceKind") == "syzygy_slideshow":
+        if _has_slideshow_runner_claim(job):
+            with runner_lock(_jobs_path(), job_id) as acquired:
+                if acquired:
+                    _update_slideshow_job(job_id, job["slideshowAttemptId"], job["runtimeId"],
+                                          status="failed", error="generation_runtime_restarted",
+                                          completedAt=datetime.now(timezone.utc).isoformat())
+        else:
+            current = _get_job_or_404(job_id)
+            if current.get("status") in GENERATION_ACTIVE_STATUSES:
+                _update_job(job_id, status="failed", error="generation_runtime_restarted",
+                            completedAt=datetime.now(timezone.utc).isoformat())
+    elif job.get("sourceKind") == "dossier_source_dna":
+        # Pre-claim owners stay reserved until explicitly reconciled.
+        if _has_source_runner_claim(job):
+            with runner_lock(_jobs_path(), job_id) as acquired:
+                if acquired:
+                    current = _get_job_or_404(job_id)
+                    if current.get("status") in GENERATION_ACTIVE_STATUSES:
+                        expired = _update_source_job(
+                            job_id, status="failed",
+                            error="generation_runtime_restarted",
+                            completedAt=datetime.now(timezone.utc).isoformat(),
+                        )
+                        if expired is not None and any(
+                                isinstance(cut, dict) and "scrambler" in cut
+                                for cut in expired.get("sourceCuts", ())):
+                            release_job_reservations(expired["pageId"], job_id,
+                                                     reason="generation_runtime_restarted")
+    else:
+        current = _get_job_or_404(job_id)
+        if current.get("status") in GENERATION_ACTIVE_STATUSES:
+            _update_job(
+                job_id, status="failed", error="generation_runtime_restarted",
+                completedAt=datetime.now(timezone.utc).isoformat(),
+            )
+
+
 @router.get("/v1/jobs/{job_id}")
 async def job_status(
     job_id: str,
@@ -887,7 +1026,8 @@ async def job_status(
     require_control_plane_bearer(authorization)
     if not x_rt_page_id or not PAGE_ID_RE.match(x_rt_page_id):
         raise HTTPException(status_code=400, detail="X-RT-Page-Id header is required")
-    job = _get_job_or_404(job_id)
+    # Read-only: served from the shared decoded snapshot, decoded off the loop.
+    job = await asyncio.to_thread(_get_job_snapshot_or_404, job_id)
     if job["pageId"] != x_rt_page_id:
         raise HTTPException(status_code=404, detail="job not found")
     if _needs_generation_resume(job):
@@ -902,68 +1042,11 @@ async def job_status(
         )
     )
     if should_expire:
-        if job.get("sourceKind") == "page_source_import":
-            # Legacy runners do not hold the claim; a free lock alone does
-            # not prove they stopped. New attempts also bind exact identity.
-            if _has_source_import_claim(job):
-                attempt_id = job["sourceImportAttemptId"]
-                await _cancel_page_source_import(job_id, attempt_id)
-                with runner_lock(_jobs_path(), job_id) as acquired:
-                    if acquired:
-                        _update_source_import_attempt(
-                            job_id, attempt_id, status="failed",
-                            error="source_import_runtime_restarted",
-                            completedAt=datetime.now(timezone.utc).isoformat(),
-                        )
-        elif job.get("sourceKind") == "truck_master_recovery":
-            if _has_truck_recovery_claim(job):
-                with runner_lock(_jobs_path(), job_id) as acquired:
-                    if acquired:
-                        _update_truck_recovery_job(job_id, job["truckRecoveryAttemptId"], job["runtimeId"],
-                                                   status="failed", error="generation_runtime_restarted",
-                                                   completedAt=datetime.now(timezone.utc).isoformat())
-            else:
-                current = _get_job_or_404(job_id)
-                if current.get("status") in GENERATION_ACTIVE_STATUSES:
-                    _update_job(job_id, status="failed", error="generation_runtime_restarted",
-                                completedAt=datetime.now(timezone.utc).isoformat())
-        elif job.get("sourceKind") == "syzygy_slideshow":
-            if _has_slideshow_runner_claim(job):
-                with runner_lock(_jobs_path(), job_id) as acquired:
-                    if acquired:
-                        _update_slideshow_job(job_id, job["slideshowAttemptId"], job["runtimeId"],
-                                              status="failed", error="generation_runtime_restarted",
-                                              completedAt=datetime.now(timezone.utc).isoformat())
-            else:
-                current = _get_job_or_404(job_id)
-                if current.get("status") in GENERATION_ACTIVE_STATUSES:
-                    _update_job(job_id, status="failed", error="generation_runtime_restarted",
-                                completedAt=datetime.now(timezone.utc).isoformat())
-        elif job.get("sourceKind") == "dossier_source_dna":
-            # Pre-claim owners stay reserved until explicitly reconciled.
-            if _has_source_runner_claim(job):
-                with runner_lock(_jobs_path(), job_id) as acquired:
-                    if acquired:
-                        current = _get_job_or_404(job_id)
-                        if current.get("status") in GENERATION_ACTIVE_STATUSES:
-                            expired = _update_source_job(
-                                job_id, status="failed",
-                                error="generation_runtime_restarted",
-                                completedAt=datetime.now(timezone.utc).isoformat(),
-                            )
-                            if expired is not None and any(
-                                    isinstance(cut, dict) and "scrambler" in cut
-                                    for cut in expired.get("sourceCuts", ())):
-                                release_job_reservations(expired["pageId"], job_id,
-                                                         reason="generation_runtime_restarted")
-        else:
-            current = _get_job_or_404(job_id)
-            if current.get("status") in GENERATION_ACTIVE_STATUSES:
-                _update_job(
-                    job_id, status="failed", error="generation_runtime_restarted",
-                    completedAt=datetime.now(timezone.utc).isoformat(),
-                )
-        job = _get_job_or_404(job_id)
+        if (job.get("sourceKind") == "page_source_import"
+                and _has_source_import_claim(job)):
+            await _cancel_page_source_import(job_id, job["sourceImportAttemptId"])
+        await asyncio.to_thread(_expire_stale_runtime_job, job_id, job)
+        job = await asyncio.to_thread(_get_job_snapshot_or_404, job_id)
     if job["pageId"] != x_rt_page_id:
         # A job answers only to the page it belongs to — cross-page status
         # reads would leak what other pages were served.

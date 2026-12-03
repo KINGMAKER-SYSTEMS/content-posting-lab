@@ -118,8 +118,12 @@ async def test_on_jobs_execute_one_at_a_time_per_page(lab, monkeypatch):
         events.append(("end", job_id))
     monkeypatch.setattr(cp, "_run_dossier_source_inner", execution)
     await asyncio.gather(*(cp._run_dossier_source(job_id) for job_id in ids))
-    assert events == [("start", ids[0]), ("end", ids[0]),
-                      ("start", ids[1]), ("end", ids[1])]
+    # Either job may win the page claim (each runner reads the store in a
+    # worker thread first); what matters is that they never overlap.
+    first, second = events[0][1], events[2][1]
+    assert {first, second} == set(ids)
+    assert events == [("start", first), ("end", first),
+                      ("start", second), ("end", second)]
 
 @pytest.mark.asyncio
 async def test_cancel_during_committed_thread_keeps_full_recovery_checkpoint(lab, monkeypatch):

@@ -325,6 +325,23 @@ async def test_corrupt_preserved_bytes_fail_without_spending_or_deleting_evidenc
     assert cp._get_job_or_404(job_id)["error"] == "generation_checkpoint_artifact_mismatch"
 
 
+def test_replayed_create_resumes_checkpointed_job_on_event_loop(lab, monkeypatch):
+    # The create transaction runs in a worker thread; the resume must still be
+    # launched on the event loop, where asyncio.create_task can run.
+    client, _, _ = lab
+    job_id, body, _ = queue_silhouettes(lab, monkeypatch, 1)
+    cp._update_job(job_id, runtimeId="dead-runtime")
+    resumed = []
+    def start(resume_id):
+        asyncio.get_running_loop()
+        resumed.append(resume_id)
+    monkeypatch.setattr(cp, "_start_dossier_generation", start)
+    response = client.post("/api/control-plane/v1/jobs", json=body, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    assert response.json()["jobId"] == job_id and resumed == [job_id]
+
+
+
 def test_status_restarts_only_exact_page_and_checkpointed_active_job(lab, monkeypatch):
     client, _, started = lab
     job_id, _, _ = queue_silhouettes(lab, monkeypatch, 1)

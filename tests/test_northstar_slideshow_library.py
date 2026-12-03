@@ -322,7 +322,7 @@ def ns_lab(monkeypatch, tmp_path):
     intent = northstar_intent()
     bind_current_intent(monkeypatch, cp, intent, intent_hash(intent))
     started: list = []
-    monkeypatch.setattr(cp, "_start_syzygy_slideshow", started.append)
+    monkeypatch.setattr(cp, "_start_syzygy_slideshow", lambda job_id, *_attempt: started.append(job_id))
     app = FastAPI()
     app.include_router(cp.router, prefix="/api/control-plane")
     app.include_router(recipes.router, prefix="/api/control-plane")
