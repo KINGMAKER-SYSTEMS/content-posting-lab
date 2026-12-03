@@ -546,6 +546,9 @@
   The zero-plan explanation uses the same eligible photo set as planning:
   fewer eligible photos than the template requires reports a library shortage;
   enough eligible photos held by reservations reports generic exhaustion.
+- Job-store mutations initialize only a missing store. Unreadable or invalid
+  existing JSON, including a missing `jobs` key, fails closed with 503 and is
+  never replaced with an empty history.
 - The job store's archive index has one reader,
   `job_store_compaction.read_archive_index`: a missing key means nothing is
   archived yet, a dict is the index, and anything else (null included) raises

@@ -1465,7 +1465,7 @@ import secrets as _secrets
 from fastapi import Body, Request
 from fastapi.responses import FileResponse
 
-from services.json_store import atomic_load, atomic_save
+from services.json_store import JsonStoreUnavailable, atomic_save, load_mapping
 from services.generation_recovery import PredictionCheckpoint, runner_lock, store_lock as lock_for
 from services import job_store_compaction as compaction
 from services import archived_media_retention
@@ -1575,11 +1575,11 @@ def _jobs_writer_exit() -> None:
 def _load_jobs() -> dict[str, Any]:
     _jobs_writer_enter()
     try:
-        data = atomic_load(_jobs_path(), default=None)
+        data = load_mapping(_jobs_path(), missing=_empty_jobs)
     finally:
         _jobs_writer_exit()
-    if not isinstance(data, dict) or "jobs" not in data:
-        return _empty_jobs()
+    if "jobs" not in data:
+        raise JsonStoreUnavailable("job store has invalid contents")
     return data
 
 
