@@ -236,7 +236,14 @@ def test_provider_receives_staged_original_bytes_not_retargeted_symlink(
 
     original.unlink()
     original.write_bytes(b"replaced original path")
-    assert "identity changed" in upload_svc._run_upload_sync(job)
+    # Whether the rewritten file lands on a fresh inode (identity check) or
+    # reuses the freed one (byte-digest check) is up to the filesystem; either
+    # way the admitted bytes are gone and the provider is not called again.
+    result = upload_svc._run_upload_sync(job)
+    assert result in (
+        "Error: Upload source identity changed before provider call",
+        "Error: Upload source bytes changed since admission",
+    ), result
     assert len(observed) == 1
 
 

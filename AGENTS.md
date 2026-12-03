@@ -1303,7 +1303,15 @@ and verification commands; read the relevant one before changing a service.
   A rewording never adds a subject the prompt lacks: person wording applies
   only to prompts that depict people, and a person term preceded in its clause
   by a negation ("no people", "without any people", "free of people") does not
-  count; "figure(s)" and "body/bodies" are not person terms. The per-attempt cost table is
+  count; "figure(s)" and "body/bodies" are not person terms. Apart from that
+  negation, the text rule never treats a person term as nobody. A catalog family whose prompts
+  name a person only as the camera ("shot from an adult's eye level") or as a
+  thing to leave out ("no ..., visible people") is listed in
+  `services/moderation_retry.py` `PEOPLE_FREE_FAMILIES` (today christmas-pov),
+  and its retries never get person wording; a test checks every listed family
+  against the catalog. An attempt row already reserved keeps the
+  reconstruction its `promptHash` records, including person wording from
+  before its family was listed, so replacement can poll the paid prediction. The per-attempt cost table is
   pinned equal to the `recipes/generation` catalog by a test.
   Retries draw on a per-page UTC-day budget
   (`CONTENT_LAB_MODERATION_RETRY_DAILY_BUDGET`, default 6, 0 disables),

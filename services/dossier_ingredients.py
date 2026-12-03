@@ -753,7 +753,11 @@ def _generated_ingredients(
     reference = _reference_binding(family) if family is not None else None
     model_options = [
         option for option in model_options
-        if (
+        # An option from a provider this build does not know is not selectable
+        # at all (``_model_options`` already skips such providers); it must
+        # be dropped here too, never raise.
+        if option["providerId"] in PROVIDERS
+        and (
             (family or {}).get("method") in PROVIDERS[option["providerId"]]["generation_methods"]
             if "generation_methods" in PROVIDERS[option["providerId"]]
             else (option["inputContract"]["referenceImage"] == "required") == (reference is not None)
