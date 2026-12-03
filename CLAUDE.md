@@ -34,7 +34,7 @@ Internal tooling for Rising Tides — a social media marketing agency running Ti
 2. **Scrape** TikTok captions for inspiration
 3. **Clip** long-form videos into 9:16 shorts
 4. **Burn** captions onto videos
-5. **Distribute** via Telegram (to internal posters) and Postiz (publishing)
+5. **Distribute** via Telegram (to internal posters) and direct upload jobs
 6. **Manage** the page roster, posters, and sound library
 
 It is **not** a single-user local tool — despite the original positioning. It is **deployed**, **multi-user**, and stores persistent data on a Railway volume.
@@ -54,21 +54,15 @@ Local dev: `python app.py` on port 8000. Frontend dev mode: `cd frontend && npm 
 python app.py (port 8000)
 └── FastAPI (single process)
     ├── Lifespan: starts Telegram bot if token configured
-    ├── Routers (all under /api/*):
-    │   ├── /api/video/*       → AI video generation
-    │   ├── /api/captions/*    → TikTok caption scraping (WebSocket)
-    │   ├── /api/clipper/*     → 9:16 video clipping (SSE + WebSocket)
-    │   ├── /api/burn/*        → Caption burning (WebSocket)
-    │   ├── /api/projects/*    → Project CRUD
-    │   ├── /api/recreate/*    → Recreate workflow (WebSocket)
-    │   ├── /api/postiz/*      → Postiz publishing integration
-    │   ├── /api/roster/*      → Page roster (Postiz integrations)
-    │   ├── /api/slideshow/*   → Slideshow renderer
-    │   ├── /api/telegram/*    → Telegram bot, posters, sounds, distribution
-    │   ├── /api/email/*       → Email routing rules (Cloudflare)
-    │   ├── /api/upload/*      → TikTok/IG direct upload jobs
-    │   ├── /api/drive/*       → Google Drive integration
-    │   └── /api/debug/*       → Logs and diagnostics
+    ├── Routers (registered in app.py under /api/*):
+    │   ├── /api/control-plane/* → jobs, recipes, dossier, source libraries and renders
+    │   ├── /api/video/*, /api/local-worker/* → generation and local worker hand-off
+    │   ├── /api/captions/*, /api/clipper/*, /api/burn/* → captions and video processing
+    │   ├── /api/projects/*, /api/recreate/*, /api/slideshow/* → content workflows
+    │   ├── /api/roster/*, /api/pages/*, /api/pipeline/* → page and intake management
+    │   ├── /api/telegram/*, /api/miniapp/* → poster distribution and requests
+    │   ├── /api/email/*, /api/upload/* → email routing and direct upload jobs
+    │   └── /api/debug/* → diagnostics
     ├── Static mounts: /fonts, /projects, /output, /caption-output, /burn-output
     └── SPA fallback: serves frontend/dist/index.html
 
@@ -84,7 +78,7 @@ All runtime config and data lives on the Railway volume, mounted at `RAILWAY_VOL
 | File | Purpose |
 |---|---|
 | `telegram_config.json` | Bot token, staging group, posters, page assignments, sounds, schedule, inventory |
-| `page_roster.json` | Postiz integrations + project + Drive folder mappings (Master Pages cache) |
+| `page_roster.json` | Page roster and project mappings (Master Pages cache) |
 | `content_requests.json` | Mini App content-request queue (poster → agent) |
 | `email_rules.json` | Email routing rules |
 | `projects/` | Per-project videos, clips, captions, burns |
@@ -95,8 +89,7 @@ These files are the source of truth at runtime. Railway env vars override stored
 
 | System | Owns |
 |---|---|
-| Postiz | Social platform integrations (TikTok/IG accounts) |
-| Page roster (`page_roster.json`) | Maps Postiz integration IDs → projects → Drive folders |
+| Page roster (`page_roster.json`) | Page identities, assignments and project mappings |
 | Campaign Hub (separate service) | Active campaign list, financial data, creator roster |
 | Notion CRM | Client relationships, TikTok Sound Links per campaign |
 | Telegram config (`telegram_config.json`) | Posters, staging group, sounds pool, inventory, schedule |
@@ -169,23 +162,20 @@ the pages they run, and can request more from the attached agent.
 
 ### Routers (`routers/`)
 
-| File | Lines | Endpoints | Purpose |
-|---|---|---|---|
-| `video.py` | 963 | 6 | AI video generation (9 providers) |
-| `captions.py` | 397 | 2 | TikTok caption scraping (WebSocket) |
-| `clipper.py` | 1592 | 10 | 9:16 video clipping (SSE + WebSocket) |
-| `burn.py` | 1030 | 9 | Caption burning (WebSocket) |
-| `projects.py` | 252 | 5 | Project CRUD |
-| `recreate.py` | 416 | 4 | Recreate workflow (caption→prompt→video) |
-| `postiz.py` | 211 | 5 | Postiz integration: status, integrations, videos, upload, posts |
-| `roster.py` | 351 | 7 | Page roster: list, project filter, set, delete, dedup, sync |
-| `slideshow.py` | 992 | 23 | Slideshow renderer (images, audio, formats) |
-| `telegram.py` | 1541 | 30+ | Bot, staging, posters, sounds, schedule, inventory, user binding |
-| `miniapp.py` | ~190 | 6 | Telegram Mini App: per-poster content + content-request intake (initData auth) |
-| `email_routing.py` | 203 | 8 | Cloudflare email routing rules |
-| `upload.py` | 180 | 8 | TikTok/IG direct uploads |
-| `gdrive.py` | 161 | 7 | Google Drive folder ops |
-| `debug.py` | 192 | 7 | Logs, errors, health, diagnostics |
+The registered prefixes in `app.py` are the source of truth; several
+Control Plane modules share one prefix.
+
+| File | Prefix | Purpose |
+|---|---|---|
+| `control_plane.py`, `finished_clips.py`, `post_renders.py` | `/api/control-plane` | Jobs, finished clips and prepared renders |
+| `control_plane_dossier.py`, `control_plane_recipes.py`, `control_plane_external_pages.py`, `control_plane_source_libraries.py` | `/api/control-plane` | Dossier, recipes, external pages and source libraries |
+| `video.py`, `local_worker.py` | `/api/video`, `/api/local-worker` | Generation and local worker hand-off |
+| `captions.py`, `clipper.py`, `burn.py` | `/api/captions`, `/api/clipper`, `/api/burn` | Caption scraping, clipping and rendering |
+| `projects.py`, `recreate.py`, `slideshow.py` | `/api/projects`, `/api/recreate`, `/api/slideshow` | Project and content workflows |
+| `roster.py`, `pages.py`, `pipeline.py` | `/api/roster`, `/api/pages`, `/api/pipeline` | Page roster and intake |
+| `telegram.py`, `miniapp.py` | `/api/telegram`, `/api/miniapp` | Distribution and poster requests |
+| `email_routing.py`, `upload.py` | `/api/email`, `/api/upload` | Email routing and upload jobs |
+| `debug.py` | `/api/debug` | Diagnostics |
 
 ### Services (`services/`)
 
@@ -198,7 +188,6 @@ the pages they run, and can request more from the attached agent.
 | `miniapp_auth.py` | Telegram Mini App `initData` HMAC validation + user→poster resolution |
 | `notion.py` | Query Notion CRM for campaigns + TikTok Sound Links |
 | `campaign_hub.py` | Hub-as-source-of-truth + Notion sound matching with AI fuzzy fallback |
-| `gdrive.py` | Google Drive API client |
 | `upload.py` | TikTok/IG direct upload service |
 | `email_routing.py` | Cloudflare email routing API client |
 | `r2.py` | Cloudflare R2 storage |
@@ -244,7 +233,7 @@ the pages they run, and can request more from the attached agent.
 
 | Sub-tab | File | Purpose |
 |---|---|---|
-| Roster | `RosterTab.tsx` | Page roster CRUD, project assignment, Drive folder mapping |
+| Roster | `RosterTab.tsx` | Page roster CRUD and project assignment |
 | Telegram | `TelegramTab.tsx` | Bot config, staging group, posters, page assignment to posters, topic sync |
 | Sounds | `SoundsTab.tsx` | Sound library: sync from Hub/Notion, manual add/edit, forward to posters |
 | Uploads | `UploadsTab.tsx` | TikTok/IG direct upload jobs and status |
@@ -255,20 +244,21 @@ Some pages use CSS-based tab switching (display:none for inactive) to preserve s
 
 ## Environment Variables
 
-### Required
+The example file covers common configuration; feature-specific options live in
+`.env.example`, the relevant service, and `AGENTS.md`. No single provider is
+required for every workflow.
+
+### Generation backends and AI services
+
+The generation catalog is `providers/__init__.py`; model IDs are entries, not
+separate provider integrations.
 
 | Variable | Purpose |
 |---|---|
-| `OPENAI_API_KEY` | Sora 2 generation, GPT-4.1 caption OCR, GPT-4.1-mini sound matching |
-
-### AI providers (set those you use)
-
-| Variable | Provider |
-|---|---|
-| `XAI_API_KEY` | Grok |
-| `FAL_KEY` | FAL (Wan, Kling, Ovi) |
-| `LUMA_API_KEY` | Luma Dream Machine |
-| `REPLICATE_API_TOKEN` | Replicate (MiniMax, Wan, Kling) |
+| `REPLICATE_API_TOKEN` | Hosted MiniMax, Wan, FLUX and P-Video catalog entries |
+| `XAI_API_KEY` | Direct xAI Grok generation |
+| `COMFYUI_URL` or `LOCAL_WORKER_KEY` | Operator-owned local H3 and Wan engines |
+| `OPENAI_API_KEY` | Recreate and other AI features, including sound matching; not a video generation backend |
 
 ### Integrations
 
@@ -284,15 +274,16 @@ Some pages use CSS-based tab switching (display:none for inactive) to preserve s
 | `MINIAPP_DEV_AUTH` | `1` enables the `X-Dev-Poster-Id` bypass — **local dev only** |
 | `CAMPAIGN_HUB_URL` | Campaign Hub base URL. Required, no default: unset = sound sync/prepare answer 503, library calls raise `ConfigError` |
 | `SHIPSTREAM_VAULT_ORIGIN` | ShipStream vault origin (https, no path). Required, no default: unset = sourced pages read the vault as "unavailable" |
-| `POSTIZ_API_KEY` | Postiz API |
-| `R2_ACCESS_KEY` / `R2_SECRET_KEY` / `R2_BUCKET` | Cloudflare R2 |
-| `GOOGLE_OAUTH_*` | Google Drive OAuth |
-| `CLOUDFLARE_*` | Email routing |
+| `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | Cloudflare R2 storage |
+| `CF_API_TOKEN`, `CF_ZONE_ID`, `CF_ACCOUNT_ID`, `CF_EMAIL_DOMAIN` | Cloudflare email routing |
+| `SLACK_WEBHOOK_URL` | Slack handoffs; pipeline-specific webhook variables can override it |
+| `RESEND_API_KEY`, `EMAIL_FROM`, `EMAIL_HANDOFF_TO` | Email-send integration status check |
 
 ### Infrastructure
 
 | Variable | Purpose |
 |---|---|
+| `APP_API_KEY` | Enables the global `/api` key check when set; some routes have their own authentication and exemptions |
 | `RAILWAY_VOLUME_MOUNT_PATH` | Volume mount path (set by Railway) |
 | `CORS_ORIGINS` | Additional CORS origins (comma-separated) |
 | `PORT` | Auto-set by Railway |
@@ -350,6 +341,4 @@ System deps: `ffmpeg`, `yt-dlp`, `tesseract` on PATH.
 
 ## Legacy / Reference
 
-Old 3-server system files (kept for parity reference, do not modify):
-- `server.py`, `caption_server.py`, `burn_server.py`
-- `static/index.html`, `static/captions/index.html`, `static/burn/index.html`
+`burn_server.py` serves the shared caption renderer on the posting Mac (port 8002).

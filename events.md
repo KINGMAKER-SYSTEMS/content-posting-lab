@@ -2116,3 +2116,47 @@ receipt-byte parity checks; production rendering remains unchanged.
 Verification: `python3 -m pytest -q tests/test_source_duration_repair_lab.py`
 — 28 passed, 1 dependency deprecation warning. No full suite run. CI defines
 no Python formatter or lint step. No dependencies changed.
+
+_________________________________________________________________________________
+time:      [04:00] [03-12-26]
+agent:     [codex] [codex]
+worktree:  [factory/463-claude-md-and-env-example-docume-e1ad34]
+type:      [workflow]: Factory #463 / PR #503 conflict resolution
+area:      [writing]
+
+Resolved .env.example by preserving the PR's removal of unsupported Postiz
+settings and its provider/integration documentation updates, while retaining
+main's new CONTENT_LAB_PUBLIC_ORIGIN and CONTENT_LAB_SOURCE_IMPORT_HOSTS entries.
+Verified the resolved file exactly equals the PR version plus those main-only
+additions, parses as dotenv without duplicate assignments, and has no conflict
+markers. Existing CLAUDE.md changes are untouched. AGENTS.md stays unchanged
+because no runtime behavior, ownership, or operating contract changed.
+
+Verification:
+- `python3 -m pytest -q tests/test_no_production_host_guard.py::test_non_python_files_name_production_urls_only_when_allowlisted tests/test_setup_sh.py::test_repos_own_docs_match_script_start_command` — 2 passed.
+- `git diff --check` and tracked-file conflict-marker scan — passed.
+- CI has no formatter/lint for these documentation files. No dependency changes.
+
+The sandbox refused git add because .git/index.lock is not writable; the file
+contents are resolved and remain for AgentsWorld to stage and commit. No full
+suite, push, PR edits, branch switch, or workflow changes.
+
+_________________________________________________________________________________
+time:      [04:54] [03-12-26]
+agent:     [codex] [codex]
+worktree:  [factory/463-claude-md-and-env-example-docume-e1ad34]
+type:      [workflow]: Factory #463 / PR #503 review attempt 3
+area:      [writing]
+
+Confirmed the review finding against app.py, the ABN retirement contract and
+the retired-path regressions. Removed the nonexistent agenticnews.py router
+and its API prefix from CLAUDE.md's architecture and router table; retained
+the active debug router. AGENTS.md stays unchanged because it already records
+ABN's retirement and this correction changes no runtime or operating contract.
+
+Verification:
+- `python3.13 -m pytest -q tests/test_api404_retired_paths.py tests/test_no_production_host_guard.py::test_non_python_files_name_production_urls_only_when_allowlisted` — 25 passed.
+- `git diff --check` — passed. No ABN references remain in CLAUDE.md.
+- CI defines no formatter or lint check for these Markdown files. No new
+  behavior, dependency changes, full suite, push, PR edits or workflow changes.
+_________________________________________________________________________________
