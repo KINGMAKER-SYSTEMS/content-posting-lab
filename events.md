@@ -2222,3 +2222,69 @@ markers remain. No production code, dependency, or workflow change.
 
 Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_no_production_host_guard.py::test_non_python_files_name_production_urls_only_when_allowlisted tests/test_setup_sh.py::test_repos_own_docs_match_script_start_command` — 2 passed, 1 warning in 0.24s. `git diff --check` on `CLAUDE.md` passed. CI defines no formatter or lint step for these Markdown files. Full suite not run.
 _________________________________________________________________________________
+time: [07:13] [03-12-26]
+agent: codex (codex)
+worktree: factory/457-disabling-or-changing-the-telegr-5b504d
+type: [workflow]: Issue #457 / PR #509 conflict resolution
+area: [review]
+
+Resolved both `AGENTS.md` conflicts, preserving main's slideshow verification
+and intentional ABN/Editor Bay retirement alongside the PR's Telegram scheduler
+contract and verification command. Existing behavior and tests were unchanged.
+
+Verification: `python3.13 -m pytest -q tests/test_slideshow_upload_cleanup.py tests/test_slideshow_upload_limits.py tests/test_telegram_schedule.py tests/test_telegram_api.py`
+— 47 passed in 89.32s. Conflict-marker and whitespace checks passed. CI defines
+no Python/Markdown formatter or lint step; no dependencies changed. Full suite
+not run. Sandbox read-only `.git` prevented staging the resolved file.
+
+_________________________________________________________________________________
+time: [07:41] [03-12-26]
+agent: codex (codex)
+worktree: factory/457-disabling-or-changing-the-telegr-5b504d
+type: [workflow]: Issue #457 / PR #509 review attempt 3
+area: [review]
+
+Confirmed the scheduler finding. Changed schedules now calculate their target
+from the previous poll's instant in the new timezone, retaining a run that
+became due during sleep. Disabled schedules still stop dispatch; times already
+past at the previous poll remain scheduled for tomorrow. Regression cases cover
+crossed and exact boundaries, timezone edits, midnight, past targets and no
+immediate duplicate dispatch. Updated AGENTS.md's scheduler contract; CLAUDE.md
+stays unchanged because its guidance and architecture are unaffected. No root
+README.md or child devlog exists for these paths.
+
+Verification:
+- Before the fix, `python -m pytest -q tests/test_telegram_schedule.py -k due_between_polls` reproduced four failures; the past-target case passed.
+- `python -m pytest -q tests/test_telegram_schedule.py tests/test_telegram_api.py` — 40 passed in 106.54s on Python 3.13.16.
+- `python -m py_compile telegram_bot.py tests/test_telegram_schedule.py` and `git diff --check` — passed.
+- CI defines no Python formatter or lint check. No dependencies changed. GitHub CI failure details were unavailable because `gh pr checks` returned HTTP 401.
+
+No full suite, branch switch, push, PR edits or workflow changes.
+
+_________________________________________________________________________________
+time: [08:18] [03-12-26]
+agent: codex (codex)
+worktree: factory/457-disabling-or-changing-the-telegr-5b504d
+run: content-posting-lab-457-5b504d attempt 4
+type: [workflow]: Issue #457 / PR #509 conflict resolution
+area: [review], [testing]
+
+Resolved all conflicts in `routers/telegram.py` and `telegram_bot.py`, preserving
+main's #513 retirement of staging, forwarding and the daily scheduler. Restoring
+the incoming scheduler would violate the send-only contract and existing safety
+tests. Adapted #457's regressions to prove that legacy schedule changes cannot
+start background work or send messages, including bot replacement, and that
+valid and malformed updates to the retired schedule route leave config bytes
+unchanged. Explicit sound assignments keep using the main bot.
+
+Removed the superseded scheduler contract from AGENTS.md and updated its focused
+verification command. CLAUDE.md stays unchanged because its send-only contract
+is current. No root README or child devlog exists for these paths. This ledger
+entry stays in the supplied working copy per this factory run's scope.
+
+Verification: `python3.13 -m pytest -q tests/test_telegram_schedule.py tests/test_telegram_api.py tests/test_telegram_bot_safety.py tests/test_telegram_auth_and_send_confinement.py tests/test_sound_assignments_send.py`
+— 127 passed in 70.28s on Python 3.13.16.
+`python3.13 -m py_compile routers/telegram.py telegram_bot.py tests/test_telegram_api.py tests/test_telegram_schedule.py`
+and `git diff --check` passed; no conflict markers remain. CI defines no Python
+formatter or lint step. No dependencies changed. Full suite not run. No staging,
+commit, branch switch, push, PR edits, merge or workflow changes.

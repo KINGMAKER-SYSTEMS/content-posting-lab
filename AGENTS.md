@@ -1296,6 +1296,9 @@
 ## Verification
 - Run `python -m pytest -q tests/test_slideshow_upload_cleanup.py tests/test_slideshow_upload_limits.py`
   for slideshow upload limits, cleanup and off-thread cropping.
+- Run `pytest -q tests/test_telegram_schedule.py tests/test_telegram_api.py tests/test_telegram_bot_safety.py tests/test_telegram_auth_and_send_confinement.py tests/test_sound_assignments_send.py`
+  for inert legacy schedules, retired schedule routes, the send-only bot
+  lifecycle, API authentication and explicit sound-assignment sends.
 - Run `pytest -q tests/test_generated_media_retention.py tests/test_source_import_flat_retention.py tests/test_scrambler_private_retention.py tests/test_slideshow_runner_ownership.py tests/test_truck_recovery_runner_ownership.py`
   for retention deadlines, malformed-job holds, probe fairness and protected media ownership.
 - Run `pytest -q tests/test_retention_descriptor_plan_peer_probe.py tests/test_retention_directory_descriptor_peer_probe.py tests/test_retention_resolver_plan_peer_probe.py tests/test_layerb_loop_recipe_runtime.py`
