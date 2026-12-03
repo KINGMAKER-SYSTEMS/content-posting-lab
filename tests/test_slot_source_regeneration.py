@@ -1,16 +1,46 @@
-"""Exact original-master slot-source repair: wire, authority, queue and render."""
+"""Exact original-master slot-source repair: wire, authority, queue and render.
+
+The retired-master and foreign-page checks need a captured production parent,
+its registered recipe and that parent's Master Pages intent. Those records are
+not in this repo, and a synthetic job is not that evidence. Opt in with the
+``captured_parent_authority`` marker and the ``real_authority`` fixture:
+
+    CONTENT_LAB_CAPTURED_PARENT_AUTHORITY=/path/to/capture pytest -q -m captured_parent_authority tests/test_slot_source_regeneration.py
+
+``CONTENT_LAB_CAPTURED_PARENT_AUTHORITY`` is a directory containing
+``parent-source.json`` (a job store whose ``jobs`` object includes
+``cpl-dc0287c3a8d95056``) and ``registered-recipes.json`` (a ``records``
+object). One ``registeredRecord`` must match that parent's publication
+identity (``recipePublicationPageId`` or ``pageId``, recipe, engine and
+version). The parent must be completed, carry a resolvable Master Pages
+intent, and name one clip sha256 plus a ``sourceCuts`` list.
+
+Unset, the two checks skip and name that command. ``-m captured_parent_authority``
+without the variable fails, and so does any mark expression that selects those
+tests only because they carry the marker. A filter that matches them for
+another reason, such as ``-m 'not slow'``, keeps the skip. When the variable
+is set, a missing directory or either missing file fails and names the path.
+"""
+
+from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 import time
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from _pytest.mark.expression import Expression
 
 import routers.control_plane as cp
 from services import post_render_jobs as jobs
 from services import slot_source_regeneration as regen
+from services.master_pages_contract import exact_intent
 from services.post_render import sha256
 from services.source_treatment import normalized_visual_treatment
 from tests.test_control_plane_source_execution import (  # noqa: F401  (pytest fixtures)
@@ -579,26 +609,198 @@ def test_real_repair_cuts_the_same_window_from_the_original_master_once(
     assert sorted(entry.name for entry in path.parent.iterdir()) == [regen.ARTIFACT_NAME]
 
 
-REAL_PARENT_SOURCE = Path("/tmp/warner-real-parent-source-authority-1021.json")
-REAL_PARENT_RECIPE = Path("/tmp/warner-real-parent-recipe-authority-1021.json")
+ROOT = Path(__file__).resolve().parents[1]
+ENV = "CONTENT_LAB_CAPTURED_PARENT_AUTHORITY"
+MARKER = "captured_parent_authority"
+SOURCE_FILENAME = "parent-source.json"
+RECIPE_FILENAME = "registered-recipes.json"
 REAL_PARENT_ID = "cpl-dc0287c3a8d95056"
+CAPTURED_RECIPE_ID = "pov-night-core:master"
+CAPTURED_COMMAND = (
+    "CONTENT_LAB_CAPTURED_PARENT_AUTHORITY=/path/to/capture "
+    "pytest -q -m captured_parent_authority tests/test_slot_source_regeneration.py"
+)
+_CAPTURED_TESTS = (
+    "tests/test_slot_source_regeneration.py::"
+    "test_real_captured_retired_parent_keeps_history_but_refuses_regeneration",
+    "tests/test_slot_source_regeneration.py::test_real_captured_parent_refuses_a_foreign_page",
+)
+
+
+class _CaptureError(Exception):
+    """The opt-in capture directory is set and cannot be used."""
+
+
+@dataclass(frozen=True)
+class _CaptureResolution:
+    job: dict | None = None
+    jobs: dict | None = None
+    records: dict | None = None
+    failure: str = ""
+    skip: str = ""
+
+
+def _configured_capture_dir(environ: Mapping[str, str]) -> Path | None:
+    raw = str(environ.get(ENV, "")).strip()
+    if not raw:
+        return None
+    return Path(raw).expanduser()
+
+
+def _marker_is_the_reason(markexpr: str) -> bool:
+    """The expression selects the captured checks only because they carry the marker.
+
+    Pytest ``-m`` keeps every matching test. ``not slow`` matches these checks
+    without naming the capture. That incidental match stays a skip when the
+    directory is unset. The run fails for a missing directory only when dropping
+    this marker would drop the test.
+    """
+    expr = (markexpr or "").strip()
+    if not expr:
+        return False
+    compiled = Expression.compile(expr)
+    carried = frozenset({MARKER})
+
+    def matches(marks: frozenset[str]) -> bool:
+        return bool(compiled.evaluate(lambda name, **_kwargs: name in marks))
+
+    return matches(carried) and not matches(frozenset())
+
+
+def _read_json_object(path: Path) -> dict:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise _CaptureError(f"{ENV} could not be read: {path}: {exc}") from exc
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise _CaptureError(f"{ENV} is not JSON: {path}: {exc}") from exc
+    if not isinstance(value, dict):
+        raise _CaptureError(f"{ENV} JSON is not an object: {path}")
+    return value
+
+
+def _publication_identity(job: dict) -> tuple:
+    page_id = job.get("recipePublicationPageId") or job.get("pageId")
+    return (page_id, job.get("recipeId"), job.get("engine"), job.get("recipeVersion"))
+
+
+def _matching_records(records: dict, identity: tuple) -> list[dict]:
+    matches = []
+    for key, row in records.items():
+        if not isinstance(row, dict) or not isinstance(row.get("registeredRecord"), dict):
+            raise _CaptureError(f"{ENV} records[{key!r}] has no registeredRecord object")
+        record = row["registeredRecord"]
+        found = (
+            record.get("pageId"), record.get("recipeId"),
+            record.get("engine"), record.get("recipeVersion"),
+        )
+        if found == identity:
+            matches.append(record)
+    return matches
+
+
+def _require_parent(store: dict, source_path: Path) -> dict:
+    jobs_by_id = store.get("jobs")
+    if not isinstance(jobs_by_id, dict):
+        raise _CaptureError(f"{ENV} parent store has no jobs object: {source_path}")
+    job = jobs_by_id.get(REAL_PARENT_ID)
+    if not isinstance(job, dict):
+        raise _CaptureError(f"{ENV} captured parent {REAL_PARENT_ID} is not in {source_path}")
+    if job.get("jobId") != REAL_PARENT_ID:
+        raise _CaptureError(
+            f"{ENV} captured parent jobId is {job.get('jobId')!r}, expected {REAL_PARENT_ID}"
+        )
+    if job.get("status") != "completed":
+        raise _CaptureError(
+            f"{ENV} captured parent {REAL_PARENT_ID} status is {job.get('status')!r}, "
+            "expected 'completed'"
+        )
+    page_id = job.get("pageId")
+    if not isinstance(page_id, str) or not page_id.strip():
+        raise _CaptureError(f"{ENV} captured parent {REAL_PARENT_ID} has no pageId")
+    if exact_intent(
+        job.get("masterPages"), job.get("masterPagesHash"), expected_page_id=page_id,
+    ) is None:
+        raise _CaptureError(
+            f"{ENV} captured parent {REAL_PARENT_ID} intent does not resolve for {page_id}"
+        )
+    clips = job.get("clips")
+    if not isinstance(clips, list) or not clips or not isinstance(clips[0], dict):
+        raise _CaptureError(f"{ENV} captured parent {REAL_PARENT_ID} has no clip")
+    if not isinstance(clips[0].get("sha256"), str) or not clips[0]["sha256"]:
+        raise _CaptureError(f"{ENV} captured parent {REAL_PARENT_ID} clip has no sha256")
+    if not isinstance(job.get("sourceCuts"), list):
+        raise _CaptureError(f"{ENV} captured parent {REAL_PARENT_ID} has no sourceCuts list")
+    return job
+
+
+def _load_capture(directory: Path) -> _CaptureResolution:
+    if not directory.exists():
+        raise _CaptureError(f"{ENV} directory is not present: {directory}")
+    if not directory.is_dir():
+        raise _CaptureError(f"{ENV} is not a directory: {directory}")
+    source_path = directory / SOURCE_FILENAME
+    recipe_path = directory / RECIPE_FILENAME
+    absent = [path for path in (source_path, recipe_path) if not path.is_file()]
+    if absent:
+        listed = ", ".join(str(path) for path in absent)
+        raise _CaptureError(f"{ENV} is missing captured input file(s): {listed}")
+    store = _read_json_object(source_path)
+    recipe_doc = _read_json_object(recipe_path)
+    job = _require_parent(store, source_path)
+    records = recipe_doc.get("records")
+    if not isinstance(records, dict):
+        raise _CaptureError(f"{ENV} recipe store has no records object: {recipe_path}")
+    identity = _publication_identity(job)
+    if not _matching_records(records, identity):
+        raise _CaptureError(
+            f"{ENV} has no registeredRecord for publication {identity!r}: {recipe_path}"
+        )
+    return _CaptureResolution(job=job, jobs=store["jobs"], records=records)
+
+
+def _resolve_captured_parent(environ: Mapping[str, str], markexpr: str) -> _CaptureResolution:
+    """Decide what the captured-parent checks should do. The fixture applies it."""
+    directory = _configured_capture_dir(environ)
+    if directory is None:
+        if _marker_is_the_reason(markexpr):
+            return _CaptureResolution(failure=(
+                f"{ENV} is not set. Marker {MARKER} checks the captured parent "
+                f"{REAL_PARENT_ID}, its registered recipe and its intent. "
+                f"Command: {CAPTURED_COMMAND}"
+            ))
+        return _CaptureResolution(skip=(
+            "Captured production parent authority is outside this checkout. "
+            "Synthetic records are not that evidence. "
+            f"Opt in with marker {MARKER}: {CAPTURED_COMMAND}"
+        ))
+    try:
+        return _load_capture(directory)
+    except _CaptureError as exc:
+        return _CaptureResolution(failure=str(exc))
 
 
 @pytest.fixture
-def real_authority(monkeypatch, tmp_path):
-    """The exact captured a323 parent jobs plus their registered recipes.
+def real_authority(monkeypatch, tmp_path, request):
+    """The captured a323 parent job plus its registered recipe.
 
-    Only file/registry transport is stubbed: the job store and the registered
-    recipe record are the captured production bytes, and `_current_master_pages_intent`
-    answers from that captured intent (the live Notion read is not available
-    here). The real source resolver must refuse the retired master before cut
-    planning; these captured bytes are historical evidence, not fresh authority.
+    Only file and registry transport is stubbed. The job store and the
+    registered recipe record come from the configured capture, and
+    ``_current_master_pages_intent`` answers from that captured intent. The
+    source resolver must refuse the retired master before cut planning. These
+    bytes are historical evidence, not fresh authority. An unset directory
+    skips. A configured location with either file absent fails.
     """
-    if not (REAL_PARENT_SOURCE.is_file() and REAL_PARENT_RECIPE.is_file()):
-        pytest.skip("captured production parent authority is not available")
-    store = json.loads(REAL_PARENT_SOURCE.read_text())
-    records = json.loads(REAL_PARENT_RECIPE.read_text())["records"]
-    monkeypatch.setattr(cp, "_load_jobs", lambda: {"jobs": store["jobs"]})
+    resolved = _resolve_captured_parent(os.environ, request.config.option.markexpr or "")
+    if resolved.skip:
+        pytest.skip(resolved.skip)
+    if resolved.failure:
+        pytest.fail(resolved.failure)
+    jobs_by_id = resolved.jobs
+    records = resolved.records
+    monkeypatch.setattr(cp, "_load_jobs", lambda: {"jobs": jobs_by_id})
     monkeypatch.setattr(cp, "_generation_root", lambda: tmp_path / "generated")
 
     def registered(page_id, recipe_id, engine, recipe_version):
@@ -611,12 +813,12 @@ def real_authority(monkeypatch, tmp_path):
     monkeypatch.setattr(cp, "load_registered_recipe", registered)
 
     def current(page_id, asserted=None):
-        job = store["jobs"][REAL_PARENT_ID]
+        job = jobs_by_id[REAL_PARENT_ID]
         intent = cp.exact_intent(job["masterPages"], job["masterPagesHash"], expected_page_id=page_id)
         return None if intent is None or page_id != job["pageId"] else (intent, job["masterPagesHash"])
 
     monkeypatch.setattr(cp, "_current_master_pages_intent", current)
-    return store["jobs"][REAL_PARENT_ID]
+    return jobs_by_id[REAL_PARENT_ID]
 
 
 def test_completed_parent_loses_regeneration_authority_when_its_master_is_retired(
@@ -669,6 +871,7 @@ def test_completed_parent_loses_regeneration_authority_when_its_master_is_retire
     assert execution_refusal.value.code == "source_regeneration_recipe_unavailable"
 
 
+@pytest.mark.captured_parent_authority
 def test_real_captured_retired_parent_keeps_history_but_refuses_regeneration(real_authority):
     import services.source_dna_registry as registry
 
@@ -677,7 +880,7 @@ def test_real_captured_retired_parent_keeps_history_but_refuses_regeneration(rea
     lineage = clip["source"]
     assert len(job["clips"]) == len(job["sourceCuts"]) == 10
     assert job["jobId"] == REAL_PARENT_ID
-    assert job["recipeId"] == lineage["recipeId"] == "pov-night-core:master"
+    assert job["recipeId"] == lineage["recipeId"] == CAPTURED_RECIPE_ID
     assert job["recipeVersion"] == "dossier-30e6bbaffb8d18ca"
     assert job["sourceLibraryId"] == lineage["sourceLibraryId"]
     assert lineage["sourceLibraryVersion"] == f"sha256:{job['sourceLibraryHash']}"
@@ -702,8 +905,12 @@ def test_real_captured_retired_parent_keeps_history_but_refuses_regeneration(rea
     assert refused.value.code == "source_regeneration_recipe_unavailable"
 
 
+@pytest.mark.captured_parent_authority
 def test_real_captured_parent_refuses_a_foreign_page(real_authority):
     job = real_authority
+    # The refusal is about this captured parent, not any job that has a page id.
+    assert job["jobId"] == REAL_PARENT_ID
+    assert job["recipeId"] == CAPTURED_RECIPE_ID
     clip = job["clips"][0]
     request = _submission(clip["sha256"], page_id=job["pageId"]).request
     with pytest.raises(regen.SourceRegenerationError) as foreign:
@@ -711,6 +918,351 @@ def test_real_captured_parent_refuses_a_foreign_page(real_authority):
             page_id="acct:some-other-page", parent_generation_job_id=REAL_PARENT_ID, request=request,
         )
     assert foreign.value.code == "source_regeneration_parent_foreign_page"
+
+
+# ---------------------------------------------------------------------------
+# Captured-parent loading. The stand-in binds a parent, recipe and intent.
+# It is not the captured production parent and must not satisfy those checks.
+# ---------------------------------------------------------------------------
+
+
+def _stand_in_job(
+    page_id="acct:loader-stand-in", *, status="completed", intent_hash_override=None,
+    publication_page=None,
+):
+    """A structural parent for the loader. Not the captured a323 job."""
+    from tests.master_pages_fixtures import master_pages
+
+    intent, digest = master_pages(page_id, handle="loader.stand.in")
+    if intent_hash_override is not None:
+        digest = intent_hash_override
+    job = {
+        "jobId": REAL_PARENT_ID,
+        "pageId": page_id,
+        "status": status,
+        "recipeId": "loader-stand-in:not-a-capture",
+        "engine": "loader-stand-in",
+        "recipeVersion": "stand-in-version",
+        "masterPages": intent,
+        "masterPagesHash": digest,
+        "clips": [{
+            "sha256": "a" * 64,
+            "source": {"recipeId": "loader-stand-in:not-a-capture"},
+        }],
+        "sourceCuts": [],
+    }
+    if publication_page is not None:
+        job["recipePublicationPageId"] = publication_page
+    return job
+
+
+def _stand_in_records(job):
+    page_id = job.get("recipePublicationPageId") or job["pageId"]
+    return {
+        "stand-in": {
+            "registeredRecord": {
+                "pageId": page_id,
+                "recipeId": job["recipeId"],
+                "engine": job["engine"],
+                "recipeVersion": job["recipeVersion"],
+            },
+        },
+    }
+
+
+def _write_capture(directory: Path, job: dict, records: dict) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / SOURCE_FILENAME).write_text(
+        json.dumps({"jobs": {REAL_PARENT_ID: job}}), encoding="utf-8")
+    (directory / RECIPE_FILENAME).write_text(
+        json.dumps({"records": records}), encoding="utf-8")
+    return directory
+
+
+def _write_stand_in(tmp_path: Path) -> Path:
+    job = _stand_in_job()
+    return _write_capture(tmp_path / "capture", job, _stand_in_records(job))
+
+
+def _mark_names(func) -> list[str]:
+    marks = getattr(func, "pytestmark", [])
+    if not isinstance(marks, list):
+        marks = [marks]
+    return [mark.name for mark in marks]
+
+
+def test_the_opt_in_marker_is_registered(pytestconfig):
+    names = [line.split(":", 1)[0].strip() for line in pytestconfig.getini("markers")]
+    assert MARKER in names
+
+
+def test_the_captured_parent_command_is_documented():
+    guide = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    compact = " ".join(guide.split())
+    assert " ".join(CAPTURED_COMMAND.split()) in compact
+    assert MARKER in guide and ENV in guide and "real_authority" in guide
+    assert CAPTURED_COMMAND in __doc__
+    assert SOURCE_FILENAME in __doc__ and RECIPE_FILENAME in __doc__
+
+
+def test_the_captured_checks_carry_the_opt_in_marker():
+    for func in (
+        test_real_captured_retired_parent_keeps_history_but_refuses_regeneration,
+        test_real_captured_parent_refuses_a_foreign_page,
+    ):
+        assert MARKER in _mark_names(func)
+
+
+def test_default_run_skips_and_names_the_command():
+    resolved = _resolve_captured_parent({}, "")
+    assert resolved.failure == ""
+    assert MARKER in resolved.skip
+    assert CAPTURED_COMMAND in resolved.skip
+    assert "Synthetic records are not that evidence" in resolved.skip
+
+
+def test_selecting_the_marker_without_a_directory_fails():
+    resolved = _resolve_captured_parent({}, MARKER)
+    assert resolved.skip == ""
+    assert f"{ENV} is not set" in resolved.failure
+    assert CAPTURED_COMMAND in resolved.failure
+
+
+def test_excluding_the_marker_does_not_opt_in():
+    resolved = _resolve_captured_parent({}, f"not {MARKER}")
+    assert resolved.failure == ""
+    assert resolved.skip
+
+
+@pytest.mark.parametrize("markexpr", [
+    "not slow",
+    "not integration",
+    "not slow and not integration",
+    "slow or not slow",
+])
+def test_an_unrelated_marker_filter_keeps_the_unconfigured_skip(markexpr):
+    resolved = _resolve_captured_parent({}, markexpr)
+    assert resolved.failure == ""
+    assert MARKER in resolved.skip
+    assert CAPTURED_COMMAND in resolved.skip
+    assert "is not set" not in resolved.skip
+
+
+@pytest.mark.parametrize("markexpr", [
+    f"{MARKER} and not slow",
+    f"{MARKER} or slow",
+    f"({MARKER})",
+])
+def test_an_expression_that_needs_the_marker_fails_without_a_directory(markexpr):
+    resolved = _resolve_captured_parent({}, markexpr)
+    assert resolved.skip == ""
+    assert f"{ENV} is not set" in resolved.failure
+    assert CAPTURED_COMMAND in resolved.failure
+
+
+def test_a_blank_variable_is_unset():
+    resolved = _resolve_captured_parent({ENV: "  \n"}, "")
+    assert resolved.failure == ""
+    assert resolved.skip
+
+
+def test_a_missing_configured_directory_fails(tmp_path):
+    missing = tmp_path / "absent-capture"
+    resolved = _resolve_captured_parent({ENV: str(missing)}, "")
+    assert resolved.skip == ""
+    assert "directory is not present" in resolved.failure
+    assert str(missing) in resolved.failure
+
+
+def test_a_file_configured_as_the_directory_fails(tmp_path):
+    path = tmp_path / "not-a-directory"
+    path.write_text("{}", encoding="utf-8")
+    resolved = _resolve_captured_parent({ENV: str(path)}, MARKER)
+    assert "is not a directory" in resolved.failure
+    assert str(path) in resolved.failure
+    assert resolved.skip == ""
+
+
+@pytest.mark.parametrize("present", [(), (SOURCE_FILENAME,), (RECIPE_FILENAME,)])
+def test_a_configured_directory_missing_either_file_fails(tmp_path, present):
+    directory = tmp_path / "capture"
+    directory.mkdir()
+    for name in present:
+        (directory / name).write_text("{}", encoding="utf-8")
+    resolved = _resolve_captured_parent({ENV: str(directory)}, "")
+    assert resolved.skip == "" and resolved.job is None
+    assert "is missing captured input file" in resolved.failure
+    for name in (SOURCE_FILENAME, RECIPE_FILENAME):
+        path = str(directory / name)
+        if name in present:
+            assert path not in resolved.failure
+        else:
+            assert path in resolved.failure
+
+
+def test_a_loader_stand_in_binds_parent_recipe_and_intent(tmp_path):
+    """The loader binds parent, registered recipe and intent. This is not the capture."""
+    job = _stand_in_job()
+    directory = _write_capture(tmp_path / "capture", job, _stand_in_records(job))
+    resolved = _resolve_captured_parent({ENV: str(directory)}, "")
+    assert resolved.failure == "" and resolved.skip == ""
+    assert resolved.job["jobId"] == REAL_PARENT_ID
+    assert resolved.job["recipeId"] == "loader-stand-in:not-a-capture"
+    assert resolved.job["recipeId"] != CAPTURED_RECIPE_ID
+    assert exact_intent(
+        resolved.job["masterPages"], resolved.job["masterPagesHash"],
+        expected_page_id=resolved.job["pageId"],
+    )["pageId"] == resolved.job["pageId"]
+    identity = _publication_identity(resolved.job)
+    assert _matching_records(resolved.records, identity)[0]["recipeId"] == job["recipeId"]
+    assert resolved.jobs[REAL_PARENT_ID] is resolved.job
+
+
+def test_a_publication_page_binds_the_registered_record(tmp_path):
+    job = _stand_in_job(publication_page="acct:publication-stand-in")
+    directory = _write_capture(tmp_path / "capture", job, _stand_in_records(job))
+    resolved = _resolve_captured_parent({ENV: str(directory)}, "")
+    assert resolved.failure == "" and resolved.skip == ""
+    assert _publication_identity(resolved.job)[0] == "acct:publication-stand-in"
+    assert _matching_records(resolved.records, _publication_identity(resolved.job))
+
+
+def test_a_registered_record_for_the_wrong_page_fails(tmp_path):
+    job = _stand_in_job()
+    records = _stand_in_records(job)
+    records["stand-in"]["registeredRecord"]["pageId"] = "acct:someone-else"
+    directory = _write_capture(tmp_path / "capture", job, records)
+    resolved = _resolve_captured_parent({ENV: str(directory)}, "")
+    assert "no registeredRecord" in resolved.failure
+    assert str(directory / RECIPE_FILENAME) in resolved.failure
+    assert resolved.job is None
+
+
+def test_a_record_without_a_registered_record_fails(tmp_path):
+    job = _stand_in_job()
+    directory = _write_capture(tmp_path / "capture", job, {"stand-in": {"other": {}}})
+    resolved = _resolve_captured_parent({ENV: str(directory)}, "")
+    assert "has no registeredRecord object" in resolved.failure
+    assert resolved.job is None
+
+
+def test_a_missing_parent_id_fails(tmp_path):
+    directory = tmp_path / "capture"
+    directory.mkdir()
+    (directory / SOURCE_FILENAME).write_text(json.dumps({"jobs": {}}), encoding="utf-8")
+    (directory / RECIPE_FILENAME).write_text(json.dumps({"records": {}}), encoding="utf-8")
+    resolved = _resolve_captured_parent({ENV: str(directory)}, "")
+    assert REAL_PARENT_ID in resolved.failure
+    assert str(directory / SOURCE_FILENAME) in resolved.failure
+    assert resolved.skip == "" and resolved.job is None
+
+
+def test_an_unresolved_intent_fails(tmp_path):
+    job = _stand_in_job(intent_hash_override="sha256:" + ("0" * 64))
+    directory = _write_capture(tmp_path / "capture", job, _stand_in_records(job))
+    resolved = _resolve_captured_parent({ENV: str(directory)}, "")
+    assert "intent does not resolve" in resolved.failure
+    assert "acct:loader-stand-in" in resolved.failure
+    assert resolved.job is None
+
+
+def test_a_parent_that_is_not_completed_fails(tmp_path):
+    job = _stand_in_job(status="failed")
+    directory = _write_capture(tmp_path / "capture", job, _stand_in_records(job))
+    resolved = _resolve_captured_parent({ENV: str(directory)}, "")
+    assert "expected 'completed'" in resolved.failure
+    assert "'failed'" in resolved.failure
+    assert resolved.job is None
+
+
+def test_invalid_json_fails(tmp_path):
+    directory = _write_stand_in(tmp_path)
+    source = directory / SOURCE_FILENAME
+    source.write_text("{", encoding="utf-8")
+    resolved = _resolve_captured_parent({ENV: str(directory)}, "")
+    assert "is not JSON" in resolved.failure
+    assert str(source) in resolved.failure
+    assert resolved.skip == ""
+
+
+def test_an_unreadable_configured_file_fails(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root reads chmod 000 files")
+    directory = _write_stand_in(tmp_path)
+    source = directory / SOURCE_FILENAME
+    source.chmod(0)
+    try:
+        resolved = _resolve_captured_parent({ENV: str(directory)}, "")
+        assert "could not be read" in resolved.failure
+        assert str(source) in resolved.failure
+        assert resolved.skip == ""
+    finally:
+        source.chmod(0o644)
+
+
+def _run_captured_tests(env: dict[str, str], *extra: str) -> subprocess.CompletedProcess[str]:
+    child_env = os.environ.copy()
+    child_env.pop(ENV, None)
+    child_env.pop("PYTEST_ADDOPTS", None)
+    child_env.update(env)
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider",
+         *_CAPTURED_TESTS, *extra],
+        cwd=ROOT,
+        env=child_env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=240,
+    )
+
+
+def test_an_unconfigured_pytest_run_skips_the_captured_checks():
+    proc = _run_captured_tests({})
+    combined = proc.stdout + proc.stderr
+    assert proc.returncode == 0, combined
+    assert "2 skipped" in combined
+    assert CAPTURED_COMMAND in combined
+
+
+def test_a_marker_only_pytest_run_fails_when_the_directory_is_unset():
+    proc = _run_captured_tests({}, "-m", MARKER)
+    combined = proc.stdout + proc.stderr
+    assert proc.returncode != 0, combined
+    assert f"{ENV} is not set" in combined
+    assert CAPTURED_COMMAND in combined
+    assert "2 skipped" not in combined
+
+
+def test_an_unrelated_exclusion_pytest_run_skips_when_the_directory_is_unset():
+    proc = _run_captured_tests({}, "-m", "not slow")
+    combined = proc.stdout + proc.stderr
+    assert proc.returncode == 0, combined
+    assert "2 skipped" in combined
+    assert CAPTURED_COMMAND in combined
+    assert f"{ENV} is not set" not in combined
+
+
+def test_a_configured_pytest_run_fails_when_either_file_is_absent(tmp_path):
+    directory = tmp_path / "capture"
+    directory.mkdir()
+    (directory / SOURCE_FILENAME).write_text("{}", encoding="utf-8")
+    proc = _run_captured_tests({ENV: str(directory)})
+    combined = proc.stdout + proc.stderr
+    assert proc.returncode != 0, combined
+    assert RECIPE_FILENAME in combined
+    assert "is missing captured input file" in combined
+    assert "skipped" not in combined.lower()
+
+
+def test_a_loader_stand_in_does_not_pass_as_captured_production_evidence(tmp_path):
+    directory = _write_stand_in(tmp_path)
+    proc = _run_captured_tests({ENV: str(directory)})
+    combined = proc.stdout + proc.stderr
+    assert proc.returncode != 0, combined
+    assert "skipped" not in combined.lower()
+    assert CAPTURED_RECIPE_ID in combined
+    assert "loader-stand-in:not-a-capture" in combined
 
 
 def test_unretired_parent_refuses_an_internally_consistent_rebound_window(source_parent, monkeypatch):
