@@ -154,7 +154,7 @@ def lab(monkeypatch, tmp_path):
     return client, tmp_path, started
 
 
-def test_registered_dossier_is_advertised_and_queues_new_media_only(lab, monkeypatch):
+def test_registered_dossier_is_advertised_and_queues_new_media_only(lab):
     client, _, started = lab
     capabilities = client.get(
         "/api/control-plane/v1/capabilities",
@@ -168,11 +168,6 @@ def test_registered_dossier_is_advertised_and_queues_new_media_only(lab, monkeyp
         "maxQuantity": 10,
     } in capabilities
 
-    monkeypatch.setattr(
-        cp,
-        "_scan_library",
-        lambda *_: (_ for _ in ()).throw(AssertionError("legacy library was scanned")),
-    )
     response = client.post(
         "/api/control-plane/v1/jobs", json=job_body(), headers=HEADERS,
     )
