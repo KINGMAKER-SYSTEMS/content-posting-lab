@@ -2614,3 +2614,13 @@ still polled; a hash matching neither prompt is still
 prompt_plan_authority_mismatch.
 
 Verification: `pytest -q tests/test_generation_moderation_retry.py` on the Studio, red before and green after (counts in the PR). Full suite: tools/ci_gate.py on the Studio, see the PR.
+
+## 2026-12-03 — Factory #544 sound sync reads Notion data sources
+
+agent: ocean-claude (Ocean claude-code/claude-sonnet-5-5) on local
+worktree: factory/544-sound-sync-read-the-notion-campa-71f68b
+run: content-posting-lab-544-71f68b attempt 1
+
+`services/notion.py` `fetch_campaigns_with_sounds()` now lists the campaigns database's data sources (shared `services.notion_pages._data_source_ids`, which takes an optional database id and headers), keeps only sources whose `TikTok Sound Link` property is a url column, and queries each with `POST /data_sources/{id}/query` under Notion-Version 2025-09-03. Filter, pagination and parsing are unchanged. No matching source or any failed read raises; no empty or partial list is returned. Page writes are unchanged.
+
+Verification: `python3 -m pytest -q tests/test_notion_sounds_data_sources.py tests/test_notion_pages_data_sources.py` — 9 passed. No live Notion calls. Full suite not run.

@@ -9,22 +9,27 @@ from typing import Any
 
 import httpx
 
+from services.notion_pages import _data_source_ids
 from services.telegram import add_sound, list_sounds
 
 NOTION_API_KEY = os.getenv("NOTION_API_KEY", "")
 NOTION_CAMPAIGNS_DB = os.getenv("NOTION_CAMPAIGNS_DB", "")
 NOTION_API_BASE = "https://api.notion.com/v1"
 NOTION_VERSION = "2022-06-28"
+# Databases are read through their data sources (see services/notion_pages.py):
+# the older version refuses a database with more than one data source.
+NOTION_VERSION_DATA_SOURCES = "2025-09-03"
+SOUND_LINK_PROPERTY = "TikTok Sound Link"
 
 # Only sync campaigns created on or after this date.
 # Older campaigns predate the Campaign Hub and would never get deactivated.
 NOTION_SOUND_CUTOFF = os.getenv("NOTION_SOUND_CUTOFF", "2026-03-01")
 
 
-def _headers() -> dict[str, str]:
+def _headers(version: str = NOTION_VERSION) -> dict[str, str]:
     return {
         "Authorization": f"Bearer {NOTION_API_KEY}",
-        "Notion-Version": NOTION_VERSION,
+        "Notion-Version": version,
         "Content-Type": "application/json",
     }
 
@@ -90,10 +95,39 @@ def _parse_campaign(page: dict) -> dict[str, Any] | None:
     }
 
 
+async def _sound_data_source_ids(client: httpx.AsyncClient) -> list[str]:
+    """Data sources of the campaigns database that have the sound link column.
+
+    A source without a `TikTok Sound Link` url property cannot answer the
+    filter (Notion returns 400 "Could not find property"), so it is skipped.
+    If no source has the column the lookup raises: an empty list would read as
+    "no sounds" to the sync.
+    """
+    headers = _headers(NOTION_VERSION_DATA_SOURCES)
+    source_ids = await _data_source_ids(client, NOTION_CAMPAIGNS_DB, headers)
+    matching: list[str] = []
+    for source_id in source_ids:
+        resp = await client.get(
+            f"{NOTION_API_BASE}/data_sources/{source_id}", headers=headers
+        )
+        resp.raise_for_status()
+        prop = (resp.json().get("properties") or {}).get(SOUND_LINK_PROPERTY)
+        if isinstance(prop, dict) and prop.get("type") == "url":
+            matching.append(source_id)
+    if not matching:
+        raise RuntimeError(
+            f"no data source of the campaigns database has a "
+            f"'{SOUND_LINK_PROPERTY}' url column"
+        )
+    return matching
+
+
 async def fetch_campaigns_with_sounds() -> list[dict[str, Any]]:
     """Query Notion for all campaigns that have a TikTok Sound Link.
 
-    Paginates through all results. Returns parsed campaign records.
+    Reads every data source of the campaigns database that has the sound link
+    column and paginates through all results. Returns parsed campaign records.
+    Any failed read raises; a partial list is never returned.
     """
     if not NOTION_API_KEY or not NOTION_CAMPAIGNS_DB:
         raise RuntimeError(
@@ -101,44 +135,45 @@ async def fetch_campaigns_with_sounds() -> list[dict[str, Any]]:
         )
 
     campaigns: list[dict[str, Any]] = []
-    has_more = True
-    start_cursor: str | None = None
 
     async with httpx.AsyncClient(timeout=30) as client:
-        while has_more:
-            body: dict[str, Any] = {
-                "filter": {
-                    "and": [
-                        {
-                            "property": "TikTok Sound Link",
-                            "url": {"is_not_empty": True},
-                        },
-                        {
-                            "timestamp": "created_time",
-                            "created_time": {"on_or_after": NOTION_SOUND_CUTOFF},
-                        },
-                    ],
-                },
-                "page_size": 100,
-            }
-            if start_cursor:
-                body["start_cursor"] = start_cursor
+        for source_id in await _sound_data_source_ids(client):
+            has_more = True
+            start_cursor: str | None = None
+            while has_more:
+                body: dict[str, Any] = {
+                    "filter": {
+                        "and": [
+                            {
+                                "property": SOUND_LINK_PROPERTY,
+                                "url": {"is_not_empty": True},
+                            },
+                            {
+                                "timestamp": "created_time",
+                                "created_time": {"on_or_after": NOTION_SOUND_CUTOFF},
+                            },
+                        ],
+                    },
+                    "page_size": 100,
+                }
+                if start_cursor:
+                    body["start_cursor"] = start_cursor
 
-            resp = await client.post(
-                f"{NOTION_API_BASE}/databases/{NOTION_CAMPAIGNS_DB}/query",
-                headers=_headers(),
-                json=body,
-            )
-            resp.raise_for_status()
-            data = resp.json()
+                resp = await client.post(
+                    f"{NOTION_API_BASE}/data_sources/{source_id}/query",
+                    headers=_headers(NOTION_VERSION_DATA_SOURCES),
+                    json=body,
+                )
+                resp.raise_for_status()
+                data = resp.json()
 
-            for page in data.get("results", []):
-                parsed = _parse_campaign(page)
-                if parsed:
-                    campaigns.append(parsed)
+                for page in data.get("results", []):
+                    parsed = _parse_campaign(page)
+                    if parsed:
+                        campaigns.append(parsed)
 
-            has_more = data.get("has_more", False)
-            start_cursor = data.get("next_cursor")
+                has_more = data.get("has_more", False)
+                start_cursor = data.get("next_cursor")
 
     return campaigns
 

@@ -49,8 +49,16 @@ def _headers(version: str = NOTION_VERSION) -> dict[str, str]:
     }
 
 
-async def _data_source_ids(client: httpx.AsyncClient) -> list[str]:
+async def _data_source_ids(
+    client: httpx.AsyncClient,
+    database_id: str | None = None,
+    headers: dict[str, str] | None = None,
+) -> list[str]:
     """Every data source the Master Pages database currently has.
+
+    `database_id` and `headers` let another Notion reader (campaign sound
+    sync) reuse this lookup for its own database; the default is the Master
+    Pages database with this module's credentials.
 
     A single-source database returns one id and behaves exactly like the old
     database query; a multi-source one returns several and every one is
@@ -58,8 +66,8 @@ async def _data_source_ids(client: httpx.AsyncClient) -> list[str]:
     the roster.
     """
     resp = await client.get(
-        f"{NOTION_API_BASE}/databases/{NOTION_PAGES_DB}",
-        headers=_headers(NOTION_VERSION_DATA_SOURCES),
+        f"{NOTION_API_BASE}/databases/{database_id or NOTION_PAGES_DB}",
+        headers=headers or _headers(NOTION_VERSION_DATA_SOURCES),
     )
     resp.raise_for_status()
     sources = resp.json().get("data_sources") or []
