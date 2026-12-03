@@ -1526,6 +1526,20 @@ def test_job_parked_before_its_page_was_listed_is_readmitted_and_renders(tmp_pat
     with worker._db() as db:
         db.execute("UPDATE jobs SET output_authority_json=? WHERE id=?",
                    (json.dumps({"schema": slot_source.COMMAND_SCHEMA, "command": "regenerate"}), other["id"]))
+    # A parked job whose planned posting time has passed is left parked too: its
+    # slot was re-planned and nobody would collect the render.
+    passed = worker.enqueue(
+        vault_pool_submission(page_id="acct:chemically-lit2", account="pool.account", slot_id="slot:already-passed"),
+        "already-passed-0001")
+    assert passed["state"] == "regeneration_needed"
+    with worker._db() as db:
+        db.execute("UPDATE jobs SET planned_at_ms=? WHERE id=?", (NOW - 1, passed["id"]))
     monkeypatch.setattr(jobs, "is_pool_supplied", lambda candidate: True)
     assert worker.readmit_pool_jobs() == 0
     assert worker.status(other["id"])["state"] == "regeneration_needed"
+    assert worker.status(passed["id"])["state"] == "regeneration_needed"
+    # The same job with its posting time still ahead is readmitted on the next tick.
+    with worker._db() as db:
+        db.execute("UPDATE jobs SET planned_at_ms=? WHERE id=?", (NOW + 1, passed["id"]))
+    assert worker.readmit_pool_jobs() == 1
+    assert worker.status(passed["id"])["state"] == "queued"
