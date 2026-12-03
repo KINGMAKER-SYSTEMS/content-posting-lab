@@ -1961,3 +1961,18 @@ under local Node 26; CI uses Node 20). tools/ci_gate.py under xdist -n 8: 7386 p
 teardown, dossier_ingredients unselected model, two generation_moderation_retry christmas-pov
 cases); the other 5 are load-timing tests that pass alone.
 _________________________________________________________________________________
+
+## 2026-12-02 — Factory #474 conflict resolution after ABN retirement
+
+agent: ocean-codex (Ocean openai-codex/gpt-6.1-sol)
+worktree: factory/474-youtube-publish-always-reports-v-a917f0
+
+Resolved the modify/delete conflicts in `routers/agenticnews.py` and
+`tests/test_abn_youtube.py` by retaining main's intentional ABN removal (#519).
+The PR's asset-URL-to-disk-path fix has no remaining publisher to apply to;
+restoring these files would resurrect an orphan router and tests importing
+removed services. Added focused retirement coverage for publish-package GET
+and publish POST, with and without a built frontend. No publishing performed.
+
+Verification: `python3 -m pytest -q tests/test_api404_retired_paths.py` —
+21 passed. Full suite not run, per factory instructions.
