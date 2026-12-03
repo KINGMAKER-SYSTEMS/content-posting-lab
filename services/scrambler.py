@@ -670,8 +670,11 @@ SCRAMBLER_HISTORY_NAME = "scrambler-history.json"
 # the 64-row rotation, so a slow-only/no-grade page can in principle exhaust;
 # a 9,000-draw simulation (30 pages x 300 cuts, 2026-10-30) hit none.
 # Exhaustion refuses by name (ScramblerExhausted); no rule is relaxed. The
-# durable ledger is separate: retain EVERY operation identity, fail closed at
-# capacity.
+# durable ledger keeps every reserved and rendered row. Fully released jobs
+# the job store no longer holds are dropped by the enqueue check after their
+# job id is recorded, so replay and render still refuse them. A released job
+# the store still has keeps one tombstone row. Rows that must stay and still
+# do not fit fail closed at capacity.
 ACTIVE_ROTATION_ROWS = 64
 SCRAMBLER_HISTORY_HORIZON = 4000  # maximum rows/page, not a pruning horizon
 SCRAMBLER_HISTORY_MAX_ROWS = 20000
@@ -842,15 +845,18 @@ def _validate_row(row, *, index: int) -> dict:
     return row
 
 
-def _validate_history(data, *, path: Path) -> dict:
+def _validate_history(data, *, path: Path, enforce_capacity: bool = True) -> dict:
     if not isinstance(data, dict) or data.get("schema") != SCRAMBLER_HISTORY_SCHEMA \
             or not isinstance(data.get("pages"), dict):
         # Fail closed: drawing with unknown history could repeat combos or a
         # day's reverse. The job terminalizes with this named error instead.
         raise ScramblerHistoryCorrupt("scrambler_history_schema_invalid")
-    if (len(data["pages"]) > SCRAMBLER_HISTORY_MAX_PAGES
-            or sum(len(rows) for rows in data["pages"].values() if isinstance(rows, list))
-            > SCRAMBLER_HISTORY_MAX_ROWS):
+    over_capacity = (
+        len(data["pages"]) > SCRAMBLER_HISTORY_MAX_PAGES
+        or sum(len(rows) for rows in data["pages"].values() if isinstance(rows, list))
+        > SCRAMBLER_HISTORY_MAX_ROWS
+    )
+    if over_capacity and enforce_capacity:
         raise ScramblerHistoryCorrupt("scrambler_history_capacity_exceeded")
     _validate_iso(data.get("createdAt"), field="history_createdAt")
     counters = data.get("counters")
@@ -869,7 +875,8 @@ def _validate_history(data, *, path: Path) -> dict:
         if not isinstance(page_id, str) or not page_id or not isinstance(rows, list):
             raise ScramblerHistoryCorrupt("scrambler_history_pages_invalid")
         if len(rows) > SCRAMBLER_HISTORY_HORIZON:
-            raise ScramblerHistoryCorrupt("scrambler_history_page_rows_exceeded")
+            if enforce_capacity:
+                raise ScramblerHistoryCorrupt("scrambler_history_page_rows_exceeded")
         # Every job's cut identities are unique and contiguous from 0: two
         # rows for one (job, cutIndex) would replay as one cut twice, and a
         # gap would let a replay return fewer cuts than were reserved.
@@ -896,14 +903,124 @@ def _validate_history(data, *, path: Path) -> dict:
                 f"scrambler_history_counters_invalid: page {page_id} counters "
                 "do not cover its persisted live rows"
             )
+    _validate_released_jobs(data)
     return data
+
+
+def _validate_released_jobs(data: dict) -> None:
+    """Job ids whose fat released rows were dropped. Live rows must not share one.
+
+    Absent on ledgers written before this field. A reserved or rendered row
+    for a recorded id would let a released operation draw again, so that
+    shape is corrupt.
+    """
+    if "releasedJobs" not in data:
+        return
+    released = data["releasedJobs"]
+    if not isinstance(released, dict):
+        raise ScramblerHistoryCorrupt("scrambler_released_jobs_invalid")
+    live = {
+        (page_id, row["jobId"])
+        for page_id, rows in data["pages"].items()
+        for row in rows
+        if row.get("state") != RELEASED
+    }
+    for page_id, jobs in released.items():
+        if not isinstance(page_id, str) or not page_id or not isinstance(jobs, dict):
+            raise ScramblerHistoryCorrupt("scrambler_released_jobs_invalid")
+        for job_id, released_at in jobs.items():
+            if not isinstance(job_id, str) or not job_id:
+                raise ScramblerHistoryCorrupt("scrambler_released_jobs_invalid")
+            _validate_iso(released_at, field="releasedJobs_releasedAt")
+            if (page_id, job_id) in live:
+                raise ScramblerHistoryCorrupt("scrambler_released_job_resurrected")
+
+
+def _released_index_has(history: dict, page_id: str, job_id: str) -> bool:
+    page = (history.get("releasedJobs") or {}).get(page_id)
+    return isinstance(page, dict) and job_id in page
+
+
+def _job_known_released(history: dict, page_id: str, job_id: str, rows: list[dict]) -> bool:
+    """True when this job was released, even if its fat rows were dropped."""
+    if _released_index_has(history, page_id, job_id):
+        return True
+    job_rows = [row for row in rows if row.get("jobId") == job_id]
+    return bool(job_rows) and all(row.get("state") == RELEASED for row in job_rows)
+
+
+def _ledger_row_job_ids(history: dict) -> set[str]:
+    return {
+        row["jobId"]
+        for rows in history["pages"].values()
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("jobId"), str)
+    }
+
+
+def _remember_released_job(history: dict, page_id: str, job_id: str, released_at: str) -> None:
+    page = history.setdefault("releasedJobs", {}).setdefault(page_id, {})
+    page.setdefault(job_id, released_at)
+
+
+def _drop_unprotected_released_rows(history: dict, protected_job_ids: set[str]) -> tuple[int, int]:
+    """Drop released jobs the store no longer holds. Keep one tombstone if it does.
+
+    Reserved and rendered rows always stay, including a released sibling of a
+    rendered cut (the job's cut indices must stay contiguous). A fully
+    released job in ``protected_job_ids`` keeps its cut-0 row so
+    ``assert_existing_jobs`` still sees a ledger row. Any other fully
+    released job loses its rows and keeps the job id in ``releasedJobs``.
+
+    Returns ``(dropped_jobs, collapsed_jobs)``.
+    """
+    dropped = collapsed = 0
+    for page_id, rows in list(history["pages"].items()):
+        grouped: dict[str, list[dict]] = {}
+        for row in rows:
+            grouped.setdefault(row["jobId"], []).append(row)
+        kept: list[dict] = []
+        page_changed = False
+        remembered: set[str] = set()
+        for row in rows:
+            job_id = row["jobId"]
+            job_rows = grouped[job_id]
+            if any(other.get("state") != RELEASED for other in job_rows):
+                kept.append(row)
+                continue
+            if job_id in protected_job_ids:
+                if row.get("cutIndex") == 0:
+                    kept.append(row)
+                else:
+                    page_changed = True
+                    collapsed += 1
+                continue
+            if job_id not in remembered:
+                remembered.add(job_id)
+                released_at = next(
+                    (other.get("releasedAt") for other in job_rows
+                     if isinstance(other.get("releasedAt"), str) and other["releasedAt"]),
+                    row.get("drawnAt"),
+                )
+                _remember_released_job(history, page_id, job_id, released_at)
+                dropped += 1
+            page_changed = True
+        if page_changed:
+            if kept:
+                history["pages"][page_id] = kept
+            else:
+                del history["pages"][page_id]
+    # collapsed counted extra cuts, not jobs. Callers only need to know it
+    # happened; a job with two extra cuts increments twice. That is enough
+    # to decide whether to save.
+    return dropped, collapsed
 
 
 def _created_marker_path(path: Path) -> Path:
     return path.with_name(path.name + ".created")
 
 
-def _load_history_at(path: Path) -> dict:
+def _load_history_at(path: Path, *, enforce_capacity: bool = True) -> dict:
     """Load and fully validate the ledger; distinguish bootstrap from loss.
 
     First enable (no ledger, no marker) CREATES both, marker first, and starts
@@ -939,7 +1056,7 @@ def _load_history_at(path: Path) -> dict:
         data = json.loads(raw)
     except (OSError, ValueError, RecursionError) as error:
         raise ScramblerHistoryCorrupt(f"scrambler_history_unreadable: {error}") from error
-    return _validate_history(data, path=path)
+    return _validate_history(data, path=path, enforce_capacity=enforce_capacity)
 
 
 def _save_history_at(path: Path, history: dict) -> None:
@@ -1168,6 +1285,8 @@ def reserve_job_cuts(
         # is permanently terminal; its identity can never draw fresh.
         if any(row.get("jobId") == job_id and row.get("state") == RELEASED for row in rows):
             raise ScramblerHistoryCorrupt("scrambler_replay_already_released")
+        if _released_index_has(history, page_id, job_id):
+            raise ScramblerHistoryCorrupt("scrambler_replay_already_released")
         existing = _draws_from_job(
             [row for row in rows if row.get("state") != RELEASED], job_id)
         if existing:
@@ -1361,7 +1480,8 @@ def assert_cut_renderable(page_id: str, job_id: str, cut_index: int, *,
         raise ScramblerHistoryCorrupt("scrambler_render_renderedAt_invalid")
     path = path or scrambler_history_path()
     with store_lock(path):
-        rows = _page_rows(_load_history_at(path), page_id)
+        history = _load_history_at(path)
+        rows = _page_rows(history, page_id)
         moment = rendered_at or datetime.now(timezone.utc).isoformat()
         for row in rows:
             if row.get("jobId") == job_id and row.get("cutIndex") == cut_index:
@@ -1370,6 +1490,11 @@ def assert_cut_renderable(page_id: str, job_id: str, cut_index: int, *,
                 _assert_render_sequence(rows, row)
                 _assert_reverse_render_day(rows, row, moment, page_id)
                 return
+        if _job_known_released(history, page_id, job_id, rows):
+            raise ScramblerHistoryCorrupt(
+                "scrambler_render_already_released: job "
+                f"{job_id} cut {cut_index} was released before this render"
+            )
         raise ScramblerHistoryCorrupt("scrambler_render_unknown_row")
 
 
@@ -1430,6 +1555,11 @@ def mark_cut_rendered(
                     row["usage"]["asset_sha"] = asset_sha256
                 _save_history_at(path, history)
                 return
+        if _job_known_released(history, page_id, job_id, rows):
+            raise ScramblerHistoryCorrupt(
+                f"scrambler_render_already_released: job {job_id} cut "
+                f"{cut_index} was released before this render"
+            )
         raise ScramblerHistoryCorrupt(
             f"scrambler_render_unknown_row: no reservation for {job_id} cut {cut_index}"
         )
@@ -1569,11 +1699,22 @@ def scrambler_history_rows(page_id: str, *, path: Path | None = None) -> list[di
         return _page_rows(_load_history_at(path), page_id)
 
 
-def assert_existing_jobs(existing_job_ids: Iterable[str], *, path: Path | None = None) -> None:
+def assert_existing_jobs(
+    existing_job_ids: Iterable[str],
+    *,
+    path: Path | None = None,
+    prune_released: bool = False,
+) -> None:
     """Refuse unknown/lost job history BEFORE any bootstrap-capable reader.
 
     The router calls this under its jobs lock with IDs of persisted jobs that
     actually carry private Scrambler cuts (legacy jobs are excluded).
+
+    With ``prune_released``, fully released jobs outside that set drop their
+    rows (the job id is kept) and a stored released job keeps one tombstone.
+    The check still requires every stored id to have a row. A ledger that is
+    already over the row cap is read, pruned, then saved only when the stored
+    ids still have rows and the remaining rows fit.
     """
     known_jobs = set()
     for known_id in existing_job_ids:
@@ -1582,15 +1723,31 @@ def assert_existing_jobs(existing_job_ids: Iterable[str], *, path: Path | None =
         known_jobs.add(known_id)
         if len(known_jobs) > SCRAMBLER_HISTORY_MAX_ROWS:
             raise ScramblerHistoryCorrupt("scrambler_existing_jobs_capacity_exceeded")
-    if not known_jobs:
+    if not known_jobs and not prune_released:
         return
     path = path or scrambler_history_path()
     with store_lock(path):
-        if known_jobs and not path.exists():
-            raise ScramblerHistoryLost("scrambler_history_existing_jobs_missing")
-        history = _load_history_at(path)
-        ledger_jobs = {row["jobId"] for rows in history["pages"].values() for row in rows}
-        if known_jobs - ledger_jobs:
+        if not path.exists():
+            if known_jobs:
+                raise ScramblerHistoryLost("scrambler_history_existing_jobs_missing")
+            return
+        if prune_released:
+            history = _load_history_at(path, enforce_capacity=False)
+            dropped, collapsed = _drop_unprotected_released_rows(history, known_jobs)
+            if known_jobs - _ledger_row_job_ids(history):
+                # Do not save a prune that would hide a stored job.
+                raise ScramblerHistoryLost("scrambler_history_existing_jobs_missing")
+            if dropped or collapsed:
+                log.info(
+                    "scrambler_history_pruned dropped_jobs=%d collapsed_rows=%d",
+                    dropped, collapsed,
+                )
+                _save_history_at(path, history)
+            else:
+                _validate_history(history, path=path)
+        else:
+            history = _load_history_at(path)
+        if known_jobs - _ledger_row_job_ids(history):
             raise ScramblerHistoryLost("scrambler_history_existing_jobs_missing")
 
 

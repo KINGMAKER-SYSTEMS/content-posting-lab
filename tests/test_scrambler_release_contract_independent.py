@@ -323,3 +323,100 @@ def test_daily_report_uses_actual_render_order_not_reservation_order(tmp_path, m
     assert report["cuts"] == 3
     assert report["consecutiveTreatmentRepeats"] == 0
     assert report["consecutiveLengthRepeats"] == 0
+
+
+def test_prune_drops_unprotected_released_jobs_and_keeps_stored_tombstones(tmp_path):
+    """Released rows the store no longer holds must not fill the ledger.
+
+    A stored released job keeps one row. A released job that is gone keeps
+    its id, so replay and render still refuse it. A rendered cut, and a
+    released sibling of a rendered cut, stay.
+    """
+    import json
+    path = tmp_path / "history.json"
+    s.reserve_job_cuts("page", "stored", 2, path=path)
+    s.release_job_reservations("page", "stored", reason="failed", path=path)
+    s.reserve_job_cuts("page", "orphan", 2, path=path)
+    s.release_job_reservations("page", "orphan", reason="storm", path=path)
+    s.reserve_job_cuts("page", "mixed", 2, path=path)
+    s.mark_cut_rendered("page", "mixed", 0, asset_sha256="a" * 64, path=path)
+    s.release_job_reservations("page", "mixed", reason="second_cut_failed", path=path)
+    s.assert_existing_jobs(["stored", "mixed"], path=path, prune_released=True)
+    rows = [(r["jobId"], r["cutIndex"], r["state"])
+            for r in s.scrambler_history_rows("page", path=path)]
+    assert rows == [
+        ("stored", 0, s.RELEASED),
+        ("mixed", 0, s.RENDERED),
+        ("mixed", 1, s.RELEASED),
+    ]
+    recorded = json.loads(path.read_text())["releasedJobs"]["page"]
+    assert "orphan" in recorded
+    assert "stored" not in recorded
+    assert "mixed" not in recorded
+    before = path.read_bytes()
+    for job in ("orphan", "stored"):
+        with pytest.raises(s.ScramblerHistoryCorrupt, match="already_released"):
+            s.reserve_job_cuts("page", job, 2, path=path)
+    # The stored tombstone is still a row, so its own cut refuses as released.
+    # The cuts whose rows were dropped refuse the same way.
+    with pytest.raises(s.ScramblerHistoryCorrupt, match="already_released"):
+        s.mark_cut_rendered("page", "stored", 0, asset_sha256="b" * 64, path=path)
+    with pytest.raises(s.ScramblerHistoryCorrupt, match="not_reserved"):
+        s.assert_cut_renderable("page", "stored", 0, path=path)
+    for job, cut in (("orphan", 0), ("orphan", 1), ("stored", 1)):
+        with pytest.raises(s.ScramblerHistoryCorrupt, match="already_released"):
+            s.mark_cut_rendered("page", job, cut, asset_sha256="b" * 64, path=path)
+        with pytest.raises(s.ScramblerHistoryCorrupt, match="already_released"):
+            s.assert_cut_renderable("page", job, cut, path=path)
+    assert path.read_bytes() == before
+    # The stored ids still have ledger rows, including after another prune.
+    s.assert_existing_jobs(["stored", "mixed"], path=path, prune_released=True)
+    assert s.scrambler_history_rows("page", path=path)[1]["assetSha256"] == "a" * 64
+
+
+def test_prune_recovers_a_ledger_past_the_row_cap(tmp_path, monkeypatch):
+    path = tmp_path / "history.json"
+    for index in range(4):
+        s.reserve_job_cuts("page", f"old-{index}", 1, path=path)
+        s.release_job_reservations("page", f"old-{index}", reason="storm", path=path)
+    s.reserve_job_cuts("page", "live", 1, path=path)
+    monkeypatch.setattr(s, "SCRAMBLER_HISTORY_MAX_ROWS", 3)
+    with pytest.raises(s.ScramblerHistoryCorrupt, match="capacity_exceeded"):
+        s.scrambler_history_rows("page", path=path)
+    s.assert_existing_jobs(["live"], path=path, prune_released=True)
+    rows = s.scrambler_history_rows("page", path=path)
+    assert [(r["jobId"], r["state"]) for r in rows] == [("live", s.RESERVED)]
+    with pytest.raises(s.ScramblerHistoryCorrupt, match="already_released"):
+        s.reserve_job_cuts("page", "old-0", 1, path=path)
+    with pytest.raises(s.ScramblerHistoryCorrupt, match="already_released"):
+        s.mark_cut_rendered("page", "old-0", 0, asset_sha256="d" * 64, path=path)
+    s.assert_existing_jobs(["live"], path=path, prune_released=True)
+
+
+def test_prune_frees_a_full_page_for_a_new_draw(tmp_path, monkeypatch):
+    path = tmp_path / "history.json"
+    monkeypatch.setattr(s, "SCRAMBLER_HISTORY_HORIZON", 3)
+    s.reserve_job_cuts("page", "old", 2, path=path)
+    s.release_job_reservations("page", "old", reason="failed", path=path)
+    s.reserve_job_cuts("page", "live", 1, path=path)
+    before = path.read_bytes()
+    with pytest.raises(s.ScramblerHistoryCorrupt, match="rows_exceeded"):
+        s.reserve_job_cuts("page", "overflow", 1, path=path)
+    assert path.read_bytes() == before
+    s.assert_existing_jobs(["live"], path=path, prune_released=True)
+    s.reserve_job_cuts("page", "overflow", 1, path=path)
+    ids = [(r["jobId"], r["cutIndex"]) for r in s.scrambler_history_rows("page", path=path)]
+    assert ids == [("live", 0), ("overflow", 0)]
+    with pytest.raises(s.ScramblerHistoryCorrupt, match="already_released"):
+        s.reserve_job_cuts("page", "old", 2, path=path)
+
+
+def test_released_index_cannot_resurrect_a_live_job(tmp_path):
+    import json
+    path = tmp_path / "history.json"
+    s.reserve_job_cuts("page", "live", 1, path=path)
+    data = json.loads(path.read_text())
+    data["releasedJobs"] = {"page": {"live": data["pages"]["page"][0]["drawnAt"]}}
+    path.write_text(json.dumps(data))
+    with pytest.raises(s.ScramblerHistoryCorrupt, match="resurrected"):
+        s.scrambler_history_rows("page", path=path)
