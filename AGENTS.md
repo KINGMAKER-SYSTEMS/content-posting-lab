@@ -1289,7 +1289,6 @@
   for nonblocking single-flight tool refresh, missing-tool degradation and
   the public health response.
 
-
 - Run `pytest -q tests/test_generation_budget_request_boundaries.py` for queued
   UTC rollover, current-day refusal and each bounded HTTP-create retry debit.
 
