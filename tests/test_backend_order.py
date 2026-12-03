@@ -838,6 +838,59 @@ def test_unknown_overflow_fails_closed(tmp_path, monkeypatch, overflow):
     assert backend_order.config() is None
 
 
+# --- one request can refuse the paid twin even when paid_fallback is on ------
+
+async def test_local_only_request_is_served_by_its_local_engine(monkeypatch, tmp_path, hosted):
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
+    monkeypatch.setattr(backend_order, "local_ready", _ready)
+    local = _Recorder("http://comfy.test/view?filename=wan.mp4")
+    monkeypatch.setattr(comfyui, "generate", local)
+    entry = await _job(tmp_path, "local-wan-t2v", "job-lo-ok", local_only=True)
+    assert entry["status"] == "done", entry.get("error")
+    assert hosted.calls == []
+    assert _spent() == 0
+    assert len(local.calls) == 1
+    assert "local_only" not in local.calls[0]
+
+
+async def test_local_only_request_does_not_fall_back_when_the_studio_is_down(monkeypatch, tmp_path, hosted):
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
+    monkeypatch.setitem(base.API_KEYS, "comfyui", _unreachable_url())
+    entry = await _job(tmp_path, "local-wan-t2v", "job-lo-down", local_only=True)
+    assert entry["status"] == "error"
+    assert hosted.calls == []
+    assert _spent() == 0
+
+
+async def test_local_only_request_does_not_retry_a_failed_render_on_replicate(monkeypatch, tmp_path, hosted):
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
+    monkeypatch.setattr(backend_order, "local_ready", _ready)
+    monkeypatch.setattr(comfyui, "generate", _Recorder(errors=[RuntimeError("ComfyUI render failed")]))
+    entry = await _job(tmp_path, "local-wan-t2v", "job-lo-fail", local_only=True)
+    assert entry["status"] == "error"
+    assert "ComfyUI render failed" in entry["error"]
+    assert hosted.calls == []
+    assert _spent() == 0
+
+
+async def test_local_only_request_does_not_resume_a_paid_prediction(monkeypatch, tmp_path, hosted):
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
+    local = _Recorder("http://comfy.test/view?filename=wan.mp4")
+    monkeypatch.setattr(comfyui, "generate", local)
+
+    class Checkpoint:
+        record = {"state": "submitted", "predictionId": "abc",
+                  "model": PROVIDERS["wan-t2v"]["models"][0]}
+
+    entry = await _job(
+        tmp_path, "local-wan-t2v", "job-lo-resume",
+        entry_extra={"_prediction_checkpoint": Checkpoint()}, local_only=True)
+    assert entry["status"] == "done", entry.get("error")
+    assert hosted.calls == []
+    assert len(local.calls) == 1
+    assert _spent() == 0
+
+
 # --- Studio only: a chain with a local engine never reaches Replicate -----------
 
 def _studio_only(tmp_path, monkeypatch):

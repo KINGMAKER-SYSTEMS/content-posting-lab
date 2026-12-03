@@ -67,6 +67,44 @@
   result uploads use independent spool files. Only the winning result is handed
   to the waiting job.
 
+- `routers/agent_renders.py` and `services/agent_renders.py` own the agent
+  render API used by the HQ agent on the Studio. `POST /api/agent/renders`
+  queues one shot (`engine`, `prompt`, optional `params`, `start_image`,
+  `end_image`, `name`, and a required `reason`) through the existing
+  `generate_one` / ComfyUI path. Only a catalog engine with `billing: local`
+  is accepted; paid providers are refused. The accepted job is local-only
+  through backend selection: with `CONTENT_LAB_BACKEND_ORDER` on, a down or
+  failed ComfyUI render fails the job and never reserves or calls the hosted
+  twin, including a saved hosted prediction. `GET /api/agent/renders/{id}`
+  reports `state` (`queued`, `running`, `done` or `failed`), `error`,
+  `output_path` (the absolute file on this machine), `started_at` and
+  `finished_at`. `GET /api/agent/renders?requester=` lists that requester's
+  recent jobs and refuses a requester that does not match the token.
+  Auth is the `X-Agent-Token` header, checked with `hmac.compare_digest`
+  against `AGENT_RENDER_TOKENS` (`requester=token,...`). Unset, blank or
+  malformed tokens answer 503. The browser `APP_API_KEY` neither grants nor
+  blocks these routes. Each requester may have at most
+  `AGENT_RENDER_MAX_ACTIVE` (default 2) queued or running jobs and
+  `AGENT_RENDER_DAILY` (default 20) accepted jobs per UTC day; either limit
+  answers 429. The daily count is the day's `accepted` lines in
+  `logs/agent_renders.jsonl`, so a restart does not reset it. ComfyUI's
+  `_ServerGate` still runs one render at a time per server. Every call
+  appends one JSON line to that log (`requester`, `engine`, `reason`, `id`,
+  `result`) and never the token or image bytes. Job status itself is in
+  memory; a restart drops it, and the rendered file stays where it was.
+  `scripts/agent_render.py submit|status|list` calls these routes on
+  `http://127.0.0.1:8000` (override with `AGENT_RENDER_URL`) using
+  `AGENT_RENDER_TOKEN` and `AGENT_RENDER_REQUESTER`, and `--json` prints the
+  response body. `scripts/ocean_gate.sh` is the Studio ssh forced command.
+  The authorized_keys line is
+  `command="/absolute/path/to/content-posting-lab/scripts/ocean_gate.sh",restrict`
+  followed by the agent's public key. The gate allows only
+  `python3 <repo>/scripts/agent_render.py submit|status|list ...` (or that
+  script path with no interpreter prefix) and
+  `launchctl kickstart -k gui/<this ssh user's uid>/com.risingtides.comfyui`.
+  Anything else is refused, without a shell, and appended to
+  `logs/ocean_gate.jsonl`.
+
 - `providers/backend_order.py` and `providers/backend_order.json` own which
   backend serves a generation. Off by default: with `CONTENT_LAB_BACKEND_ORDER`
   unset every job uses exactly the provider it asked for. With it `on` (or set
@@ -86,7 +124,9 @@
   `local.overflow: hosted` lets it overflow to paid. With `local.paid_fallback: false`
   (Studio only) a chain naming a local engine never reaches its paid entry: the
   job is served locally, waits in line, or fails when the Studio is down or the
-  render fails. Providers with no local twin (Hailuo, FLUX stills, P-Video,
+  render fails. An agent render sets that same local-only stop on the one
+  request, so it fails the same way even when `paid_fallback` is true.
+  Providers with no local twin (Hailuo, FLUX stills, P-Video,
   Grok) are unaffected. A request shape the local engine
   refuses (`ValueError`) skips it quietly. A chain holds at most one paid
   provider, after every local one, and a paid failure ends the job as before, so

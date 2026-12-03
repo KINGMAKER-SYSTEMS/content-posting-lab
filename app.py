@@ -49,6 +49,7 @@ from routers.pipeline import router as pipeline_router
 from routers.upload import router as upload_router
 from routers.video import router as video_router
 from routers.local_worker import router as local_worker_router
+from routers.agent_renders import router as agent_render_router
 from services.post_render import source_duration_repair_enabled
 from scraper.frame_extractor import profile_listing_available
 from services.json_store import JsonStoreUnavailable
@@ -296,9 +297,10 @@ _APP_API_KEY = os.getenv("APP_API_KEY")
 # Only routes with their own authentication may skip the API key:
 # /api/miniapp/* verifies Telegram initData (HMAC over the bot token).
 # /api/local-worker/* requires X-Worker-Key matching LOCAL_WORKER_KEY (503 unset).
+# /api/agent/* requires X-Agent-Token matching AGENT_RENDER_TOKENS (503 unset).
 # /api/telegram/* is NOT exempt: the bot long-polls (no webhook route), and the
 # router can configure the bot and send sound assignments.
-_AUTH_SKIP = ("/api/health", "/api/miniapp/", "/api/local-worker/")
+_AUTH_SKIP = ("/api/health", "/api/miniapp/", "/api/local-worker/", "/api/agent/")
 
 
 @app.middleware("http")
@@ -365,6 +367,7 @@ app.include_router(
 app.include_router(debug_router, prefix="/api/debug", tags=["debug"])
 app.include_router(video_router, prefix="/api/video", tags=["video"])
 app.include_router(local_worker_router, prefix="/api/local-worker", tags=["local-worker"])
+app.include_router(agent_render_router, prefix="/api/agent", tags=["agent-renders"])
 app.include_router(captions_router, prefix="/api/captions", tags=["captions"])
 app.include_router(burn_router, prefix="/api/burn", tags=["burn"])
 app.include_router(projects_router, prefix="/api/projects", tags=["projects"])

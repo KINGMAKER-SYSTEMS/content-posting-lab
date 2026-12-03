@@ -423,6 +423,9 @@ async def generate_one(
             # The Control Plane executor passes its recipe-pinned cost explicitly;
             # the operator-UI path derives it from the requested provider/duration.
             cost_usd = extra.pop("cost_usd", None)
+            # Popped before params and the price closure, so the flag never
+            # becomes a provider field or a pricing parameter.
+            local_only = bool(extra.pop("local_only", False))
             if cost_usd is None:
                 from services import generation_budget
                 cost_usd = generation_budget.per_gen_cost_usd(provider, duration, resolution=resolution,
@@ -454,8 +457,13 @@ async def generate_one(
 
             # Usually the requested provider; with CONTENT_LAB_BACKEND_ORDER on,
             # possibly its local twin or (after a local refusal) its hosted twin.
-            media_url, served = await backend_order.generate(provider, prompt, params, client, price=price)
+            # local_only keeps this one request on local engines: no hosted twin
+            # and no paid reservation, including when paid fallback is on.
+            media_url, served = await backend_order.generate(
+                provider, prompt, params, client, price=price, local_only=local_only)
             provider_info = PROVIDERS[served]
+            if local_only and provider_info.get("billing") != "local":
+                raise RuntimeError(f"local-only request refused paid backend {served}")
 
             filename = f"{job_id}_{index}.mp4"
             dest = sub_dir / filename
