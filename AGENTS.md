@@ -452,6 +452,9 @@
 - The canonical repository root `events.md` is the single append-only
   chronological ledger. Linked worktrees append there and name their branch/ref
   in a `worktree:` field. Preserve historical `events/` entries unchanged.
+- `services/abn_subprocess.py` retains the retired ABN shell cleanup helper; it
+  has no live callers. Commands run in their own process group; timeout and
+  cancellation kill that group and reap the shell before returning.
 
 ## Local Contracts
 
@@ -1272,6 +1275,7 @@
   module and return the same versioned schema and hashes.
 
 ## Verification
+- Run `pytest -q tests/test_abn_subprocess.py` for shell process-group cleanup.
 - Run `pytest -q tests/test_generated_media_retention.py tests/test_source_import_flat_retention.py tests/test_scrambler_private_retention.py tests/test_slideshow_runner_ownership.py tests/test_truck_recovery_runner_ownership.py`
   for retention deadlines, malformed-job holds, probe fairness and protected media ownership.
 - Run `pytest -q tests/test_retention_descriptor_plan_peer_probe.py tests/test_retention_directory_descriptor_peer_probe.py tests/test_retention_resolver_plan_peer_probe.py tests/test_layerb_loop_recipe_runtime.py`
