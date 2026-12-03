@@ -13,6 +13,7 @@ import math
 import os
 import shutil
 import sys
+import threading
 import weakref
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -187,6 +188,44 @@ from services.source_treatment import source_treatment_receipt
 
 
 log = logging.getLogger("control_plane")
+
+# One alarm per page per episode of plain-cut fallback. The warning still
+# lands on every job. The ALERT (the lab's Slack/Telegram path) fires on the
+# second fallback in a row, or on the first when the history file itself is
+# what refused the remix. A later job that does get a remix draw clears it.
+_fallback_streak: dict[str, int] = {}
+_fallback_alerted: set[str] = set()
+_fallback_alarm_lock = threading.Lock()
+
+
+def _history_capacity_fallback(reason: object) -> bool:
+    text = str(reason)
+    return "scrambler_history_" in text and "exceeded" in text
+
+
+def note_scrambler_fallback(page_id: str, job_id: str, reason: str) -> None:
+    """Log the plain-cut fallback, and alarm once when a page keeps doing it."""
+    log.warning("scrambler_fallback_plain page=%s job=%s reason=%s",
+                page_id, job_id, reason)
+    with _fallback_alarm_lock:
+        streak = _fallback_streak.get(page_id, 0) + 1
+        _fallback_streak[page_id] = streak
+        if page_id in _fallback_alerted:
+            return
+        if not (_history_capacity_fallback(reason) or streak >= 2):
+            return
+        _fallback_alerted.add(page_id)
+    log.error("ALERT scrambler-fallback page=%s job=%s reason=%s",
+              page_id, job_id, reason)
+
+
+def note_scrambler_remix_succeeded(page_id: str) -> None:
+    """A remix draw ended this page's fallback episode."""
+    with _fallback_alarm_lock:
+        _fallback_streak.pop(page_id, None)
+        _fallback_alerted.discard(page_id)
+
+
 _supply_router = APIRouter()
 
 
@@ -825,9 +864,11 @@ def _plan_dossier_source_job(
                     raise preloaded_originality
                 originality_index = preloaded_originality
                 assert_existing_jobs(
-                    old_id for old_id, old_job in store["jobs"].items()
-                    if any(isinstance(cut, dict) and "scrambler" in cut
-                           for cut in old_job.get("sourceCuts", ())))
+                    (old_id for old_id, old_job in store["jobs"].items()
+                     if any(isinstance(cut, dict) and "scrambler" in cut
+                            for cut in old_job.get("sourceCuts", ()))),
+                    prune_released=True,
+                )
                 # The jobs lock serializes every enqueue. A RESERVED
                 # operation absent from the durable job store never became
                 # executable (e.g. crash between reserve and save).
@@ -907,9 +948,11 @@ def _plan_dossier_source_job(
     if scrambler_skip_reason is not None:
         # One named line per job, so a page that keeps posting plain
         # is visible (and its cause fixable) without refusing a post.
-        log.warning("scrambler_fallback_plain page=%s job=%s reason=%s",
-                    page_id, job_id, scrambler_skip_reason)
+        # A repeat, or a history-file capacity refusal, also alarms once.
+        note_scrambler_fallback(page_id, job_id, scrambler_skip_reason)
         cut_plan_seed = per_job_plan_seed
+    elif scrambler_draws is not None:
+        note_scrambler_remix_succeeded(page_id)
     if scrambler_draws is None:
         job_plan_seed = cut_plan_seed
         cuts = plan_source_cuts(

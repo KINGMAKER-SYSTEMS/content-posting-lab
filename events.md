@@ -2530,3 +2530,26 @@ resolvable intent. A loader stand-in proves that binding and does not pass
 the captured checks. AGENTS.md records the command.
 
 Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_slot_source_regeneration.py` — 65 passed, 2 skipped, 1 warning in 42.10s, checked at 2026-12-03T20:42:49Z (HEAD 157db60, dirty). The two skips are the captured checks; their skip text names the opt-in command. No capture directory was on this machine, so that command was not run against production records. `tests/test_agent_guide_docs.py` passed in the same check (3 passed). `git diff --check` passed. CI defines no Python formatter or lint step. No dependency changes. Full suite not run.
+_________________________________________________________________________________
+
+## 2026-12-03 — Factory #434 scrambler history stops filling with released rows
+
+agent: grok (grok grok-4.7) on studio
+worktree: factory/434-the-remix-engine-s-history-file-ff77c3
+run: content-posting-lab-434-ff77c3 attempt 1
+
+Scrambler ON enqueue now prunes the shared history ledger. Fully released
+jobs the job store no longer holds drop their rows after the job id is
+recorded under `releasedJobs`, so replay and render still refuse them. A
+released job the store still has keeps its cut-0 tombstone, so
+`assert_existing_jobs` still sees a row. Reserved and rendered rows stay,
+including a released sibling of a rendered cut. A ledger already over the
+row cap is read, pruned, and saved only when the stored ids still have rows
+and the remainder fits. A page that keeps falling back to a plain cut logs
+`ALERT scrambler-fallback` once per episode, immediately when the reason is
+a history capacity error. The per-job `scrambler_fallback_plain` warning is
+unchanged.
+
+Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_scrambler_release_contract_independent.py tests/test_scrambler_fallback_alert.py tests/test_scrambler_executor_behavior.py::test_on_enqueue_without_originality_feed_plans_plain_and_reserves_nothing tests/test_scrambler_executor_behavior.py::test_on_enqueue_with_missing_page_handle_plans_plain tests/test_scrambler_preflight_origins.py::test_unmapped_master_plans_plain_and_logs_why` — 29 passed, 1 warning in 0.99s at 2026-12-03T21:35:10Z (HEAD c4b2f57, dirty). `git diff --check` passed. CI defines no Python formatter or lint step. No dependency changes. Full suite not run.
+
+

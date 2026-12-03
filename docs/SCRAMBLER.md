@@ -260,10 +260,15 @@ The loader remains the authority. Neither the pull nor the sync tool changes
 what ON accepts; they only keep a fresh copy where ON reads it.
 
 The active 64-draw rotation is distinct from durable capacity: 4,000 rows per
-page, 20,000 total rows, 256 pages and a 32-MiB file limit. All operation
-identities, including released tombstones, remain durable. Capacity exhaustion
-refuses by name and requires an operator migration. It never silently prunes
-history. Fully released operation IDs cannot be redrawn.
+page, 20,000 total rows, 256 pages and a 32-MiB file limit. Reserved and
+rendered rows stay. On each Scrambler ON enqueue,
+``assert_existing_jobs(..., prune_released=True)`` drops fully released jobs
+the job store no longer holds and keeps one tombstone row for a released job
+the store still has. A dropped job id is recorded under ``releasedJobs``, so
+that operation still cannot be redrawn or rendered. Rows that must stay, and
+still do not fit, fail closed by name. A page that keeps falling back to a
+plain cut logs ``ALERT scrambler-fallback`` once per episode (immediately
+when the reason is a history capacity error).
 
 ## Activation dependencies
 
