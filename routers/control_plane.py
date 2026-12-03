@@ -3483,19 +3483,26 @@ def _source_media_origin() -> str:
 
 
 def _source_artifact_origin() -> str:
-    value = os.environ.get("CONTENT_LAB_PUBLIC_ORIGIN", "").strip().rstrip("/")
-    parsed = urlparse(value)
+    value = os.environ.get("CONTENT_LAB_PUBLIC_ORIGIN", "").strip()
+    try:
+        parsed = urlparse(value)
+        hostname = parsed.hostname
+        parsed.port  # Validate a supplied port even though it is not otherwise used.
+    except ValueError as error:
+        raise RuntimeError("source_import_public_origin_unavailable") from error
     if (
         parsed.scheme != "https"
-        or not parsed.netloc
-        or parsed.username
-        or parsed.password
+        or not hostname
+        or any(char.isspace() for char in value)
+        or parsed.netloc.endswith(":")
+        or parsed.username is not None
+        or parsed.password is not None
         or parsed.path not in {"", "/"}
         or parsed.query
         or parsed.fragment
     ):
         raise RuntimeError("source_import_public_origin_unavailable")
-    return value
+    return value.rstrip("/")
 
 
 def _source_dna_cache_budget() -> int:
@@ -6161,6 +6168,10 @@ async def create_source_import(
     except SourceImportError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except SourceImportUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    try:
+        _source_artifact_origin()
+    except RuntimeError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
 
     master_pages = exact_intent(
