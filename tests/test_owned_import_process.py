@@ -265,7 +265,8 @@ def test_parent_death_closes_private_pipe_and_stops_supervisor_descendants(tmp_p
     ready, group_file, gate, output, release_owner = (
         tmp_path / name for name in ('ready', 'group', 'gate', 'output', 'release-owner'))
     child = ('import os,pathlib,sys,time; ready,gate,out=map(pathlib.Path,sys.argv[1:]); '
-             'ready.write_text(str(os.getpid()));\n'
+             'pending=ready.with_suffix(".pending"); pending.write_text(str(os.getpid())); '
+             'pending.replace(ready);\n'
              'while not gate.exists(): time.sleep(.01)\nout.write_text("late")')
     command = ('import subprocess,sys; subprocess.Popen([sys.executable,"-c",'
                + repr(child) + ',*sys.argv[1:]]).wait()')
@@ -273,7 +274,10 @@ def test_parent_death_closes_private_pipe_and_stops_supervisor_descendants(tmp_p
 from services.owned_import_process import create_import_subprocess
 async def main():
     process=await create_import_subprocess(sys.executable,'-c',sys.argv[1],*sys.argv[2:5])
-    pathlib.Path(sys.argv[5]).write_text(str(process.pid))
+    group=pathlib.Path(sys.argv[5])
+    pending=group.with_suffix('.pending')
+    pending.write_text(str(process.pid))
+    pending.replace(group)
     deadline=time.monotonic()+10
     while not pathlib.Path(sys.argv[6]).exists():
         if time.monotonic()>deadline: raise TimeoutError('owner exit handshake missing')
@@ -288,6 +292,9 @@ asyncio.run(main())
         cwd=__import__('pathlib').Path(__file__).resolve().parents[1])
     try:
         deadline = time.monotonic() + 5
+        # Each producer renames a complete PID file into place: existence is
+        # the ready signal, so observing an empty write_text-created file must
+        # not race the integer reads below (especially under parallel CI load).
         while not (ready.exists() and group_file.exists()) and time.monotonic() < deadline:
             time.sleep(.01)
         assert ready.exists() and group_file.exists()
