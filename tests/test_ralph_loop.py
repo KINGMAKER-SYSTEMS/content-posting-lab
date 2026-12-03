@@ -46,7 +46,7 @@ def _clean_pass(root: Path, issue_id: str, pass_number: int):
 def test_stop_hooks_block_until_three_verified_wiped_passes(tmp_path):
     root = _repo_root(tmp_path)
     issue_id = "CONT-18"
-    init_loop(root, issue_id, branch="cont-18-editor-bay-loop-infra")
+    init_loop(root, issue_id, branch="cont-18-loop-infra")
 
     report = evaluate_stop_hooks(root, issue_id)
     assert report.blocked is True
@@ -94,7 +94,7 @@ def test_stop_hooks_block_wrong_repo_boundary_even_with_clean_passes(tmp_path):
     root = tmp_path / "wrong-repo"
     root.mkdir()
     issue_id = "CONT-18"
-    init_loop(root, issue_id, branch="cont-18-editor-bay-loop-infra")
+    init_loop(root, issue_id, branch="cont-18-loop-infra")
     for pass_number in range(1, 4):
         _clean_pass(root, issue_id, pass_number)
 
@@ -154,7 +154,7 @@ def test_dry_run_cli_can_be_invoked_from_repo(tmp_path):
 def test_context_wipe_bash_wrapper_removes_scratch_and_marks_pass(tmp_path):
     root = _repo_root(tmp_path)
     issue_id = "CONT-18-wipe"
-    init_loop(root, issue_id, branch="cont-18-editor-bay-loop-infra")
+    init_loop(root, issue_id, branch="cont-18-loop-infra")
     scratch = root / ".codex" / "ralph-loop" / issue_id / "scratch" / "pass-1"
     scratch.mkdir(parents=True)
     (scratch / "stale-context.md").write_text("discard this before the next pass")

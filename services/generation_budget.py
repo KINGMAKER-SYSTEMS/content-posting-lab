@@ -80,19 +80,15 @@ BUDGET_DEFAULT_NOTE = (
 )
 
 # Pinned per-model costs for provider submissions that bypass the PROVIDERS
-# catalog dispatch (raw-HTTP lanes in ABN/recreate). Kept here so every billable
+# catalog dispatch (the raw-HTTP recreate LaMa lane). Kept here so every billable
 # submission is priced in exactly one place. An unlisted model fails closed.
 _MODEL_COST_USD: dict[str, float] = {
-    "black-forest-labs/flux-schnell": 0.003,  # Replicate ~$0.003/image
-    "wan-video/wan-2.5-i2v": 0.50,            # unchanged 5s, default 720p: $0.10/s
     "dpakkk/image-object-removal": 0.405,     # conservative T4 × default 30min maximum
 }
 
 
-# Raw WAN pricing: https://replicate.com/wan-video/wan-2.5-i2v/api/schema
-# and https://replicate.com/wan-video/wan-2.5-i2v . LaMa reservation assumes the
-# pinned public version remains on T4 at $0.000225/s and the documented default
-# 1800s server maximum (not its 180s local polling timeout). No invoice-exactness
+# LaMa reservation assumes the pinned public version remains on T4 at
+# $0.000225/s and the documented default 1800s server maximum (not its 180s local polling timeout). No invoice-exactness
 # or refund is claimed. Reverify these assumptions if hardware/deadlines change:
 # https://replicate.com/pricing
 # https://replicate.com/docs/topics/predictions/lifecycle/
@@ -100,8 +96,8 @@ def per_gen_cost_usd_by_model(model_id: str) -> float:
     """Cost of one billable submission for an exact Replicate model id.
 
     Pinned to ``_MODEL_COST_USD``; an unlisted model raises (fail closed) so a
-    raw-HTTP paid lane can never meter as free. Used by the ABN and recreate
-    lanes that do not go through ``providers.generate_one``.
+    raw-HTTP paid lane can never meter as free. Used by the recreate LaMa
+    lane, which does not go through ``providers.generate_one``.
     """
     cost = _MODEL_COST_USD.get(model_id)
     if cost is None:

@@ -49,8 +49,6 @@ from routers.pipeline import router as pipeline_router
 from routers.upload import router as upload_router
 from routers.video import router as video_router
 from routers.local_worker import router as local_worker_router
-from routers.agenticnews import router as agenticnews_router
-import services.agenticnews as agenticnews_db
 from services.post_render import source_duration_repair_enabled
 from scraper.frame_extractor import profile_listing_available
 from services.json_store import JsonStoreUnavailable
@@ -204,43 +202,6 @@ async def lifespan(app: FastAPI):
     except Exception:
         # An unavailable proof or repair never adds a global startup gate.
         log.warning("source runtime reconciliation needs operator follow-up")
-
-    # AgenticBuilderNews workspace DB + autonomous factory
-    try:
-        await agenticnews_db.init_db()
-        # GC SAFETY GATE: the autonomous factory runs the asset GC. If any flat un-migrated
-        # asset still sits at the store root, the schema isn't the enforced reality yet and a
-        # legacy-named file is exposed to the glob-GC hazard that ate original VO in prod
-        # (CLAUDE.md "origaudio loss"). Certify the cutover BEFORE the factory (and its GC)
-        # starts; if incomplete, log loudly and DO NOT start the factory — the web app keeps
-        # serving everything else, but nothing touches the asset store until the operator runs
-        # `python scripts/migrate_abn_assets.py --apply`.
-        from services.abn_assets import assert_migration_complete
-        assert_migration_complete()
-        # ...and the flat-file check is necessary but NOT sufficient: a VO file misrouted to
-        # scratch/ during migration leaves the legacy back-compat symlink resolving into a
-        # GC-reapable path, so once the GC runs `abn_factory._align`'s legacy fallback dangles
-        # and in-flight alignment silently returns []. assert_migration_complete() can't see
-        # this (it only scans for un-migrated flat files). Run the symlink audit too, so the
-        # SAME gate that protects the GC also refuses to start the factory with broken VO links.
-        from scripts.migrate_abn_assets import verify_voice_symlinks
-        vo_problems = verify_voice_symlinks()
-        if vo_problems:
-            raise RuntimeError(
-                "VO back-compat symlink audit failed for "
-                f"{len(vo_problems)} file(s) — _align fallback would silently fail; "
-                "run `python scripts/migrate_abn_assets.py --verify` and repair before "
-                f"the factory may start: {vo_problems}"
-            )
-        import services.abn_factory as abn_factory
-        await abn_factory.start_factory()
-    except Exception as e:
-        # The whole factory stays down when this fires, and a warning line
-        # scrolls by unnoticed in deploy logs (which is exactly how the image
-        # omitting scripts/ shipped ModuleNotFoundError here). Log at ERROR so
-        # a never-started factory is visible without digging.
-        import logging
-        logging.getLogger(__name__).error(f"agenticnews init failed: {e}")
 
     await _refresh_tool_status()
     ffmpeg_ok, ytdlp_ok = _tool_status
@@ -428,7 +389,6 @@ app.include_router(miniapp_router, prefix="/api/miniapp", tags=["miniapp"])
 app.include_router(email_router, prefix="/api/email", tags=["email"])
 app.include_router(pipeline_router, prefix="/api/pipeline", tags=["pipeline"])
 app.include_router(upload_router, prefix="/api/upload", tags=["upload"])
-app.include_router(agenticnews_router, prefix="/api/agenticnews", tags=["agenticnews"])
 
 
 @app.get("/api/projects", include_in_schema=False)
@@ -536,39 +496,12 @@ class FontStaticFiles(SafeStaticFiles):
 
 
 app.mount("/fonts", FontStaticFiles(directory="fonts", check_dir=False), name="fonts")
-# AgenticBuilderNews: rendered assets + the workspace SPA
-app.mount(
-    "/agenticnews-assets",
-    SafeStaticFiles(directory=str(agenticnews_db.ASSETS_DIR), check_dir=False),
-    name="agenticnews-assets",
-)
-
-
-@app.get("/workspace", include_in_schema=False)
-async def serve_workspace():
-    wp = Path(__file__).resolve().parent / "yt-pipeline" / "workspace.html"
-    if wp.exists():
-        return FileResponse(wp, media_type="text/html")
-    return FileResponse(Path(__file__).resolve().parent / "yt-pipeline" / "dashboard.html", media_type="text/html")
-
-
-@app.get("/factory", include_in_schema=False)
-async def serve_factory():
-    return FileResponse(Path(__file__).resolve().parent / "yt-pipeline" / "factory.html", media_type="text/html")
-
-
-# ABN Editor Bay — STANDALONE review cockpit for YouTube episodes (no content-lab SPA; single HTML
-# file like /factory). /abn-editor lists nothing; /abn-editor/<ep_id> opens the bay for that episode.
-@app.get("/abn-editor", include_in_schema=False)
-@app.get("/abn-editor/{ep_id}", include_in_schema=False)
-async def serve_abn_editor(ep_id: str = ""):
-    return FileResponse(Path(__file__).resolve().parent / "yt-pipeline" / "editor.html", media_type="text/html")
 
 
 # The Railway volume is mounted AT /app/projects (railway.toml), so this
 # directory's root is also the volume root that holds page_roster.json,
-# telegram_config.json, cookies.txt, control_plane_jobs.json, agenticnews.db
-# and the bearer-gated control_plane_generated/ tree. A plain StaticFiles mount
+# telegram_config.json, cookies.txt, control_plane_jobs.json, leftover data from
+# retired pipelines, and the bearer-gated control_plane_generated/ tree. A plain StaticFiles mount
 # served all of it without auth. Only project media is public.
 _PROJECT_MEDIA_KINDS = frozenset(
     {"videos", "clips", "burned", "captions", "recreate", "slideshow-images", "slideshow-audio"}
@@ -583,6 +516,8 @@ _PROJECT_MEDIA_SUFFIXES = frozenset(
      ".mp3", ".wav", ".m4a", ".aac", ".ogg",
      ".srt", ".vtt"}
 )
+# agenticnews_assets is leftover data from the retired AgenticBuilderNews pipeline
+# still on the production volume; it stays reserved so it is never listed or served.
 _NON_PROJECT_VOLUME_DIRS = frozenset(
     {"control_plane_generated", "control_plane_recipes", "agenticnews_assets", "lost+found"}
 )

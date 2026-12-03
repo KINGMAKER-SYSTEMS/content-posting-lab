@@ -42,5 +42,5 @@ normal publication, final full/image qualification and reviewed release are
 separate gates. This branch does not commission a page, change flags, invoke a
 paid render, deploy or assert posting readiness.
 
-The previously executed EditorBay audio-bearing lyric QA remains a separate
+The previously executed audio-bearing lyric QA remains a separate
 page QA artifact; it is never used as a production source or official sound.

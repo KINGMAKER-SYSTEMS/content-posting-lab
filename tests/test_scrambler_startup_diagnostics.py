@@ -99,9 +99,6 @@ def isolated_lifespan(monkeypatch):
     import telegram_bot
     import routers.control_plane as cp
     import scraper.frame_extractor as extractor
-    import services.abn_assets as assets
-    import services.abn_factory as factory
-    import scripts.migrate_abn_assets as migration
     import services.scrambler_feed_pull as feed
 
     async def nothing(*args, **kwargs):
@@ -109,10 +106,6 @@ def isolated_lifespan(monkeypatch):
 
     monkeypatch.setattr(reconcile, "reconcile_railway_startup", lambda *args: {"status": "fixture"})
     monkeypatch.setattr(extractor, "sweep_private_cookie_jars", lambda: None)
-    monkeypatch.setattr(assets, "assert_migration_complete", lambda: None)
-    monkeypatch.setattr(migration, "verify_voice_symlinks", lambda: [])
-    monkeypatch.setattr(app_module.agenticnews_db, "init_db", nothing)
-    monkeypatch.setattr(factory, "start_factory", nothing)
     monkeypatch.setattr(app_module, "_refresh_tool_status", nothing)
     monkeypatch.setattr(app_module, "_log_startup_validation", lambda *args: None)
     monkeypatch.setattr(telegram, "get_bot_token", lambda: None)

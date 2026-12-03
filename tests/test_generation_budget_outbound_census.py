@@ -12,12 +12,12 @@ A site is:
   * a ``.post(...)`` call whose URL literal names ``/predictions`` or
     ``videos/generations`` (Replicate / xAI submission) — a ``/cancel`` URL is a
     best-effort cancellation, not creation, and is excluded;
-  * a ``Request(...)`` constructor whose URL literal names ``/predictions`` (the
-    ABN raw-urllib Flux/Wan lanes).
+  * a ``Request(...)`` constructor whose URL literal names ``/predictions`` (a
+    raw-urllib submission; none exist today, but one added later is caught).
 
 Metering: the enclosing function must call a generation-budget reserve/debit
 (``debit_generation_spend_at``, ``reserve_generation_spend_at``,
-``reserve_generation_spend``, or the ABN chokepoint ``_charge_abn_submission``).
+or ``reserve_generation_spend``).
 The FIRST submission of the two shared ``generate`` entry points is metered by
 the CALLER (the Control Plane executor debits the ``:s0`` id and the operator-UI
 execution wrapper debits), not inside the provider module, so those two functions are an
@@ -38,7 +38,6 @@ METER_FUNCS = frozenset({
     "debit_generation_spend_at",
     "reserve_generation_spend_at",
     "reserve_generation_spend",
-    "_charge_abn_submission",
 })
 
 # The first submission of these two shared provider ``generate`` entry points is
@@ -106,8 +105,8 @@ def _creation_sites(source, filename):
 def _references_meter(node, names):
     """True when the function references a meter entry point by name.
 
-    Covers both a direct call (``generation_budget.reserve_generation_spend_at(...)``,
-    ``_charge_abn_submission(...)``) and the common pass-a-function-reference form
+    Covers both a direct call (``generation_budget.reserve_generation_spend_at(...)``)
+    and the common pass-a-function-reference form
     (``asyncio.to_thread(generation_budget.debit_generation_spend_at, ...)``, where
     the meter appears as an ``Attribute`` argument, not a ``Call``).
     """
@@ -131,8 +130,6 @@ def test_every_outbound_prediction_creation_site_is_metered():
         ("providers/replicate.py", "_start_prediction"),
         ("providers/replicate.py", "remove_text"),
         ("providers/grok.py", "generate"),
-        ("services/abn_factory.py", "_flux_sync"),
-        ("services/abn_factory.py", "_wan_i2v_sync"),
     }
     assert set(sites) == expected, (
         f"outbound prediction-creation sites changed: {sorted(sites)}"

@@ -350,5 +350,5 @@ def test_other_static_mounts_404_on_nul(tmp_path):
 
 def test_real_app_static_mounts_are_nul_safe():
     mounts = {r.path: r.app for r in app_module.app.routes if isinstance(r, Mount)}
-    for path in ("/fonts", "/agenticnews-assets", "/projects", "/output", "/caption-output", "/burn-output"):
+    for path in ("/fonts", "/projects", "/output", "/caption-output", "/burn-output"):
         assert isinstance(mounts[path], app_module.SafeStaticFiles), path
