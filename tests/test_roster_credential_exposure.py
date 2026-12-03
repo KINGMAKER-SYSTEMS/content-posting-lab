@@ -129,7 +129,7 @@ def test_project_pages_never_carry_credentials(client):
     assert r.status_code == 200
     page = r.json()["pages"][0]
     assert page["integration_id"] == "acct1"
-    assert page["has_staging_topic"] is False
+    assert "has_staging_topic" not in page
     _assert_no_credentials(r)
 
 

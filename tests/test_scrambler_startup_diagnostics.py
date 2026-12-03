@@ -109,7 +109,7 @@ def isolated_lifespan(monkeypatch):
     monkeypatch.setattr(app_module, "_refresh_tool_status", nothing)
     monkeypatch.setattr(app_module, "_log_startup_validation", lambda *args: None)
     monkeypatch.setattr(telegram, "get_bot_token", lambda: None)
-    for name in ("start_sounds_bot", "stop_sounds_bot", "stop_bot"):
+    for name in ("stop_bot",):
         monkeypatch.setattr(telegram_bot, name, nothing)
     monkeypatch.setattr(cp, "start_compaction_scheduler", lambda: None)
     monkeypatch.setattr(cp, "stop_compaction_scheduler", lambda: None)

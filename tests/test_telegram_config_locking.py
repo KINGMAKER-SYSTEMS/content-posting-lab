@@ -4,9 +4,7 @@ Every setter in ``services/telegram.py`` does load_config() -> mutate -> save_co
 ``atomic_save`` only atomizes the *write*, not the read-modify-write transaction,
 so two concurrent callers could each load the same config, apply their own change,
 and the last writer would clobber the other's update (TOCTOU lost update). This is
-reachable because the setters run as sync calls from async routers
-(``routers/pipeline.py`` calls ``set_poster_topic`` from async context, FastAPI runs
-sync work in a threadpool, the bot runs on its own thread).
+reachable because setters can run concurrently from request handlers.
 
 The fix serializes each transaction under a per-path reentrant lock
 (``json_store.lock_for`` + ``telegram.mutate_config``). These tests hammer the
@@ -108,38 +106,6 @@ def test_concurrent_assign_batches_lose_nothing(isolated_config):
     assert page_ids == expected, f"lost {expected - page_ids}"
 
 
-def test_concurrent_set_poster_topic_loses_nothing(isolated_config):
-    """N threads each map a distinct integration to a topic on the same poster.
-
-    Mirrors routers/pipeline.py calling set_poster_topic from async context.
-    Every mapping must survive.
-    """
-    tg.set_poster("p1", {"name": "Poster One", "chat_id": -100})
-
-    n = 40
-    _barrier_runner(
-        lambda i: tg.set_poster_topic("p1", f"page-{i}", topic_id=i, topic_name=f"t{i}"),
-        n,
-    )
-
-    topics = tg.get_poster("p1")["topics"]
-    assert set(topics) == {f"page-{i}" for i in range(n)}
-    assert topics["page-7"]["topic_id"] == 7
-
-
-def test_concurrent_add_inventory_loses_nothing(isolated_config):
-    """N threads append inventory items to the same page list; all must land."""
-    n = 40
-    _barrier_runner(
-        lambda i: tg.add_inventory_item("page-x", {"caption": f"c{i}"}),
-        n,
-    )
-    items = tg.get_inventory("page-x")
-    captions = {it["caption"] for it in items}
-    assert captions == {f"c{i}" for i in range(n)}
-    assert len(items) == n  # no item dropped, none duplicated
-
-
 def test_concurrent_add_sound_loses_nothing(isolated_config):
     """N threads add sounds to the shared sounds[] list; none may be clobbered."""
     n = 40
@@ -186,22 +152,6 @@ def test_lock_for_distinct_paths_distinct_locks(tmp_path, monkeypatch):
 # --- converted setters: now go through mutate_config (was lock_for+save) -----
 
 
-def test_concurrent_set_staging_topic_loses_nothing(isolated_config):
-    """N threads each map a distinct integration to a staging topic.
-
-    set_staging_topic used the unsafe lock_for + load + save pattern; it now
-    runs under mutate_config. Every append-only mapping must survive.
-    """
-    n = 40
-    _barrier_runner(
-        lambda i: tg.set_staging_topic(f"page-{i}", topic_id=i, topic_name=f"t{i}"),
-        n,
-    )
-    topics = tg.get_staging_group()["topics"]
-    assert set(topics) == {f"page-{i}" for i in range(n)}
-    assert topics["page-5"]["topic_id"] == 5
-
-
 def test_concurrent_add_song_to_page_loses_nothing(isolated_config):
     """N threads append distinct sounds to the SAME page playlist; none dropped.
 
@@ -213,34 +163,12 @@ def test_concurrent_add_song_to_page_loses_nothing(isolated_config):
     assert playlist == set(ids), f"lost {set(ids) - playlist}"
 
 
-def test_set_staging_topic_skips_write_when_not_forced(isolated_config):
-    """Append-only: an existing mapping is not overwritten without force.
-
-    Under mutate_config the save still runs on block exit, but it must persist
-    the UNCHANGED config (the early return leaves config untouched).
-    """
-    tg.set_staging_topic("page-1", topic_id=1, topic_name="first")
-    tg.set_staging_topic("page-1", topic_id=2, topic_name="second")  # no force
-    topics = tg.get_staging_group()["topics"]
-    assert topics["page-1"]["topic_id"] == 1
-    # force overrides
-    tg.set_staging_topic("page-1", topic_id=2, topic_name="second", force=True)
-    assert tg.get_staging_group()["topics"]["page-1"]["topic_id"] == 2
-
-
-def test_set_last_forwarded_id_persists(isolated_config):
-    """set_last_forwarded_id (converted setter) writes through to disk."""
-    tg.set_staging_topic("page-1", topic_id=1, topic_name="first")
-    tg.set_last_forwarded_id("page-1", 123)
-    assert tg.get_last_forwarded_id("page-1") == 123
-
-
 def test_converted_setter_skips_save_on_exception(isolated_config, monkeypatch):
     """A converted setter that raises mid-block must not persist its partial work.
 
     Proves the lock_for->mutate_config swap inherited mutate_config's
     no-save-on-exception guarantee. We inject a failure after the in-block
-    mutation of set_poster_topic by making _now() raise.
+    mutation of assign_page_to_poster by making _now() raise.
     """
     tg.set_poster("p1", {"name": "One", "chat_id": -1})
 
@@ -251,13 +179,12 @@ def test_converted_setter_skips_save_on_exception(isolated_config, monkeypatch):
 
     monkeypatch.setattr(tg, "_now", boom)
     with pytest.raises(RuntimeError):
-        tg.set_poster_topic("p1", "page-9", topic_id=9, topic_name="t9")
+        tg.assign_page_to_poster("p1", "page-9")
 
     # restore _now only (keep the isolated CONFIG_PATH patch intact)
     monkeypatch.setattr(tg, "_now", real_now)
-    # the topic mutation happened before _now() in the block, but the whole
-    # transaction must have been discarded (no save on exception)
-    assert "page-9" not in tg.get_poster("p1").get("topics", {})
+    # The page mutation happened before _now(), but must not have been saved.
+    assert "page-9" not in tg.get_poster("p1").get("page_ids", [])
 
 
 # --- router endpoint: reset-defaults must use mutate_config (was bare load/save) ---
@@ -367,3 +294,29 @@ def test_save_failure_does_not_corrupt_config_on_disk(isolated_config, monkeypat
     assert config["posters"]["p1"]["name"] == "One"
     assert "p2" not in config["posters"]
     assert not list(isolated_config.parent.glob("*.tmp")), "tmp leaked after failed save"
+
+
+def test_legacy_staging_data_is_ignored_and_preserved(isolated_config):
+    """Old volume data cannot block or erase sound assignment state."""
+    config = tg._empty_config()
+    config.update(staging_group="legacy", inventory=None, schedule={"enabled": True})
+    config["posters"]["p1"] = {"poster_id": "p1", "name": "Poster", "page_ids": ["page"], "topics": {"page": {"topic_id": 7}}}
+    config["sounds"] = [{"id": "sound", "label": "Song", "url": "https://example.com", "active": True}]
+    config["page_playlists"] = {"page": ["sound"]}
+    tg.save_config(config)
+
+    assert tg.build_poster_message("p1", {"page": "Page"})["song_count"] == 1
+    tg.add_sound("https://example.com/2", "Second")
+    tg.set_poster("p1", {"name": "Poster Two"})
+    saved = tg.load_config()
+    assert saved["staging_group"] == "legacy"
+    assert saved["inventory"] is None
+    assert saved["schedule"] == {"enabled": True}
+    assert saved["page_playlists"] == {"page": ["sound"]}
+    assert saved["posters"]["p1"]["topics"] == {"page": {"topic_id": 7}}
+    assert len(saved["sounds"]) == 2
+
+
+def test_new_config_has_no_forwarding_state(isolated_config):
+    config = tg.load_config()
+    assert not {"staging_group", "inventory", "schedule"} & config.keys()

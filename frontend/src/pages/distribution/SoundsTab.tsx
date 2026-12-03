@@ -17,7 +17,6 @@ export interface SoundsTabProps {
   onToggleSound: (soundId: string, active: boolean) => void;
   onDeleteSound: (soundId: string) => void;
   onNotionSync: () => void;
-  onForwardSoundsAll: () => void;
 }
 
 export function SoundsTab({
@@ -33,7 +32,6 @@ export function SoundsTab({
   onToggleSound,
   onDeleteSound,
   onNotionSync,
-  onForwardSoundsAll,
 }: SoundsTabProps) {
   return (
     <div className="space-y-4">
@@ -66,14 +64,6 @@ export function SoundsTab({
                 disabled={notionSyncing}
               >
                 {notionSyncing ? 'Syncing...' : 'Sync Campaigns'}
-              </Button>
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={onForwardSoundsAll}
-                disabled={sounds.filter((s) => s.active).length === 0}
-              >
-                Send to All Posters
               </Button>
             </div>
           </CardTitle>

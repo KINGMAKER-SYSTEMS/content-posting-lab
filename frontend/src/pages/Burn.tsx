@@ -2,7 +2,6 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FolderOpenIcon, FlameIcon } from '@phosphor-icons/react';
 import { apiUrl, staticUrl, fetchApiResponse } from '../lib/api';
 import { EmptyState, LazyVideo, ProgressBar } from '../components';
-import { AssignToPagesDialog } from '../components/AssignToPagesDialog';
 import { useWorkflowStore } from '../stores/workflowStore';
 import { captureTextOverlay as captureTextOverlayShared, fontFamilyName } from '../lib/textOverlay';
 import type { TextOverlayConfig } from '../lib/textOverlay';
@@ -548,8 +547,6 @@ export function BurnPage() {
   const [batchLabel, setBatchLabel] = useState('');
   const [showExportBar, setShowExportBar] = useState(false);
   const [exportCount, setExportCount] = useState(0);
-  const [assignBatchId, setAssignBatchId] = useState<string | null>(null);
-  const [assignBatchCount, setAssignBatchCount] = useState(0);
   const [renamingBatchId, setRenamingBatchId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
 
@@ -1583,17 +1580,6 @@ export function BurnPage() {
                     </div>
                     <div className="flex items-center gap-1">
                       <span className="text-[10px] text-muted-foreground">{formatBatchTime(b.created)}</span>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        className="ml-auto h-5 px-1.5 text-[10px]"
-                        onClick={() => {
-                          setAssignBatchId(b.id);
-                          setAssignBatchCount(b.count ?? 0);
-                        }}
-                      >
-                        Assign
-                      </Button>
                     </div>
                   </CardContent>
                 </Card>
@@ -1640,12 +1626,6 @@ export function BurnPage() {
 
         {burnBatchId && exportCount > 0 ? (
           <div className="mt-3 flex flex-col gap-2">
-            <Button
-              onClick={() => { setAssignBatchId(burnBatchId); setAssignBatchCount(exportCount); }}
-              className="w-full"
-            >
-              Assign to Pages
-            </Button>
             <Button variant="outline" onClick={() => downloadBatchZip(burnBatchId)} className="w-full">
               Download All Burned
             </Button>
@@ -1726,9 +1706,6 @@ export function BurnPage() {
                 <CardContent className="flex items-center justify-between py-3">
                   <span className="text-sm text-muted-foreground">{exportCount} burned</span>
                   <div className="flex items-center gap-2">
-                    <Button size="sm" onClick={() => { setAssignBatchId(burnBatchId); setAssignBatchCount(exportCount); }}>
-                      Assign to Pages
-                    </Button>
                     <Button size="sm" variant="outline" onClick={() => downloadBatchZip(burnBatchId)}>Download</Button>
                   </div>
                 </CardContent>
@@ -1770,14 +1747,6 @@ export function BurnPage() {
         )}
       </main>
 
-      {/* Assign to Pages dialog */}
-      <AssignToPagesDialog
-        open={assignBatchId !== null}
-        onOpenChange={(open) => { if (!open) setAssignBatchId(null); }}
-        batchId={assignBatchId ?? ''}
-        projectName={projectName}
-        videoCount={assignBatchCount}
-      />
     </div>
   );
 }

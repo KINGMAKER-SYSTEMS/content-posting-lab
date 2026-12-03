@@ -1,8 +1,7 @@
 """
 Telegram bot configuration data access layer.
 Manages the telegram_config.json file that stores bot credentials,
-staging group settings, poster assignments, content inventory, sounds,
-and forwarding schedule.
+poster assignments, sounds, and page playlists.
 """
 
 import html
@@ -44,33 +43,20 @@ def _empty_config() -> dict:
         "version": 1,
         "bot_token": None,
         "bot_username": None,
-        "staging_group": {
-            "chat_id": -1003748889949,
-            "name": "Rising Tides Pages",
-            "topics": {},
-        },
         "posters": {},
-        "inventory": {},
         "sounds": [],
         "page_playlists": {},
-        "schedule": {
-            "enabled": False,
-            "forward_time": "09:00",
-            "timezone": "America/New_York",
-            "last_run": None,
-        },
     }
 
 
 def _seed_config() -> dict:
-    """Create a fresh config with default staging group and posters."""
+    """Create a fresh config with default posters."""
     config = _empty_config()
     now = _now()
     for pid, pdata in _DEFAULT_POSTERS.items():
         config["posters"][pid] = {
             **pdata,
             "page_ids": [],
-            "topics": {},
             "added_at": now,
             "updated_at": now,
         }
@@ -96,8 +82,7 @@ def load_config() -> dict:
         data = load_mapping(CONFIG_PATH, missing=_seed_config)
     if "version" not in data or any(
         not isinstance(data.get(key), expected)
-        for key, expected in (("posters", dict), ("staging_group", dict),
-                              ("inventory", dict), ("sounds", list))
+        for key, expected in (("posters", dict), ("sounds", list))
     ) or any(not isinstance(row, dict) for row in data["posters"].values()):
         raise JsonStoreUnavailable("Telegram configuration has invalid contents")
     return data
@@ -151,69 +136,6 @@ def clear_bot_token() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Staging Group
-# ---------------------------------------------------------------------------
-
-def get_staging_group() -> dict:
-    """Return the staging group settings."""
-    config = load_config()
-    return config.get("staging_group", _empty_config()["staging_group"])
-
-
-def set_staging_group(chat_id: int, name: str) -> dict:
-    """Set the staging group chat ID and name. Clears topics if group changes."""
-    with mutate_config() as config:
-        old_chat_id = config["staging_group"].get("chat_id")
-        config["staging_group"]["chat_id"] = chat_id
-        config["staging_group"]["name"] = name
-        # Clear stale topic mappings when switching to a different group
-        if old_chat_id is not None and old_chat_id != chat_id:
-            config["staging_group"]["topics"] = {}
-        return config["staging_group"]
-
-
-def set_staging_topic(integration_id: str, topic_id: int, topic_name: str, force: bool = False) -> dict:
-    """Map an integration to a staging group topic. Returns updated staging group.
-
-    APPEND-ONLY by default: refuses to overwrite an existing mapping unless force=True.
-    """
-    with mutate_config() as config:
-        existing = config["staging_group"]["topics"].get(integration_id)
-        if existing and not force:
-            return config["staging_group"]
-        config["staging_group"]["topics"][integration_id] = {
-            "topic_id": topic_id,
-            "topic_name": topic_name,
-        }
-        return config["staging_group"]
-
-
-def remove_staging_topic(integration_id: str) -> bool:
-    """Remove a topic mapping. Returns True if it existed."""
-    with mutate_config() as config:
-        topics = config["staging_group"].get("topics", {})
-        if integration_id not in topics:
-            return False
-        del topics[integration_id]
-        return True
-
-
-def get_last_forwarded_id(integration_id: str) -> int:
-    """Get the last forwarded message_id for a staging topic. Returns 0 if never forwarded."""
-    config = load_config()
-    topic = config["staging_group"].get("topics", {}).get(integration_id, {})
-    return topic.get("last_forwarded_id", 0)
-
-
-def set_last_forwarded_id(integration_id: str, message_id: int) -> None:
-    """Update the last forwarded message_id for a staging topic."""
-    with mutate_config() as config:
-        topic = config["staging_group"].get("topics", {}).get(integration_id)
-        if topic is not None:
-            topic["last_forwarded_id"] = message_id
-
-
-# ---------------------------------------------------------------------------
 # Posters
 # ---------------------------------------------------------------------------
 
@@ -240,7 +162,6 @@ def set_poster(poster_id: str, data: dict) -> dict:
             "name": data.get("name", existing.get("name", "")),
             "chat_id": data.get("chat_id", existing.get("chat_id")),
             "page_ids": data.get("page_ids", existing.get("page_ids", [])),
-            "topics": data.get("topics", existing.get("topics", {})),
             "sounds_topic_id": data.get("sounds_topic_id", existing.get("sounds_topic_id")),
             # Telegram Mini App identity: which Telegram user(s) act as this poster.
             "telegram_user_ids": data.get(
@@ -253,6 +174,9 @@ def set_poster(poster_id: str, data: dict) -> dict:
             "updated_at": now,
         }
 
+        # Keep unrelated legacy poster fields on disk; they no longer drive behavior.
+        if "topics" in existing:
+            entry["topics"] = existing["topics"]
         config.setdefault("posters", {})[poster_id] = entry
         return entry
 
@@ -304,7 +228,7 @@ def assign_pages_to_poster(poster_id: str, integration_ids: list[str]) -> dict:
 
 
 def unassign_page_from_poster(poster_id: str, integration_id: str) -> dict:
-    """Remove a page from a poster's page_ids and topics. Returns updated poster."""
+    """Remove a page from a poster's page_ids. Returns updated poster."""
     with mutate_config() as config:
         poster = config.get("posters", {}).get(poster_id)
         if poster is None:
@@ -312,29 +236,6 @@ def unassign_page_from_poster(poster_id: str, integration_id: str) -> dict:
         page_ids = poster.get("page_ids", [])
         if integration_id in page_ids:
             page_ids.remove(integration_id)
-        topics = poster.get("topics", {})
-        if integration_id in topics:
-            del topics[integration_id]
-        poster["updated_at"] = _now()
-        return poster
-
-
-def set_poster_topic(poster_id: str, integration_id: str, topic_id: int, topic_name: str, force: bool = False) -> dict:
-    """Map an integration to a topic within a poster. Returns updated poster.
-
-    APPEND-ONLY by default: refuses to overwrite an existing mapping unless force=True.
-    """
-    with mutate_config() as config:
-        poster = config.get("posters", {}).get(poster_id)
-        if poster is None:
-            raise ValueError(f"Poster {poster_id} not found")
-        existing = poster.get("topics", {}).get(integration_id)
-        if existing and not force:
-            return poster
-        poster.setdefault("topics", {})[integration_id] = {
-            "topic_id": topic_id,
-            "topic_name": topic_name,
-        }
         poster["updated_at"] = _now()
         return poster
 
@@ -428,107 +329,6 @@ def set_poster_sounds_topic(poster_id: str, topic_id: int) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Inventory
-# ---------------------------------------------------------------------------
-
-def add_inventory_item(integration_id: str, item: dict) -> dict:
-    """Append an item to a page's inventory list. Returns the item with generated ID."""
-    with mutate_config() as config:
-        inventory = config.setdefault("inventory", {})
-        page_items = inventory.setdefault(integration_id, [])
-
-        entry = {
-            "id": _gen_id(),
-            "added_at": _now(),
-            "forwarded": {},
-            **item,
-        }
-        page_items.append(entry)
-        return entry
-
-
-def get_inventory(integration_id: str) -> list:
-    """Get all inventory items for a page."""
-    config = load_config()
-    return config.get("inventory", {}).get(integration_id, [])
-
-
-def get_all_inventory_summary() -> list[dict]:
-    """Return summary stats for each page's inventory."""
-    config = load_config()
-    inventory = config.get("inventory", {})
-    summaries = []
-    for integration_id, items in inventory.items():
-        total = len(items)
-        pending = sum(1 for i in items if not i.get("forwarded"))
-        forwarded = total - pending
-        summaries.append({
-            "integration_id": integration_id,
-            "total": total,
-            "pending": pending,
-            "forwarded": forwarded,
-        })
-    return summaries
-
-
-def get_pending_inventory(integration_id: str) -> list:
-    """Get items where forwarded dict is empty."""
-    config = load_config()
-    items = config.get("inventory", {}).get(integration_id, [])
-    return [i for i in items if not i.get("forwarded")]
-
-
-def mark_forwarded(integration_id: str, item_id: str, poster_id: str, message_id: int) -> dict | None:
-    """Mark an inventory item as forwarded. Returns updated item or None if not found."""
-    with mutate_config() as config:
-        items = config.get("inventory", {}).get(integration_id, [])
-        for item in items:
-            if item.get("id") == item_id:
-                item["forwarded"] = {
-                    "poster_id": poster_id,
-                    "message_id": message_id,
-                    "forwarded_at": _now(),
-                }
-                return item
-        return None
-
-
-def remove_inventory_item(integration_id: str, item_id: str) -> bool:
-    """Remove an inventory item. Returns True if it existed."""
-    with mutate_config() as config:
-        items = config.get("inventory", {}).get(integration_id, [])
-        for idx, item in enumerate(items):
-            if item.get("id") == item_id:
-                items.pop(idx)
-                return True
-        return False
-
-
-def clear_all_inventory() -> int:
-    """Wipe ALL inventory across all pages. Returns total items removed."""
-    with mutate_config() as config:
-        inventory = config.get("inventory", {})
-        total = sum(len(items) for items in inventory.values())
-        config["inventory"] = {}
-        return total
-
-
-def clear_scan_inventory() -> int:
-    """Remove only inventory items added by scan (source='scan'). Returns count removed."""
-    with mutate_config() as config:
-        inventory = config.get("inventory", {})
-        removed = 0
-        for integration_id in list(inventory.keys()):
-            items = inventory[integration_id]
-            before = len(items)
-            inventory[integration_id] = [i for i in items if i.get("source") != "scan"]
-            removed += before - len(inventory[integration_id])
-            if not inventory[integration_id]:
-                del inventory[integration_id]
-        return removed
-
-
-# ---------------------------------------------------------------------------
 # Sounds
 # ---------------------------------------------------------------------------
 
@@ -595,40 +395,6 @@ def update_sound(sound_id: str, url: str | None = None, label: str | None = None
                     sound["label"] = label
                 return sound
         return None
-
-
-# ---------------------------------------------------------------------------
-# Schedule
-# ---------------------------------------------------------------------------
-
-def get_schedule() -> dict:
-    """Return the schedule settings."""
-    config = load_config()
-    return config.get("schedule", _empty_config()["schedule"])
-
-
-def schedule_now() -> datetime:
-    """Return the current time in the configured forwarding schedule timezone."""
-    return datetime.now(ZoneInfo(get_schedule().get("timezone", "America/New_York")))
-
-
-def set_schedule(enabled: bool | None = None, forward_time: str | None = None, timezone: str | None = None) -> dict:
-    """Update schedule fields (only provided ones). Returns updated schedule."""
-    with mutate_config() as config:
-        schedule = config.setdefault("schedule", _empty_config()["schedule"])
-        if enabled is not None:
-            schedule["enabled"] = enabled
-        if forward_time is not None:
-            schedule["forward_time"] = forward_time
-        if timezone is not None:
-            schedule["timezone"] = timezone
-        return schedule
-
-
-def set_last_run(timestamp: str) -> None:
-    """Record when the schedule last ran."""
-    with mutate_config() as config:
-        config.setdefault("schedule", _empty_config()["schedule"])["last_run"] = timestamp
 
 
 # ---------------------------------------------------------------------------
@@ -737,6 +503,22 @@ def resolve_playlist_sounds(integration_id: str, active_only: bool = True) -> li
             continue
         out.append(sound)
     return out
+
+
+def schedule_now() -> datetime:
+    """Return the current time in the legacy schedule timezone.
+
+    Sound-assignment dates use this clock. A missing schedule, or one without
+    a timezone, falls back to America/New_York. Other schedule fields do not
+    drive sending; fresh configs do not create a schedule.
+    """
+    schedule = load_config().get("schedule")
+    timezone = "America/New_York"
+    if isinstance(schedule, dict):
+        raw = schedule.get("timezone", timezone)
+        if isinstance(raw, str) and raw.strip():
+            timezone = raw
+    return datetime.now(ZoneInfo(timezone))
 
 
 def build_poster_message(poster_id: str, page_name_lookup: dict[str, str]) -> dict:

@@ -581,8 +581,6 @@ export interface PipelineHealth {
   integration_id: string;
   drive_count: number;
   drive_target: number;
-  telegram_topic_present: boolean;
-  telegram_topic_name: string | null;
   cookie_status: string;
   has_email_alias: boolean;
   has_drive_folder: boolean;
@@ -606,14 +604,6 @@ export interface PipelineWorkspace {
     target: number;
     error?: string;
   };
-  telegram: {
-    topic_present: boolean;
-    topic_id: number | null;
-    topic_name: string | null;
-    poster_id: string | null;
-    poster_name: string | null;
-    chat_id: number | null;
-  };
   cookie_status: string;
 }
 
@@ -635,38 +625,13 @@ export interface RosterSyncResponse {
   pages: RosterPage[];
 }
 
-// ── Assign to Pages ──────────────────────────────────────────────────────
-
-export interface RosterPageWithStaging extends RosterPage {
-  has_staging_topic: boolean;
-  staging_topic_name: string | null;
-}
-
-export interface AssignBatchPageResult {
-  integration_id: string;
-  page_name: string;
-  files: string[];
-  sent: number;
-  errors: string[];
-}
-
-export interface AssignBatchResponse {
-  total: number;
-  pages_used: number;
-  assignments: AssignBatchPageResult[];
-  batch_id: string;
-}
-
 // ── Telegram ─────────────────────────────────────────────────────────────
 
 export interface TelegramStatus {
   bot_configured: boolean;
   bot_running: boolean;
   bot_username: string | null;
-  staging_group: TelegramStagingGroup | null;
   poster_count: number;
-  total_inventory: number;
-  schedule: TelegramSchedule;
   notion_configured: boolean;
   campaign_hub_configured: boolean;
 }
@@ -678,50 +643,14 @@ export interface NotionSyncResult {
   errors: string[];
 }
 
-export interface TelegramStagingGroup {
-  chat_id: number | null;
-  name: string | null;
-  topic_count: number;
-  topics: Record<string, TelegramTopicInfo>;
-}
-
-export interface TelegramTopicInfo {
-  topic_id: number;
-  topic_name: string;
-  inventory_total?: number;
-  inventory_pending?: number;
-  inventory_forwarded?: number;
-}
-
 export interface TelegramPoster {
   poster_id: string;
   name: string;
   chat_id: number;
   page_ids: string[];
-  topics: Record<string, { topic_id: number; topic_name: string }>;
   sounds_topic_id: number | null;
   added_at: string;
   updated_at: string;
-}
-
-export interface TelegramInventoryItem {
-  id: string;
-  message_id: number;
-  media_type: string;
-  file_name: string;
-  file_id: string;
-  caption: string | null;
-  source: 'api' | 'manual';
-  added_at: string;
-  forwarded: Record<string, { poster_id: string; message_id: number; forwarded_at: string }>;
-}
-
-export interface TelegramInventorySummary {
-  integration_id: string;
-  page_name: string;
-  total: number;
-  pending: number;
-  forwarded: number;
 }
 
 export interface TelegramSound {
@@ -730,19 +659,6 @@ export interface TelegramSound {
   label: string;
   added_at: string;
   active: boolean;
-}
-
-export interface TelegramSchedule {
-  enabled: boolean;
-  forward_time: string;
-  timezone: string;
-  last_run: string | null;
-}
-
-export interface TelegramBatchResult {
-  posters_notified: number;
-  videos_forwarded: number;
-  sounds_sent: number;
 }
 
 // ── Email Routing ──────────────────────────────────────────────────────────

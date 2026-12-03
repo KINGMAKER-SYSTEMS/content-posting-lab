@@ -589,7 +589,7 @@
   signals there; do not expose exact paid-generation budget, spend, or reset
   details from that endpoint.
   `/api/telegram/*` needs the key like every other `/api/` route: the bot
-  long-polls, so there is no webhook route to exempt. The UI sends the key
+  is send-only and has no webhook route to exempt. The UI sends the key
   through `frontend/src/lib/api.ts` (`fetchApi` / `withApiKey`).
   Mini App agent queue routes additionally require a nonblank server-owned
   `MINIAPP_AGENT_KEY` and matching `X-Agent-Key`; an unset key returns 503,
@@ -678,13 +678,18 @@
   The Uploads tab shows held records in their own section with the reconciliation
   reason and no cancel/retry actions; held records suppress the empty-queue invitation.
   Other valid jobs remain processable while those source rows are retained.
-- `POST /api/telegram/send` delivers only a media file whose real path is under
-  `projects/<project>/<videos|clips|burned|recreate|slideshow-images>/` or the
-  legacy `output`/`burn_output` dirs. The volume root beside those dirs holds
-  the roster, cookies and Telegram config and is never sendable.
-  `/send-batch` and `/assign-batch` take one batch-dir segment and skip files
-  that resolve outside it. `routers/video.py` accepts `project` only as one
-  directory name under the projects root and checks containment on real paths.
+- Telegram uses the main `TELEGRAM_BOT_TOKEN` session only for personalized
+  sound-assignment messages and optional creation of a missing Campaign Sounds
+  topic. It never polls, forwards, sends media, deletes messages or page topics,
+  or runs a forwarding scheduler. Existing config retains its poster, sound and
+  playlist data. Obsolete staging and inventory keys are ignored. A legacy
+  `schedule.timezone` still dates sound-assignment messages, falling back to
+  America/New_York when the key or the zone is missing; other schedule fields
+  are ignored, and a new config does not create a schedule.
+  `services/sound_sync.py` independently refreshes the sound library from Hub
+  and Notion. Telegram routes retain API-key protection.
+- `routers/video.py` accepts `project` only as one directory name under the
+  projects root and checks containment on real paths.
 - Path containment uses `services.fsutil.is_within` (real paths, component-wise),
   never a string prefix: project `p` is a string prefix of
   `projects/page_roster.json`. `/api/burn/overlay` also takes `batchId` as one

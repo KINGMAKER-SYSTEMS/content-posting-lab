@@ -212,8 +212,6 @@ async def lifespan(app: FastAPI):
     from telegram_bot import (
         start_bot as start_tg_bot,
         stop_bot as stop_tg_bot,
-        start_sounds_bot,
-        stop_sounds_bot,
     )
 
     try:
@@ -232,15 +230,8 @@ async def lifespan(app: FastAPI):
     else:
         log.info("telegram bot: no token configured")
 
-    # Start sounds bot (independent of main bot — send-only)
-    try:
-        started = await start_sounds_bot()
-        if started:
-            log.info("sounds bot: started")
-        else:
-            log.info("sounds bot: not configured (SOUNDS_BOT_TOKEN missing)")
-    except Exception as e:
-        log.error("sounds bot: failed (%s)", e)
+    from services.sound_sync import start_sound_sync, stop_sound_sync
+    sound_sync_task = start_sound_sync()
 
     post_render_jobs = start_post_render_workers()
     from routers.control_plane import start_compaction_scheduler
@@ -268,13 +259,11 @@ async def lifespan(app: FastAPI):
         if post_render_jobs is not None:
             post_render_jobs.stop()
 
+        await stop_sound_sync(sound_sync_task)
+
         # Stop Telegram bot
         try:
             await stop_tg_bot()
-        except Exception:
-            pass
-        try:
-            await stop_sounds_bot()
         except Exception:
             pass
         log.info("Content Posting Lab shutting down...")
@@ -308,7 +297,7 @@ _APP_API_KEY = os.getenv("APP_API_KEY")
 # /api/miniapp/* verifies Telegram initData (HMAC over the bot token).
 # /api/local-worker/* requires X-Worker-Key matching LOCAL_WORKER_KEY (503 unset).
 # /api/telegram/* is NOT exempt: the bot long-polls (no webhook route), and the
-# router can replace the bot token, repoint the staging group and send files.
+# router can configure the bot and send sound assignments.
 _AUTH_SKIP = ("/api/health", "/api/miniapp/", "/api/local-worker/")
 
 

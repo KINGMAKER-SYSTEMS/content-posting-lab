@@ -179,8 +179,6 @@ def test_real_application_lifespan_repairs_before_workers_or_keeps_serving_witho
     monkeypatch.setattr(app_module, "_refresh_tool_status", nothing)
     monkeypatch.setattr(app_module, "_log_startup_validation", lambda *_: None)
     monkeypatch.setattr(telegram, "get_bot_token", lambda: None)
-    monkeypatch.setattr(telegram_bot, "start_sounds_bot", nothing)
-    monkeypatch.setattr(telegram_bot, "stop_sounds_bot", nothing)
     monkeypatch.setattr(telegram_bot, "stop_bot", nothing)
     monkeypatch.setattr(cp, "start_compaction_scheduler", lambda: None)
     monkeypatch.setattr(cp, "stop_compaction_scheduler", lambda: None)
