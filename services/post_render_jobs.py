@@ -1780,6 +1780,41 @@ class PostRenderJobs:
         except sqlite3.IntegrityError as error:
             raise RenderJobError("duplicate_output") from error
 
+    def readmit_pool_jobs(self, limit: int = 200) -> int:
+        """Re-decide jobs parked as regeneration_needed / source_treatment_provenance_missing
+        under the pool authority as it is NOW (the page list or a stored Worker
+        attestation). enqueue() decides once; a repeat of the same key returns the
+        stored row, so without this sweep a job parked one minute before its page
+        was listed stayed parked for good (Miles of Memories 11-27 -> 12-03: the
+        Worker kept the same key, polled four times, failed the slot by name, and
+        swapped to a new clip that was refused the same way). The gate is applied
+        again in full: a page that is neither listed nor attested stays parked, and
+        a job owned by a source repair is never touched."""
+        readmitted = 0
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT * FROM jobs WHERE state='regeneration_needed' AND error_code='source_treatment_provenance_missing' "
+                "ORDER BY CASE WHEN planned_at_ms IS NULL THEN 1 ELSE 0 END, planned_at_ms, created_at_ms LIMIT ?",
+                (limit,)).fetchall()
+            now = self.clock_ms()
+            for row in rows:
+                if slot_source.pending_command(row) is not None or slot_source.completed_envelope(row) is not None:
+                    continue
+                try:
+                    submission = RenderJobSubmission.model_validate_json(row["submission_json"])
+                except ValueError:
+                    continue
+                if not pool_supplied_submission(submission):
+                    continue
+                changed = db.execute(
+                    "UPDATE jobs SET state='queued',available_at_ms=?,updated_at_ms=?,error_code=NULL "
+                    "WHERE id=? AND state='regeneration_needed' AND error_code='source_treatment_provenance_missing'",
+                    (now, now, row["id"])).rowcount
+                if changed:
+                    readmitted += 1
+                    log.info("post render readmitted parked pool job=%s page=%s", row["id"], submission.request.page_id)
+        return readmitted
+
     def run_one(self) -> bool:
         self._gc()
         permit = next((lock for index in range(self.worker_count) if (lock := _locked(self.root / "locks" / f"worker-{index}.lock")) is not None), None)
@@ -1788,6 +1823,7 @@ class PostRenderJobs:
         with permit:
             if not self._has_workspace_capacity():
                 return False
+            self.readmit_pool_jobs()
             with self._db() as db:
                 # Running rows (restart recovery) stay at least as prioritized as before by
                 # always sorting ahead of queued rows. Among the rest, earliest planned
