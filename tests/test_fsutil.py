@@ -229,17 +229,32 @@ def test_recreate_uses_safe_rmtree():
 
 
 def test_pipeline_forward_uses_safe_helpers():
-    """Regression: the R2-download-forward finally block in routers.pipeline must
-    scrub its tmp file + dir via the shared helpers, not the bare
-    ``try: tmp_path.unlink(missing_ok=True); tmp_dir.rmdir() / except
-    Exception: pass`` block that safe_unlink/safe_rmtree were created to
-    replace (so an orphaned tmp dir is logged, not silently swallowed)."""
+    """The R2-download-forward handler left with the Telegram forwarding
+    subsystem, so routers.pipeline no longer keeps a temp file or directory.
+
+    The bare ``tmp_path.unlink(missing_ok=True)`` / ``tmp_dir.rmdir()`` cleanup
+    that safe_unlink/safe_rmtree replaced must not come back. Restoring
+    ``forward_r2_to_topic``, the ``pipeline_fwd_`` temp prefix, or the
+    ``/forward-to-topic`` route requires both helpers, so an orphaned tmp dir
+    is logged instead of swallowed."""
     import routers.pipeline as pipeline
 
     src = Path(pipeline.__file__).read_text()
-    # The bare patterns are gone...
     assert ".unlink(missing_ok=True)" not in src
     assert ".rmdir()" not in src
-    # ...replaced by the shared logging helpers.
-    assert "safe_unlink(tmp_path)" in src
-    assert "safe_rmtree(tmp_dir)" in src
+
+    tree = ast.parse(src)
+    names = {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    restored = (
+        "forward_r2_to_topic" in names
+        or "pipeline_fwd_" in src
+        or "forward-to-topic" in src
+        or "ForwardToTopicRequest" in src
+    )
+    if restored:
+        assert "safe_unlink(tmp_path)" in src
+        assert "safe_rmtree(tmp_dir)" in src

@@ -2,12 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowLeftIcon,
-  CheckCircleIcon,
   CloudArrowUpIcon,
   EnvelopeSimpleIcon,
   FolderIcon,
   HashIcon,
-  PaperPlaneTiltIcon,
   WarningIcon,
   ArrowsClockwiseIcon,
 } from '@phosphor-icons/react';
@@ -15,7 +13,7 @@ import { fetchApiResponse } from '../lib/api';
 import { useWorkflowStore } from '../stores/workflowStore';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import type { PipelineWorkspace, WorkspaceR2Object } from '../types/api';
+import type { PipelineWorkspace } from '../types/api';
 import { PASSWORD_HIDDEN_LABEL, ROSTER_HIDDEN_LABEL, rosterEmailHidden } from '@/lib/rosterRedaction';
 
 export function PipelineWorkspacePage() {
@@ -32,7 +30,6 @@ export function PipelineWorkspacePage() {
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<{ name: string; pct: number } | null>(null);
-  const [forwarding, setForwarding] = useState<string | null>(null);
 
   const fetchWorkspace = useCallback(async () => {
     if (!integrationId) return;
@@ -107,30 +104,6 @@ export function PipelineWorkspacePage() {
     }
   }, [integrationId, addNotification, fetchWorkspace]);
 
-  const handleForward = useCallback(async (obj: WorkspaceR2Object) => {
-    if (!integrationId) return;
-    setForwarding(obj.key);
-    try {
-      const resp = await fetchApiResponse(
-        `/api/pipeline/${encodeURIComponent(integrationId)}/forward-to-topic`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ r2_key: obj.key }),
-        },
-      );
-      if (!resp.ok) {
-        const text = await resp.text();
-        throw new Error(text || `Forward failed (${resp.status})`);
-      }
-      addNotification('success', `Forwarded ${obj.filename} to telegram`);
-    } catch (err) {
-      addNotification('error', err instanceof Error ? err.message : 'Forward failed');
-    } finally {
-      setForwarding(null);
-    }
-  }, [integrationId, addNotification]);
-
   const onFilePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     files.forEach((f) => void handleUpload(f));
@@ -155,7 +128,7 @@ export function PipelineWorkspacePage() {
     );
   }
 
-  const { page, r2: r2State, telegram, cookie_status } = workspace;
+  const { page, r2: r2State, cookie_status } = workspace;
   const progressPct = Math.min(100, Math.round((r2State.object_count / r2State.target) * 100));
 
   return (
@@ -203,30 +176,6 @@ export function PipelineWorkspacePage() {
           <div className="text-[10px] text-muted-foreground">pw: <span className="italic">{PASSWORD_HIDDEN_LABEL}</span></div>
         </div>
 
-        {/* Telegram card */}
-        <div className="rounded-md border border-border bg-card p-3 space-y-1">
-          <div className="text-xs font-bold uppercase tracking-wide text-muted-foreground flex items-center gap-1">
-            <PaperPlaneTiltIcon size={11} weight="bold" />
-            Telegram
-          </div>
-          {telegram.topic_present ? (
-            <>
-              <div className="text-xs flex items-center gap-1">
-                <Badge variant="success" className="text-[9px]">Live</Badge>
-                <span className="truncate">{telegram.topic_name}</span>
-              </div>
-              <div className="text-[10px] text-muted-foreground truncate">
-                Poster: {telegram.poster_name}
-              </div>
-            </>
-          ) : (
-            <div className="text-xs text-muted-foreground">
-              <Badge variant="warning" className="text-[9px] mr-1">No topic</Badge>
-              {telegram.poster_name ? `Poster: ${telegram.poster_name}` : 'No poster assigned'}
-            </div>
-          )}
-        </div>
-
         {/* R2 / Cookie card */}
         <div className="rounded-md border border-border bg-card p-3 space-y-1">
           <div className="text-xs font-bold uppercase tracking-wide text-muted-foreground flex items-center gap-1">
@@ -252,9 +201,6 @@ export function PipelineWorkspacePage() {
           <div>
             <div className="text-sm font-bold">
               Content progress: {r2State.object_count} / {r2State.target}
-            </div>
-            <div className="text-xs text-muted-foreground">
-              Upload videos here. Each one lands in R2 → click "Send to Topic" to forward to {telegram.topic_name || 'the poster\'s telegram'}.
             </div>
           </div>
           <Button
@@ -303,12 +249,6 @@ export function PipelineWorkspacePage() {
             No R2 prefix on this page — re-run setup
           </div>
         )}
-        {!telegram.topic_present && (
-          <div className="text-xs text-warning flex items-center gap-1">
-            <WarningIcon size={12} weight="bold" />
-            No telegram topic — re-run setup so videos can be forwarded
-          </div>
-        )}
       </div>
 
       {/* ── R2 file list ───────────────────────────────────── */}
@@ -329,12 +269,10 @@ export function PipelineWorkspacePage() {
                 <th className="text-left px-3 py-2 font-bold">Filename</th>
                 <th className="text-left px-3 py-2 font-bold w-20">Size</th>
                 <th className="text-left px-3 py-2 font-bold w-32">Uploaded</th>
-                <th className="text-right px-3 py-2 font-bold w-32">Action</th>
               </tr>
             </thead>
             <tbody>
               {r2State.objects.map((obj) => {
-                const isForwarding = forwarding === obj.key;
                 return (
                   <tr key={obj.key} className="border-t border-border hover:bg-muted/20">
                     <td className="px-3 py-2 font-mono text-xs truncate max-w-[400px]" title={obj.filename}>
@@ -345,24 +283,6 @@ export function PipelineWorkspacePage() {
                     </td>
                     <td className="px-3 py-2 text-xs text-muted-foreground">
                       {obj.last_modified ? new Date(obj.last_modified).toLocaleDateString() : '—'}
-                    </td>
-                    <td className="px-3 py-2 text-right">
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        className="text-[11px] h-7"
-                        onClick={() => void handleForward(obj)}
-                        disabled={isForwarding || !telegram.topic_present}
-                      >
-                        {isForwarding ? (
-                          <>...</>
-                        ) : (
-                          <>
-                            <PaperPlaneTiltIcon size={11} weight="bold" className="mr-1" />
-                            Send to Topic
-                          </>
-                        )}
-                      </Button>
                     </td>
                   </tr>
                 );
@@ -384,12 +304,6 @@ export function PipelineWorkspacePage() {
             <HashIcon size={11} weight="bold" />
             Open in Notion
           </a>
-        )}
-        {telegram.poster_id && (
-          <span className="flex items-center gap-1">
-            <CheckCircleIcon size={11} weight="bold" className="text-success" />
-            Forwarding to {telegram.poster_name}
-          </span>
         )}
       </div>
     </div>

@@ -914,7 +914,6 @@ def test_workspace_degrades_when_r2_unconfigured_and_no_poster(monkeypatch):
     ws = _run(pipeline.get_workspace("acct:x"))
     assert ws["r2"]["configured"] is False
     assert ws["r2"]["object_count"] == 0
-    assert ws["telegram"]["topic_present"] is False
     assert ws["telegram"]["poster_id"] is None
     # cookie lookup threw -> stays at the default "missing", never propagates
     assert ws["cookie_status"] == "missing"
@@ -959,8 +958,7 @@ def test_workspace_includes_poster_topic_when_resolved(monkeypatch):
     ws = _run(pipeline.get_workspace("acct:x"))
     assert ws["r2"]["object_count"] == 2
     assert ws["telegram"]["poster_id"] == "p1"
-    assert ws["telegram"]["topic_present"] is True
-    assert ws["telegram"]["topic_id"] == 42
+    assert "topic_id" not in ws["telegram"]
 
 
 # ── presign_upload ───────────────────────────────────────────────────────────
@@ -1015,75 +1013,6 @@ def test_presign_happy_sanitizes_filename_and_returns_url(monkeypatch):
     assert out["url"].startswith("https://r2/")
 
 
-# ── forward_r2_to_topic ──────────────────────────────────────────────────────
-# Streams an R2 object to the poster's Telegram topic. The interesting failure
-# modes the ticket calls out: page missing (404), R2 unconfigured (503), no
-# poster resolved (400), no telegram topic (400), R2 object missing (404).
-
-
-def test_forward_404_when_page_missing(monkeypatch):
-    monkeypatch.setattr(pipeline, "get_page", lambda iid: None)
-    req = pipeline.ForwardToTopicRequest(r2_key="k")
-    with pytest.raises(HTTPException) as ei:
-        _run(pipeline.forward_r2_to_topic("acct:ghost", req))
-    assert ei.value.status_code == 404
-
-
-def test_forward_503_when_r2_unconfigured(monkeypatch):
-    monkeypatch.setattr(pipeline, "get_page", lambda iid: {"name": "P"})
-    monkeypatch.setattr(pipeline.r2, "is_configured", lambda: False)
-    req = pipeline.ForwardToTopicRequest(r2_key="k")
-    with pytest.raises(HTTPException) as ei:
-        _run(pipeline.forward_r2_to_topic("acct:x", req))
-    assert ei.value.status_code == 503
-
-
-def test_forward_400_when_no_poster(monkeypatch):
-    monkeypatch.setattr(pipeline, "get_page", lambda iid: {"name": "P", "poster_name": ""})
-    monkeypatch.setattr(pipeline.r2, "is_configured", lambda: True)
-    monkeypatch.setattr(pipeline, "resolve_poster_for_page", lambda p: None)
-    req = pipeline.ForwardToTopicRequest(r2_key="k")
-    with pytest.raises(HTTPException) as ei:
-        _run(pipeline.forward_r2_to_topic("acct:x", req))
-    assert ei.value.status_code == 400
-    assert "no poster" in ei.value.detail.lower()
-
-
-def test_forward_400_when_no_telegram_topic(monkeypatch):
-    """Poster resolved but has no topic for this page (setup never created
-    one) — must 400, never attempt a send."""
-    monkeypatch.setattr(pipeline, "get_page", lambda iid: {"name": "P"})
-    monkeypatch.setattr(pipeline.r2, "is_configured", lambda: True)
-    monkeypatch.setattr(
-        pipeline,
-        "resolve_poster_for_page",
-        lambda p: {"chat_id": -100, "topics": {}},
-    )
-    req = pipeline.ForwardToTopicRequest(r2_key="k")
-    with pytest.raises(HTTPException) as ei:
-        _run(pipeline.forward_r2_to_topic("acct:x", req))
-    assert ei.value.status_code == 400
-    assert "no telegram topic" in ei.value.detail.lower()
-
-
-def test_forward_404_when_r2_object_missing(monkeypatch):
-    """All routing resolves, but the R2 key the caller passed doesn't exist —
-    head() returns None and we 404 the object before downloading anything."""
-    monkeypatch.setattr(pipeline, "get_page", lambda iid: {"name": "P"})
-    monkeypatch.setattr(pipeline.r2, "is_configured", lambda: True)
-    monkeypatch.setattr(
-        pipeline,
-        "resolve_poster_for_page",
-        lambda p: {"chat_id": -100, "topics": {"acct:x": {"topic_id": 7}}},
-    )
-    monkeypatch.setattr(pipeline.r2, "head", lambda key: None)
-    req = pipeline.ForwardToTopicRequest(r2_key="missing.mp4")
-    with pytest.raises(HTTPException) as ei:
-        _run(pipeline.forward_r2_to_topic("acct:x", req))
-    assert ei.value.status_code == 404
-    assert "r2 object not found" in ei.value.detail.lower()
-
-
 # ── page_health ──────────────────────────────────────────────────────────────
 # Derived dashboard metrics. Like the workspace, every external call is
 # best-effort: an R2 count failure or a cookie-status throw must be swallowed
@@ -1119,7 +1048,7 @@ def test_health_swallows_r2_and_cookie_errors(monkeypatch):
     assert h["r2_count"] == 0
     assert h["cookie_status"] == "missing"
     assert h["has_r2_prefix"] is True
-    assert h["telegram_topic_present"] is False
+    assert "telegram_topic_present" not in h
 
 
 def test_health_reports_counts_and_topic(monkeypatch):
@@ -1136,8 +1065,7 @@ def test_health_reports_counts_and_topic(monkeypatch):
 
     h = _run(pipeline.page_health("acct:x"))
     assert h["r2_count"] == 37
-    assert h["telegram_topic_present"] is True
-    assert h["telegram_topic_name"] == "My Topic"
+    assert "telegram_topic_present" not in h
     assert h["has_email_alias"] is True
     assert h["cookie_status"] == "valid"
 

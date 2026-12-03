@@ -5,17 +5,9 @@ import { Card, CardContent } from '@/components/ui/card';
 import type {
   TelegramStatus,
   TelegramSound,
-  TelegramBatchResult,
   EmailStatusResponse,
   UploadQueueStats,
 } from '@/types/api';
-
-const US_TIMEZONES = [
-  'America/New_York',
-  'America/Chicago',
-  'America/Denver',
-  'America/Los_Angeles',
-] as const;
 
 export interface StatusBarProps {
   // Bot config
@@ -27,19 +19,6 @@ export interface StatusBarProps {
 
   // Services
   emailStatus: EmailStatusResponse | null;
-
-  // Schedule
-  scheduleEnabled: boolean;
-  onScheduleEnabledChange: (v: boolean) => void;
-  forwardTime: string;
-  onForwardTimeChange: (v: string) => void;
-  timezone: string;
-  onTimezoneChange: (v: string) => void;
-  onSaveSchedule: () => void;
-  onRunBatch: () => void;
-  batchRunning: boolean;
-  batchResult: TelegramBatchResult | null;
-  lastRun: string | null;
 
   // Quick stats
   pageCount: number;
@@ -54,17 +33,6 @@ export function StatusBar({
   onSaveToken,
   onClearToken,
   emailStatus,
-  scheduleEnabled,
-  onScheduleEnabledChange,
-  forwardTime,
-  onForwardTimeChange,
-  timezone,
-  onTimezoneChange,
-  onSaveSchedule,
-  onRunBatch,
-  batchRunning,
-  batchResult,
-  lastRun,
   pageCount,
   sounds,
   uploadStats,
@@ -72,7 +40,7 @@ export function StatusBar({
   const activeSounds = sounds.filter((s) => s.active).length;
 
   return (
-    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
       {/* Card 1: Bot Status */}
       <Card>
         <CardContent className="space-y-3 p-4">
@@ -125,75 +93,6 @@ export function StatusBar({
             )}
             {emailStatus?.configured && (
               <Badge variant="info">{emailStatus.domain}</Badge>
-            )}
-          </div>
-          {status?.staging_group?.chat_id && (
-            <div className="flex items-center gap-2">
-              <Badge variant="success">Storage</Badge>
-              <span className="truncate text-xs text-muted-foreground">
-                {status.staging_group.name ?? `Chat ${status.staging_group.chat_id}`}
-              </span>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Card 3: Schedule & Batch */}
-      <Card>
-        <CardContent className="space-y-3 p-4">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Schedule</p>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={scheduleEnabled}
-              onClick={() => onScheduleEnabledChange(!scheduleEnabled)}
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-border transition-colors ${
-                scheduleEnabled ? 'bg-primary' : 'bg-muted'
-              }`}
-            >
-              <span
-                className={`pointer-events-none inline-block h-3 w-3 translate-y-[1px] rounded-full bg-white shadow-sm transition-transform ${
-                  scheduleEnabled ? 'translate-x-4' : 'translate-x-0.5'
-                }`}
-              />
-            </button>
-          </div>
-          <div className="flex items-center gap-2">
-            <Input
-              type="time"
-              value={forwardTime}
-              onChange={(e) => onForwardTimeChange(e.target.value)}
-              className="h-7 w-24 text-xs"
-            />
-            <select
-              value={timezone}
-              onChange={(e) => onTimezoneChange(e.target.value)}
-              className="h-7 rounded-md border border-border bg-card px-2 text-xs text-foreground"
-            >
-              {US_TIMEZONES.map((tz) => (
-                <option key={tz} value={tz}>
-                  {tz.replace('America/', '').replace('_', ' ')}
-                </option>
-              ))}
-            </select>
-            <Button variant="outline" size="xs" onClick={onSaveSchedule}>
-              Save
-            </Button>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button size="xs" onClick={onRunBatch} disabled={batchRunning}>
-              {batchRunning ? 'Running...' : 'Run Batch'}
-            </Button>
-            {batchResult && (
-              <span className="text-[10px] text-muted-foreground">
-                {batchResult.videos_forwarded}v / {batchResult.sounds_sent}s / {batchResult.posters_notified}p
-              </span>
-            )}
-            {!batchResult && lastRun && (
-              <span className="text-[10px] text-muted-foreground">
-                Last: {new Date(lastRun).toLocaleString()}
-              </span>
             )}
           </div>
         </CardContent>

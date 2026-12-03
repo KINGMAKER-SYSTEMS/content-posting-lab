@@ -2160,3 +2160,65 @@ Verification:
 - CI defines no formatter or lint check for these Markdown files. No new
   behavior, dependency changes, full suite, push, PR edits or workflow changes.
 _________________________________________________________________________________
+
+time: [05:29] [02-12-26]
+agent: [codex] [codex]
+worktree: [factory/39-strip-staging-group-forwarding-s-ae89bd]
+type: [refactor]: Strip Telegram staging and forwarding
+area: [backend]: Send-only sound assignments
+
+Removed the staging, inventory, forwarding, page-topic and batch paths and their UI; sound assignments use the main send-only bot. Legacy config keys are retained and ignored, and sound-library refresh runs independently. Focused backend tests passed, as did the frontend build and 56 frontend unit tests. Full-suite and Playwright execution hit sandbox EPERM when binding loopback ports; no Railway configuration or live sends were changed.
+_________________________________________________________________________________
+
+## 2026-12-03 — Factory #513 conflict resolution
+
+agent: grok (grok grok-4.7) on studio
+worktree: factory/39-strip-staging-group-forwarding-s-ae89bd
+run: content-posting-lab-513-713dd4 attempt 3
+
+Resolved the merge of the staging-strip onto current main. Kept the removal of
+staging, forwarding, inventory, page topics, batch sends and the sounds bot.
+Kept main's API-key fetches (`fetchApiResponse`) and the schedule-timezone
+date on sound-assignment messages. A missing zone still falls back to
+America/New_York. Left `tests/test_migrate_abn_assets.py` deleted with the
+ABN pipeline. No Railway settings, push or live send.
+
+Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_sound_assignments_send.py tests/test_telegram_api.py tests/test_telegram_auth_and_send_confinement.py tests/test_telegram_bot_safety.py tests/test_telegram_config_locking.py tests/test_telegram_assign_pages.py tests/test_telegram_reset_defaults_locking.py tests/test_telegram_startup_unavailable.py tests/test_router_atomic_writes.py` — 136 passed, 1 warning in 8.60s. `npx tsc -b` in frontend passed. `npx vitest run src/pages/distribution/TelegramTab.test.tsx` — 2 passed. CI has no Python formatter or lint step. Full suite not run.
+_________________________________________________________________________________
+
+## 2026-12-03 — Factory #513 CI: retired pipeline forward cleanup
+
+agent: grok (grok grok-4.7) on studio
+worktree: factory/39-strip-staging-group-forwarding-s-ae89bd
+run: content-posting-lab-513-713dd4 attempt 4
+
+The regression gate's only new failure was
+`tests/test_fsutil.py::test_pipeline_forward_uses_safe_helpers`. That check
+still required `safe_unlink(tmp_path)` and `safe_rmtree(tmp_dir)` inside
+`routers/pipeline.py` after `forward_r2_to_topic` was removed with the
+Telegram forwarding subsystem. The test now keeps the ban on bare
+`.unlink(missing_ok=True)` and `.rmdir()`, and requires those helpers only if
+the handler, its `pipeline_fwd_` temp prefix, or the `/forward-to-topic` route
+comes back. The other CI failures stay on the known-failure list (Christmas
+catalog classification, the unused-provider lookup, the upload symlink case,
+and the flaky capability snapshot prefix). No production code, CI workflow, or
+known-failure allowance changed.
+
+Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_fsutil.py tests/test_telegram_auth_and_send_confinement.py::test_retired_telegram_operations_are_unavailable tests/test_generation_moderation_retry.py::test_the_people_family_list_covers_the_whole_catalog 'tests/test_generation_moderation_retry.py::test_every_real_catalog_prompt_gets_person_wording_only_if_its_family_depicts_people[christmas_pov.v1.json-christmas-pov]' tests/test_dossier_ingredients.py::test_selected_version_ignores_an_unselected_model_option tests/test_upload_api.py::test_provider_receives_staged_original_bytes_not_retargeted_symlink tests/test_capability_job_snapshot_perf.py::test_capabilities_p95_p99_under_concurrent_writes tests/test_capability_job_snapshot_perf.py::test_capabilities_p95_p99_with_external_changes` — 34 passed, 3 failed, 1 warning in 8.86s. The 3 failures are the known Christmas catalog and unused-provider cases already listed in `tests/ci-known-failures.txt`. `tests/test_fsutil.py` passed, including `test_pipeline_forward_uses_safe_helpers`. The upload symlink case and both capability snapshot cases passed in this run. CI defines no Python formatter or lint step. Full suite not run.
+_________________________________________________________________________________
+
+## 2026-12-03 — Factory #513 CLAUDE.md conflict resolution
+
+agent: grok (grok grok-4.7) on studio
+worktree: factory/39-strip-staging-group-forwarding-s-ae89bd
+run: content-posting-lab-513-713dd4 attempt 5
+
+Resolved the three `CLAUDE.md` conflicts left after main moved ahead of the
+staging-strip. Kept main's page-roster wording and the current router prefix
+map (Control Plane, local worker, pages, pipeline). Kept this PR's removal of
+staging, forwarding, schedule and inventory from the Telegram config, router
+and distribution-tab descriptions, including sounds and playlists. No conflict
+markers remain. No production code, dependency, or workflow change.
+
+Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_no_production_host_guard.py::test_non_python_files_name_production_urls_only_when_allowlisted tests/test_setup_sh.py::test_repos_own_docs_match_script_start_command` — 2 passed, 1 warning in 0.24s. `git diff --check` on `CLAUDE.md` passed. CI defines no formatter or lint step for these Markdown files. Full suite not run.
+_________________________________________________________________________________

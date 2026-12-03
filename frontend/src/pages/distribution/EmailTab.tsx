@@ -36,7 +36,7 @@ export interface EmailTabProps {
   onDeleteEmailAlias: (page: RosterPage) => void;
 
   assignChainLoading: string | null;
-  onAssignPosterAndSync: (page: RosterPage, posterId: string) => void;
+  onAssignPoster: (page: RosterPage, posterId: string) => void;
 
   // Notion sync
   notionSyncing: boolean;
@@ -65,7 +65,7 @@ export function EmailTab({
   onCreateEmailAlias,
   onDeleteEmailAlias,
   assignChainLoading,
-  onAssignPosterAndSync,
+  onAssignPoster,
   notionSyncing,
   onSyncFromNotion,
   notionSyncSummary,
@@ -275,14 +275,13 @@ export function EmailTab({
               <th className="text-left px-3 py-2 font-bold">Email (Notion)</th>
               <th className="text-left px-3 py-2 font-bold">CF alias</th>
               <th className="text-left px-3 py-2 font-bold">Poster</th>
-              <th className="text-left px-3 py-2 font-bold">Topic</th>
               <th className="text-right px-3 py-2 font-bold w-10"></th>
             </tr>
           </thead>
           <tbody>
             {filteredPages.length === 0 && (
               <tr>
-                <td colSpan={6} className="px-3 py-8 text-center text-xs text-muted-foreground">
+                <td colSpan={5} className="px-3 py-8 text-center text-xs text-muted-foreground">
                   {rosterPages.length === 0
                     ? 'No roster pages yet — click "Sync from Notion" above.'
                     : 'No matches.'}
@@ -292,7 +291,6 @@ export function EmailTab({
 
             {filteredPages.map((page) => {
               const assignedPoster = findAssignedPoster(page, posters);
-              const topicInfo = assignedPoster?.topics?.[page.integration_id];
               const isCreatingEmail = creatingEmailFor === page.integration_id;
               const isAssigning = assignChainLoading === page.integration_id;
               const expectedPoster = page.poster_name?.trim();
@@ -392,7 +390,7 @@ export function EmailTab({
                           const next = e.target.value;
                           if (!next) return;
                           if (assignedPoster?.poster_id === next) return;
-                          onAssignPosterAndSync(page, next);
+                          onAssignPoster(page, next);
                         }}
                       >
                         <option value="">
@@ -414,29 +412,10 @@ export function EmailTab({
                       )}
                       {isAssigning && (
                         <div className="text-[10px] text-muted-foreground">
-                          Assigning + creating topic...
+                          Assigning...
                         </div>
                       )}
                     </div>
-                  </td>
-
-                  {/* Topic */}
-                  <td className="px-3 py-2 min-w-[160px]">
-                    {!assignedPoster ? (
-                      <span className="text-xs text-muted-foreground/50">—</span>
-                    ) : topicInfo ? (
-                      <div className="flex items-center gap-1.5">
-                        <Badge variant="success" className="text-[10px] shrink-0">
-                          <CheckCircleIcon size={10} weight="bold" className="mr-1" />
-                          Live
-                        </Badge>
-                        <span className="text-xs truncate max-w-[120px]" title={topicInfo.topic_name}>
-                          {topicInfo.topic_name}
-                        </span>
-                      </div>
-                    ) : (
-                      <Badge variant="warning" className="text-[10px]">Pending sync</Badge>
-                    )}
                   </td>
 
                   {/* Delete CF alias */}

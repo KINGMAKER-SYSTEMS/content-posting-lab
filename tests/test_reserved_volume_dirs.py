@@ -101,61 +101,6 @@ def test_burn_overlay_refuses_reserved_project(client, queued, state_dirs, name,
     assert queued == []
 
 
-# ── telegram /send, /send-batch, /assign-batch ──────────────────────────────
-
-
-@pytest.fixture
-def sent(monkeypatch, tmp_path):
-    monkeypatch.setattr(tg, "CONFIG_PATH", tmp_path / "telegram_config.json")
-    monkeypatch.setattr(json_store, "_LOCKS", {})
-    empty = tg._empty_config()
-    empty["staging_group"] = {"chat_id": -100123, "name": "Staging", "topics": {}}
-    tg.save_config(empty)
-    tg.set_staging_topic("ig1", 7, "Page One")
-    calls: list[str] = []
-    monkeypatch.setattr(tg_bot, "get_bot", lambda: object())
-
-    async def _send(chat_id, topic_id, file_path, caption=None):
-        calls.append(file_path)
-        return {"message_id": len(calls), "file_id": "f"}
-
-    monkeypatch.setattr(tg_bot, "send_media_to_topic", _send)
-    return calls
-
-
-@pytest.mark.parametrize("name", RESERVED)
-@pytest.mark.parametrize("rel", ["videos/private.mp4", "burned/b1/burned_000.mp4"])
-def test_send_refuses_reserved_dirs(client, state_dirs, sent, monkeypatch, name, rel):
-    monkeypatch.setattr(tg_router, "PROJECT_ROOT", state_dirs.parent)
-    r = client.post(
-        "/api/telegram/send",
-        json={"integration_id": "ig1", "file_path": str(state_dirs / name / rel)},
-    )
-    assert r.status_code == 400, r.text
-    assert sent == []
-
-
-@pytest.mark.parametrize("name", RESERVED)
-@pytest.mark.parametrize("endpoint", ["/api/telegram/send-batch", "/api/telegram/assign-batch"])
-def test_batches_refuse_reserved_project(client, state_dirs, sent, name, endpoint):
-    r = client.post(
-        endpoint,
-        json={"integration_id": "ig1", "integration_ids": ["ig1"], "project": name, "batch_id": "b1"},
-    )
-    assert r.status_code == 400, r.text
-    assert sent == []
-
-
-def test_send_real_project_media_still_works(client, state_dirs, sent, monkeypatch):
-    monkeypatch.setattr(tg_router, "PROJECT_ROOT", state_dirs.parent)
-    r = client.post(
-        "/api/telegram/send",
-        json={"integration_id": "ig1", "file_path": str(state_dirs / "real-proj" / "videos" / "v.mp4")},
-    )
-    assert r.status_code == 200, r.text
-    assert len(sent) == 1
-
-
 # ── video router ────────────────────────────────────────────────────────────
 
 

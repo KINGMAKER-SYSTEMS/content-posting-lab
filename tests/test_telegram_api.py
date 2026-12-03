@@ -9,8 +9,6 @@ Covers the data-critical, regression-prone surface called out by the ticket:
   * POST   /api/telegram/posters/{id}/pages          -> page assignment
   * DELETE /api/telegram/posters/{id}/pages/{ig}     -> page unassignment
   * POST   /api/telegram/posters/reset-defaults      -> re-seed defaults (no clobber)
-  * POST   /api/telegram/staging-group/scan-inventory (+ GET poll)
-  * DELETE /api/telegram/inventory/scan
 
 All persistent state (telegram_config.json) is redirected to a throwaway tmp dir
 so the real Railway-volume file is never touched. The aiogram bot is never
@@ -32,8 +30,8 @@ def isolate_config(monkeypatch, tmp_path):
     no real bot token leaks in from the environment.
 
     We write an EMPTY config up front so load_config() does NOT auto-seed the
-    default staging group + default posters (which would make poster-count /
-    slug-collision / staging-not-configured assertions non-deterministic). Tests
+    default posters (which would make poster counts and slug collisions
+    non-deterministic). Tests
     that need posters create them explicitly; the reset-defaults test relies on
     starting from this empty baseline.
     """
@@ -44,9 +42,8 @@ def isolate_config(monkeypatch, tmp_path):
     monkeypatch.delenv("MINIAPP_AGENT_KEY", raising=False)
     # Reset the module-level background-scan job between tests.
     monkeypatch.setattr(tg_router, "_scan_job", None, raising=False)
-    # Empty baseline with NO staging group and NO posters.
+    # Empty baseline with no posters.
     empty = tg._empty_config()
-    empty["staging_group"] = {}
     tg.save_config(empty)
     yield
 
@@ -55,17 +52,11 @@ def isolate_config(monkeypatch, tmp_path):
 def fake_bot(monkeypatch):
     """Pretend the bot is running, without touching the network.
 
-    Returns a marker object so _require_bot() passes. start/stop/validate are
-    stubbed; validate_group returns an admin forum so poster/staging creation
-    succeeds without aiogram.
+    Returns a marker object so _require_bot() passes without network access.
     """
     sentinel = object()
     monkeypatch.setattr(tg_bot, "get_bot", lambda: sentinel)
 
-    async def _validate_group(chat_id):
-        return {"is_admin": True, "is_forum": True, "title": f"Group {chat_id}"}
-
-    monkeypatch.setattr(tg_bot, "validate_group", _validate_group)
     return sentinel
 
 
@@ -79,7 +70,7 @@ def test_status_reports_unconfigured_bot(sync_client):
     assert body["bot_configured"] is False
     assert body["bot_running"] is False
     assert body["poster_count"] == 0
-    assert body["staging_group"] is None
+    assert not {"staging_group", "sounds_bot_running", "sounds_bot_configured", "schedule"} & body.keys()
 
 
 # ── bot-token ─────────────────────────────────────────────────────────────────
@@ -140,10 +131,9 @@ def test_delete_bot_token_clears_config(sync_client, monkeypatch):
 # ── poster CRUD ───────────────────────────────────────────────────────────────
 
 
-def test_create_poster_requires_running_bot(sync_client):
-    # No fake_bot fixture → _require_bot raises 503.
+def test_create_poster_does_not_require_bot(sync_client):
     r = sync_client.post("/api/telegram/posters", json={"name": "Seffra", "chat_id": -100})
-    assert r.status_code == 503
+    assert r.status_code == 200
 
 
 def test_create_poster_slugifies_and_persists(sync_client, fake_bot):
@@ -241,32 +231,48 @@ def test_unassign_page_removes_id_without_bot(sync_client, monkeypatch):
 
     r = sync_client.delete("/api/telegram/posters/p1/pages/ig-a")
     assert r.status_code == 200
-    assert r.json()["topic_deleted"] is False
+    assert r.json() == {"ok": True}
     assert tg.get_poster("p1")["page_ids"] == ["ig-b"]
 
 
-# ── inventory scan job ────────────────────────────────────────────────────────
+def test_pages_roster_proxy_excludes_credentials(sync_client, monkeypatch):
+    monkeypatch.setattr(tg_router, "list_all_pages", lambda: [{
+        "integration_id": "page-1", "name": "Page One", "password": "secret",
+    }])
+    response = sync_client.get("/api/telegram/pages")
+    assert response.status_code == 200
+    assert response.json()["pages"][0]["integration_id"] == "page-1"
+    assert "password" not in response.text
 
 
-def test_scan_inventory_requires_bot(sync_client):
-    r = sync_client.post("/api/telegram/staging-group/scan-inventory")
-    assert r.status_code == 503
+def test_assignment_endpoint_sends_with_main_bot(sync_client, monkeypatch):
+    sent = []
+
+    class Bot:
+        async def send_message(self, **kwargs):
+            sent.append(kwargs)
+            return type("Message", (), {"message_id": 1})()
+
+    monkeypatch.setattr(tg_bot, "_bot", Bot())
+    monkeypatch.setattr(tg_router, "list_all_pages", lambda: [
+        {"integration_id": "page-1", "name": "Page One"}
+    ])
+    sound = tg.add_sound("https://tiktok.com/music/test", "Song")
+    tg.set_poster("poster", {"name": "Poster", "chat_id": -100, "page_ids": ["page-1"], "sounds_topic_id": 7})
+    tg.set_page_playlist("page-1", [sound["id"]])
+
+    response = sync_client.post("/api/telegram/sound-assignments/send/poster")
+    assert response.status_code == 200
+    assert response.json()["sent"] is True
+    assert len(sent) == 1
+    assert sent[0]["chat_id"] == -100
+    assert sent[0]["message_thread_id"] == 7
+    assert sent[0]["parse_mode"] == "HTML"
+    assert sent[0]["disable_web_page_preview"] is True
+    assert "Page One" in sent[0]["text"]
 
 
-def test_scan_inventory_400_without_staging_group(sync_client, fake_bot):
-    r = sync_client.post("/api/telegram/staging-group/scan-inventory")
-    assert r.status_code == 400
-    assert "Staging group not configured" in r.json()["detail"]
-
-
-def test_scan_status_idle_by_default(sync_client):
-    r = sync_client.get("/api/telegram/staging-group/scan-inventory")
-    assert r.status_code == 200
-    assert r.json() == {"status": "idle"}
-
-
-def test_delete_inventory_scan_returns_count(sync_client):
-    r = sync_client.delete("/api/telegram/inventory/scan")
-    assert r.status_code == 200
-    # clear_scan_inventory returns an int count of removed items (0 when empty).
-    assert r.json() == {"ok": True, "removed": 0}
+def test_assignment_endpoint_requires_main_bot(sync_client, monkeypatch):
+    monkeypatch.setattr(tg_bot, "_bot", None)
+    response = sync_client.post("/api/telegram/sound-assignments/send/poster")
+    assert response.status_code == 503

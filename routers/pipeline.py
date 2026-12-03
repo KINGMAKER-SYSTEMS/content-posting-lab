@@ -25,7 +25,6 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
 from services import r2
-from services.fsutil import safe_rmtree, safe_unlink
 from services.slack import post_pipeline_handoff, is_configured as slack_configured
 from services.email_send import destination_for_pipeline
 from services.email_routing import (
@@ -600,12 +599,11 @@ async def run_setup(integration_id: str, req: SetupRequest | None = None):
       3. flip Notion status -> 'In Production'
       DONE — Notion row + email is the handoff. Jay plugs it into Flow Stage.
 
-    King Maker (this app handles delivery via R2 + Telegram):
+    King Maker (this app prepares content in R2):
       3. assign page to poster (looks up poster_name from Notion)
-      4. create Telegram topic in poster's group
-      5. create R2 prefix for content storage
-      6. write R2 location back to Notion
-      7. flip Notion status -> 'In Production'
+      4. create R2 prefix for content storage
+      5. write R2 location back to Notion
+      6. flip Notion status -> 'In Production'
 
     Each step wrapped — failures abort with partial-result reporting.
     """
@@ -759,47 +757,13 @@ async def run_setup(integration_id: str, req: SetupRequest | None = None):
         result["steps"]["poster_assign"] = {"ok": False, "reason": str(exc)}
         return result
 
-    # ── Step 4 (KM): Create Telegram topic in poster's group ────────────
-    try:
-        from services.telegram import set_poster_topic
-        from telegram_bot import create_forum_topic, get_bot
-
-        if get_bot() is None:
-            result["steps"]["telegram_topic"] = {"ok": False, "reason": "Telegram bot not configured"}
-            return result
-
-        chat_id = poster.get("chat_id")
-        if not chat_id:
-            result["steps"]["telegram_topic"] = {"ok": False, "reason": "Poster has no chat_id"}
-            return result
-
-        existing_topics = poster.get("topics", {})
-        if integration_id in existing_topics:
-            result["steps"]["telegram_topic"] = {
-                "ok": True,
-                "skipped": True,
-                "topic_id": existing_topics[integration_id]["topic_id"],
-            }
-        else:
-            topic_name = fresh.get("name") or integration_id
-            topic_id = await create_forum_topic(chat_id, topic_name)
-            set_poster_topic(poster_id, integration_id, topic_id, topic_name)
-            result["steps"]["telegram_topic"] = {
-                "ok": True,
-                "topic_id": topic_id,
-                "topic_name": topic_name,
-            }
-    except Exception as exc:
-        result["steps"]["telegram_topic"] = {"ok": False, "reason": str(exc)}
-        return result
-
-    # ── Step 5 (KM): Create R2 prefix ───────────────────────────────────
+    # ── Step 4 (KM): Create R2 prefix ───────────────────────────────────
     fresh = get_page(integration_id) or {}
     if fresh.get("r2_prefix"):
         result["steps"]["r2_prefix"] = {"ok": True, "skipped": True, "prefix": fresh["r2_prefix"]}
     elif not r2.is_configured():
         result["steps"]["r2_prefix"] = {"ok": False, "reason": "R2 not configured"}
-        # Non-fatal — King Maker can still operate w/o R2 if topic exists
+        # Non-fatal — report the missing R2 configuration.
     else:
         try:
             r2_info = r2.create_account_prefix(integration_id)
@@ -902,7 +866,7 @@ async def get_workspace(integration_id: str):
     Returns everything Glitch needs to operate on this page:
     - page metadata
     - R2 prefix + list of all objects (videos)
-    - assigned poster + telegram topic
+    - assigned poster
     - cookie status
     - counts vs target
     """
@@ -921,9 +885,6 @@ async def get_workspace(integration_id: str):
             "target": 100,
         },
         "telegram": {
-            "topic_present": False,
-            "topic_id": None,
-            "topic_name": None,
             "poster_id": None,
             "poster_name": None,
             "chat_id": None,
@@ -940,18 +901,12 @@ async def get_workspace(integration_id: str):
         except Exception as exc:
             workspace["r2"]["error"] = str(exc)
 
-    # Telegram poster + topic
+    # Assigned poster
     poster = resolve_poster_for_page(page)
     if poster:
         workspace["telegram"]["poster_id"] = poster.get("poster_id")
         workspace["telegram"]["poster_name"] = poster.get("name")
         workspace["telegram"]["chat_id"] = poster.get("chat_id")
-        topic = poster.get("topics", {}).get(integration_id)
-        if topic:
-            workspace["telegram"]["topic_present"] = True
-            workspace["telegram"]["topic_id"] = topic.get("topic_id")
-            workspace["telegram"]["topic_name"] = topic.get("topic_name")
-
     # Cookie status
     try:
         workspace["cookie_status"] = get_cookie_status(page.get("name") or integration_id)
@@ -972,7 +927,7 @@ async def presign_upload(integration_id: str, req: PresignUploadRequest):
     directly to R2 (bypassing the Railway edge proxy and its size limit).
 
     Returns {url, key} — frontend PUTs the file to `url`, then optionally
-    calls /forward-to-topic with the resulting key.
+    uses the resulting key for subsequent processing.
     """
     page = get_page(integration_id)
     if not page:
@@ -992,90 +947,6 @@ async def presign_upload(integration_id: str, req: PresignUploadRequest):
     return {"url": url, "key": key, "filename": safe_name}
 
 
-class ForwardToTopicRequest(BaseModel):
-    r2_key: str
-    caption: str | None = None
-
-
-@router.post("/{integration_id}/forward-to-topic")
-async def forward_r2_to_topic(integration_id: str, req: ForwardToTopicRequest):
-    """Forward an R2 object to the page's Telegram topic.
-
-    Streams the R2 object through the backend → telegram bot → poster's
-    forum topic. Used by King Maker pages once Glitch has uploaded a video
-    and wants it to land in the poster's content folder.
-    """
-    page = get_page(integration_id)
-    if not page:
-        raise HTTPException(status_code=404, detail=f"Page {integration_id} not found")
-
-    if not r2.is_configured():
-        raise HTTPException(status_code=503, detail="R2 not configured")
-
-    poster = resolve_poster_for_page(page)
-    if not poster:
-        raise HTTPException(
-            status_code=400,
-            detail=f"No poster resolved for page (poster_name='{page.get('poster_name', '')}')",
-        )
-
-    chat_id = poster.get("chat_id")
-    topic = poster.get("topics", {}).get(integration_id)
-    if not chat_id or not topic:
-        raise HTTPException(
-            status_code=400,
-            detail="Page has no telegram topic in poster's group — run setup first",
-        )
-
-    # Verify object exists
-    head = r2.head(req.r2_key)
-    if head is None:
-        raise HTTPException(status_code=404, detail=f"R2 object not found: {req.r2_key}")
-
-    # Download R2 object to tmp file (telegram bot needs a local path)
-    import tempfile
-    from pathlib import Path
-
-    tmp_dir = Path(tempfile.mkdtemp(prefix="pipeline_fwd_"))
-    filename = req.r2_key.rsplit("/", 1)[-1] or "video.mp4"
-    tmp_path = tmp_dir / filename
-
-    try:
-        r2.download_to_path(req.r2_key, tmp_path)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"R2 download failed: {exc}")
-
-    # Forward via the telegram bot
-    try:
-        from telegram_bot import send_media_to_topic, get_bot
-
-        if get_bot() is None:
-            raise HTTPException(status_code=503, detail="Telegram bot not configured")
-
-        msg = await send_media_to_topic(
-            chat_id=chat_id,
-            topic_id=topic["topic_id"],
-            file_path=str(tmp_path),
-            caption=req.caption,
-        )
-
-        return {
-            "ok": True,
-            "r2_key": req.r2_key,
-            "topic_id": topic["topic_id"],
-            "message_id": msg.get("message_id"),
-            "file_id": msg.get("file_id"),
-        }
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Forward failed: {exc}")
-    finally:
-        # Clean up tmp file + its dir (logs on failure instead of swallowing)
-        safe_unlink(tmp_path)
-        safe_rmtree(tmp_dir)
-
-
 # ── Per-page health check ────────────────────────────────────────────────────
 
 
@@ -1090,8 +961,6 @@ async def page_health(integration_id: str):
         "integration_id": integration_id,
         "r2_count": 0,
         "r2_target": 100,
-        "telegram_topic_present": False,
-        "telegram_topic_name": None,
         "cookie_status": "missing",
         "has_email_alias": bool(page.get("email_alias")),
         "has_r2_prefix": bool(page.get("r2_prefix")),
@@ -1103,14 +972,6 @@ async def page_health(integration_id: str):
             health["r2_count"] = r2.count_account_objects(integration_id)
         except Exception:
             pass
-
-    # Telegram topic
-    poster = resolve_poster_for_page(page)
-    if poster:
-        topic = poster.get("topics", {}).get(integration_id)
-        if topic:
-            health["telegram_topic_present"] = True
-            health["telegram_topic_name"] = topic.get("topic_name")
 
     # Cookie status (autouploader)
     try:

@@ -41,7 +41,7 @@ const STAGE_META: Record<PageStatus, {
   'New — Pending Setup': {
     short: 'Pending Setup',
     tone: 'warn',
-    description: 'Email minted + TikTok account being built — once the handle is set, Run Setup attaches Drive + poster + Telegram topic',
+    description: 'Email minted + TikTok account being built — once the handle is set, Run Setup attaches Drive + poster',
   },
   'In Production': {
     short: 'In Production',
@@ -51,7 +51,7 @@ const STAGE_META: Record<PageStatus, {
   'Delivered to Poster': {
     short: 'Delivered',
     tone: 'active',
-    description: 'Content dropped in poster\'s Telegram folder',
+    description: 'Content ready for distribution',
   },
   'Live': {
     short: 'Live',
@@ -126,7 +126,7 @@ export function PipelinePage() {
     const isFlowStage = page.pipeline === 'Flow Stage';
     const stepList = isFlowStage
       ? `  • Mint Cloudflare email alias\n  • Write email back to Notion\n  • Flip status → In Production\n\nFlow Stage handles content + delivery externally (Jay's tooling).`
-      : `  • Mint Cloudflare email alias\n  • Write email back to Notion\n  • Assign to poster (${page.poster_name || 'auto-detect'})\n  • Create Telegram topic\n  • Create R2 storage prefix\n  • Flip status → In Production`;
+      : `  • Mint Cloudflare email alias\n  • Write email back to Notion\n  • Assign to poster (${page.poster_name || 'auto-detect'})\n  • Create R2 storage prefix\n  • Flip status → In Production`;
     if (!confirm(`Run setup for ${page.name} (${page.pipeline || 'King Maker'})?\n\n${stepList}`)) {
       return;
     }
@@ -194,7 +194,7 @@ export function PipelinePage() {
             <br />
             Step 1 mints the email + logs the row in Notion. Step 2 fills in the TikTok handle once the account exists. Then{' '}
             <span className="text-foreground font-bold">Run Setup</span>{' '}
-            chains Drive + poster + Telegram topic.
+            chains Drive + poster.
           </p>
         </div>
         <div className="flex items-center gap-2">

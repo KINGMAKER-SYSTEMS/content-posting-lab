@@ -7,7 +7,6 @@ import type {
   TelegramStatus,
   TelegramPoster,
   TelegramSound,
-  TelegramBatchResult,
   NotionSyncResult,
   RosterPage,
   EmailStatusResponse,
@@ -48,9 +47,6 @@ async function fetchOk(url: string, init?: RequestInit): Promise<void> {
 }
 
 // Normalize name for dedup: strip emoji, lowercase, collapse whitespace
-const normalizeName = (n: string) =>
-  n.replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F1E0}-\u{1F1FF}\u{1F900}-\u{1F9FF}\u{1FA00}-\u{1FAFF}\u{2600}-\u{26FF}\u{FE0F}\u{200D}]+/gu, '')
-    .replace(/\s+/g, ' ').toLowerCase().trim();
 
 type SortKey = 'name' | 'provider' | 'project';
 type SortDir = 'asc' | 'desc';
@@ -145,17 +141,9 @@ export function DistributionPage() {
   // tgRosterPages kept in sync with the store via refreshTelegram
   const [, setTgRosterPages] = useState<RosterPage[]>([]);
   const [tgLoading, setTgLoading] = useState(true);
-  const [tgError, setTgError] = useState<string | null>(null);
+  const [, setTgError] = useState<string | null>(null);
 
   const [tokenInput, setTokenInput] = useState('');
-  const [chatIdInput, setChatIdInput] = useState('');
-  const [syncResult, setSyncResult] = useState<{ created: number; existing: number } | null>(null);
-  const [scanning, setScanning] = useState(false);
-  const [scanProgress, setScanProgress] = useState('');
-  const [scanResult, setScanResult] = useState<{ scanned_topics: number; total_found: number } | null>(null);
-  const [discovering, setDiscovering] = useState(false);
-  const [discoverProgress, setDiscoverProgress] = useState('');
-
   const [newPosterName, setNewPosterName] = useState('');
   const [newPosterChatId, setNewPosterChatId] = useState('');
   const [posterSelectedPages, setPosterSelectedPages] = useState<Record<string, Set<string>>>({});
@@ -165,19 +153,8 @@ export function DistributionPage() {
   const [newSoundUrl, setNewSoundUrl] = useState('');
   const [newSoundLabel, setNewSoundLabel] = useState('');
 
-  const [scheduleEnabled, setScheduleEnabled] = useState(false);
-  const [forwardTime, setForwardTime] = useState('09:00');
-  const [timezone, setTimezone] = useState<string>('America/New_York');
-  const [batchResult, setBatchResult] = useState<TelegramBatchResult | null>(null);
-  const [batchRunning, setBatchRunning] = useState(false);
-
   const [notionSyncing, setNotionSyncing] = useState(false);
   const [notionResult, setNotionResult] = useState<NotionSyncResult | null>(null);
-
-  const [sendPage, setSendPage] = useState('');
-  const [sendFilePath, setSendFilePath] = useState('');
-  const [sendCaption, setSendCaption] = useState('');
-  const [sendResult, setSendResult] = useState<string | null>(null);
 
   // =========================================================================
   // PUBLISH STATE
@@ -234,32 +211,6 @@ export function DistributionPage() {
   // Use the store roster pages as the single source of truth
   const rosterPages = storeRosterPages;
 
-  const stagingGroup = tgStatus?.staging_group ?? null;
-  const topics = stagingGroup?.topics ?? {};
-
-  const topicEntries = useMemo(() => {
-    const all = Object.entries(topics);
-    const seen = new Set<string>();
-    return all.filter(([integrationId, topic]) => {
-      const page = rosterPages.find((p) => p.integration_id === integrationId);
-      const name = normalizeName(page?.name || (topic as { topic_name?: string }).topic_name || integrationId);
-      if (seen.has(name)) return false;
-      seen.add(name);
-      return true;
-    });
-  }, [topics, rosterPages]);
-
-  const pagesWithTopics = useMemo(() => {
-    const all = rosterPages.filter((p) => topics[p.integration_id]);
-    const seen = new Set<string>();
-    return all.filter((p) => {
-      const key = normalizeName(p.name || p.integration_id);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }, [rosterPages, topics]);
-
   // Sub-tab state
   const activeSubTab = pathToSubTab(location.pathname);
   const [visitedSubTabs, setVisitedSubTabs] = useState<Set<string>>(new Set(['roster']));
@@ -289,10 +240,6 @@ export function DistributionPage() {
       setTgRosterPages(rosterData.pages);
       // Also update store roster pages so the Roster tab stays in sync
       storeSetRosterPages(rosterData.pages);
-
-      setScheduleEnabled(statusData.schedule.enabled);
-      setForwardTime(statusData.schedule.forward_time || '09:00');
-      setTimezone(statusData.schedule.timezone || 'America/New_York');
 
       setTgError(null);
     } catch (err) {
@@ -446,39 +393,6 @@ export function DistributionPage() {
     } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Failed to clear token'); }
   }, [addNotification, refreshTelegram]);
 
-  const handleSetGroup = useCallback(async () => {
-    const id = parseInt(chatIdInput, 10);
-    if (isNaN(id)) return;
-    try {
-      await fetchOk(apiUrl('/api/telegram/staging-group'), {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: id }),
-      });
-      setChatIdInput('');
-      addNotification('success', 'Storage group connected');
-      await refreshTelegram();
-    } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Failed to connect storage group'); }
-  }, [chatIdInput, addNotification, refreshTelegram]);
-
-  const handleSyncTopics = useCallback(async () => {
-    try {
-      const result = await fetchJson<{ created: number; existing: number }>(
-        apiUrl('/api/telegram/staging-group/sync-topics'), { method: 'POST' },
-      );
-      setSyncResult(result);
-      addNotification('success', `Page folders: ${result.created} created, ${result.existing} existing`);
-      await refreshTelegram();
-    } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Failed to set up page folders'); }
-  }, [addNotification, refreshTelegram]);
-
-  const handleForwardPending = useCallback(async (integrationId: string) => {
-    try {
-      await fetchOk(apiUrl(`/api/telegram/forward/${encodeURIComponent(integrationId)}`), { method: 'POST' });
-      addNotification('success', 'Forwarded pending content');
-      await refreshTelegram();
-    } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Failed to forward'); }
-  }, [addNotification, refreshTelegram]);
-
   const handleAddPoster = useCallback(async () => {
     const name = newPosterName.trim();
     const chatId = parseInt(newPosterChatId, 10);
@@ -502,32 +416,6 @@ export function DistributionPage() {
       await refreshTelegram();
     } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Failed to remove poster'); }
   }, [addNotification, refreshTelegram]);
-
-  const handleSyncPosterTopics = useCallback(async (posterId: string) => {
-    try {
-      await fetchOk(apiUrl(`/api/telegram/posters/${encodeURIComponent(posterId)}/sync-topics`), { method: 'POST' });
-      addNotification('success', 'Page folders created');
-      await refreshTelegram();
-    } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Failed to set up page folders'); }
-  }, [addNotification, refreshTelegram]);
-
-  const handleForwardSounds = useCallback(async (posterId: string) => {
-    try {
-      const result = await fetchJson<{ sent: number }>(
-        apiUrl(`/api/telegram/sounds/forward/${encodeURIComponent(posterId)}`), { method: 'POST' },
-      );
-      addNotification('success', `Sent ${result.sent} sound${result.sent !== 1 ? 's' : ''} to poster`);
-    } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Failed to send sounds'); }
-  }, [addNotification]);
-
-  const handleForwardSoundsAll = useCallback(async () => {
-    try {
-      const result = await fetchJson<{ sent_to: number; sound_count: number }>(
-        apiUrl('/api/telegram/sounds/forward-all'), { method: 'POST' },
-      );
-      addNotification('success', `Sent ${result.sound_count} sounds to ${result.sent_to} posters`);
-    } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Failed to send sounds to all'); }
-  }, [addNotification]);
 
   const handleUnassignPage = useCallback(async (posterId: string, pageId: string, pageName: string) => {
     try {
@@ -583,11 +471,9 @@ export function DistributionPage() {
     }
   }, [storeSetRosterPages, addNotification]);
 
-  // Email-tab single-page assign that immediately syncs the topic.
-  // Safe because we only ever send one page_id at a time (the warning in
-  // routers/telegram.py:726-727 is about batch races, not single assigns).
+  // Assign a single roster page from the Email tab.
   const [assignChainLoading, setAssignChainLoading] = useState<string | null>(null);
-  const assignPosterAndSyncTopics = useCallback(async (page: RosterPage, posterId: string) => {
+  const assignPoster = useCallback(async (page: RosterPage, posterId: string) => {
     setAssignChainLoading(page.integration_id);
     try {
       // 1. Assign the page to the poster
@@ -601,17 +487,10 @@ export function DistributionPage() {
         throw new Error(text || `Assign failed (${assignRes.status})`);
       }
 
-      // 2. Sync topics — creates the forum topic in the poster's group
-      const syncRes = await fetchApiResponse(`/api/telegram/posters/${encodeURIComponent(posterId)}/sync-topics`, { method: 'POST' });
-      if (!syncRes.ok) {
-        const text = await syncRes.text();
-        throw new Error(text || `Topic sync failed (${syncRes.status})`);
-      }
-
-      addNotification('success', `${page.name} assigned · topic synced`);
+      addNotification('success', `${page.name} assigned`);
       await refreshTelegram();
     } catch (err) {
-      addNotification('error', err instanceof Error ? err.message : 'Assign + sync failed');
+      addNotification('error', err instanceof Error ? err.message : 'Assign failed');
     } finally {
       setAssignChainLoading(null);
     }
@@ -636,7 +515,7 @@ export function DistributionPage() {
       if (!res.ok) throw new Error(data?.detail || JSON.stringify(data) || `Request failed (${res.status})`);
       setPosterSelectedPages((prev) => ({ ...prev, [posterId]: new Set() }));
       setPosterAssignOpen((prev) => ({ ...prev, [posterId]: false }));
-      addNotification('success', `${pageIds.length} page${pageIds.length > 1 ? 's' : ''} assigned — click "Set Up Folders" to create topics`);
+      addNotification('success', `${pageIds.length} page${pageIds.length > 1 ? 's' : ''} assigned`);
       await refreshTelegram();
     } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Failed to assign pages'); }
     finally { setAssignLoading(null); }
@@ -691,133 +570,6 @@ export function DistributionPage() {
       await refreshTelegram();
     } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Notion sync failed'); }
     finally { setNotionSyncing(false); }
-  }, [addNotification, refreshTelegram]);
-
-  // Schedule handlers
-  const handleSaveSchedule = useCallback(async () => {
-    try {
-      await fetchOk(apiUrl('/api/telegram/schedule'), {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: scheduleEnabled, forward_time: forwardTime, timezone }),
-      });
-      addNotification('success', 'Schedule updated');
-      await refreshTelegram();
-    } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Failed to update schedule'); }
-  }, [scheduleEnabled, forwardTime, timezone, addNotification, refreshTelegram]);
-
-  const handleRunBatch = useCallback(async () => {
-    setBatchRunning(true); setBatchResult(null);
-    try {
-      const result = await fetchJson<TelegramBatchResult>(apiUrl('/api/telegram/batch/run'), { method: 'POST' });
-      setBatchResult(result);
-      addNotification('success', `Batch complete: ${result.videos_forwarded} videos forwarded`);
-      await refreshTelegram();
-    } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Batch run failed'); }
-    finally { setBatchRunning(false); }
-  }, [addNotification, refreshTelegram]);
-
-  // Send content handler
-  const handleSendToStaging = useCallback(async () => {
-    if (!sendPage || !sendFilePath.trim()) return;
-    try {
-      await fetchOk(apiUrl('/api/telegram/send'), {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          integration_id: sendPage,
-          file_path: sendFilePath.trim(),
-          caption: sendCaption.trim() || undefined,
-          project: activeProjectName || undefined,
-        }),
-      });
-      setSendResult('Sent successfully');
-      setSendFilePath(''); setSendCaption('');
-      addNotification('success', 'Content sent to storage');
-      await refreshTelegram();
-    } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Failed to send'); }
-  }, [sendPage, sendFilePath, sendCaption, activeProjectName, addNotification, refreshTelegram]);
-
-  // Scan / Discover handlers (inline async, delegated from TelegramTab)
-  const handleScanInventory = useCallback(async () => {
-    setScanning(true); setScanResult(null); setScanProgress('Starting scan...');
-    try {
-      await fetchApiResponse('/api/telegram/staging-group/scan-inventory', { method: 'POST' });
-      for (let i = 0; i < 300; i++) {
-        await new Promise((r) => setTimeout(r, 2000));
-        try {
-          const s = await fetchJson<{ status: string; scanned_topics?: number; total_topics?: number; total_found?: number; current_topic?: string }>(
-            apiUrl('/api/telegram/staging-group/scan-inventory'));
-          if (s.status === 'done') {
-            setScanResult({ scanned_topics: s.scanned_topics ?? 0, total_found: s.total_found ?? 0 });
-            setScanProgress('');
-            addNotification('success', `Scanned ${s.scanned_topics} topics, found ${s.total_found} media items`);
-            await refreshTelegram(); break;
-          } else if (s.status === 'running') {
-            setScanProgress(`Scanning ${s.scanned_topics ?? 0}/${s.total_topics ?? '?'}: ${s.current_topic ?? '...'} (${s.total_found ?? 0} found)`);
-          }
-        } catch { /* retry */ }
-      }
-    } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Scan failed'); }
-    finally { setScanning(false); setScanProgress(''); }
-  }, [addNotification, refreshTelegram]);
-
-  const handleDiscoverTopics = useCallback(async () => {
-    setDiscovering(true); setDiscoverProgress('Starting discovery...');
-    try {
-      await fetchApiResponse('/api/telegram/staging-group/discover-topics', { method: 'POST' });
-      for (let i = 0; i < 600; i++) {
-        await new Promise((r) => setTimeout(r, 2000));
-        try {
-          const s = await fetchJson<{ status: string; probed?: number; ceiling?: number; topics_found?: number; matched?: number; unmatched?: number; error?: string }>(
-            apiUrl('/api/telegram/staging-group/discover-topics'));
-          if (s.status === 'done') {
-            setDiscoverProgress('');
-            addNotification('success', `Found ${s.topics_found} topics, matched ${s.matched} to pages, ${s.unmatched} unmatched`);
-            await refreshTelegram(); break;
-          } else if (s.status === 'error') { addNotification('error', s.error || 'Discovery failed'); break; }
-          else if (s.status === 'running') { setDiscoverProgress(`Probing ${s.probed ?? 0}/${s.ceiling ?? '?'} — ${s.topics_found ?? 0} topics found`); }
-        } catch { /* retry */ }
-      }
-    } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Discovery failed'); }
-    finally { setDiscovering(false); setDiscoverProgress(''); }
-  }, [addNotification, refreshTelegram]);
-
-  const handleClearScanData = useCallback(async () => {
-    if (!confirm('Remove all inventory data from scans? Items sent via API are kept.')) return;
-    try {
-      const res = await fetchJson<{ removed: number }>(apiUrl('/api/telegram/inventory/scan'), { method: 'DELETE' });
-      addNotification('success', `Cleared ${res.removed} scan items`);
-      await refreshTelegram();
-    } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Failed to clear scan data'); }
-  }, [addNotification, refreshTelegram]);
-
-  const handleAuditDupes = useCallback(async () => {
-    try {
-      const res = await fetchJson<{
-        total_pages: number; duplicate_names: number;
-        duplicates: { name: string; count: number; entries: { integration_id: string; has_topic: boolean; inventory_total: number; inventory_pending: number; inventory_forwarded: number }[] }[];
-      }>(apiUrl('/api/roster/duplicates'));
-      if (res.duplicate_names === 0) {
-        addNotification('info', `No duplicates found (${res.total_pages} pages)`);
-      } else {
-        const summary = res.duplicates.map((d) => {
-          const parts = d.entries.map((e) => `  ${e.integration_id.slice(0, 8)}… topic=${e.has_topic ? 'yes' : 'no'} inv=${e.inventory_total}(${e.inventory_pending}p/${e.inventory_forwarded}f)`);
-          return `${d.name} (x${d.count}):\n${parts.join('\n')}`;
-        }).join('\n\n');
-        setTgError(`${res.duplicate_names} duplicate names found:\n\n${summary}`);
-      }
-    } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Audit failed'); }
-  }, [addNotification]);
-
-  const handleCleanDupes = useCallback(async () => {
-    if (!confirm('This will merge inventory from duplicate pages and remove extras. Continue?')) return;
-    try {
-      const res = await fetchJson<{ removed: number; inventory_merged: number; topics_cleaned: number; remaining: number }>(
-        apiUrl('/api/roster/dedup'), { method: 'POST' });
-      if (res.removed > 0) {
-        addNotification('success', `Removed ${res.removed} dupes, merged ${res.inventory_merged} inventory items, cleaned ${res.topics_cleaned} topics. ${res.remaining} pages remaining.`);
-        await refreshTelegram();
-      } else { addNotification('info', 'No duplicates to clean'); }
-    } catch (err) { addNotification('error', err instanceof Error ? err.message : 'Dedup failed'); }
   }, [addNotification, refreshTelegram]);
 
   // =========================================================================
@@ -962,7 +714,7 @@ export function DistributionPage() {
       <div>
         <h1 className="mb-1 text-2xl font-heading text-foreground">Distribution</h1>
         <p className="text-sm text-muted-foreground">
-          Manage pages, stage content, and distribute to posters and platforms.
+          Manage pages, sounds, and platform uploads.
         </p>
       </div>
 
@@ -974,17 +726,6 @@ export function DistributionPage() {
         onSaveToken={handleSaveToken}
         onClearToken={handleClearToken}
         emailStatus={emailStatus}
-        scheduleEnabled={scheduleEnabled}
-        onScheduleEnabledChange={setScheduleEnabled}
-        forwardTime={forwardTime}
-        onForwardTimeChange={setForwardTime}
-        timezone={timezone}
-        onTimezoneChange={setTimezone}
-        onSaveSchedule={handleSaveSchedule}
-        onRunBatch={handleRunBatch}
-        batchRunning={batchRunning}
-        batchResult={batchResult}
-        lastRun={tgStatus?.schedule?.last_run ?? null}
         pageCount={rosterPages.length}
         sounds={sounds}
         uploadStats={uploadStats}
@@ -1060,7 +801,7 @@ export function DistributionPage() {
             onCreateEmailAlias={createEmailAlias}
             onDeleteEmailAlias={deleteEmailAlias}
             assignChainLoading={assignChainLoading}
-            onAssignPosterAndSync={assignPosterAndSyncTopics}
+            onAssignPoster={assignPoster}
             notionSyncing={pagesNotionSyncing}
             onSyncFromNotion={syncFromNotion}
             notionSyncSummary={pagesNotionSummary}
@@ -1071,36 +812,14 @@ export function DistributionPage() {
       <div style={{ display: activeSubTab === 'telegram' ? 'block' : 'none' }}>
         {visitedSubTabs.has('telegram') && (
           <TelegramTab
-            status={tgStatus}
             posters={posters}
-            sounds={sounds}
             rosterPages={rosterPages}
-            error={tgError}
-            setError={setTgError}
-            chatIdInput={chatIdInput}
-            onChatIdInputChange={setChatIdInput}
-            onSetGroup={handleSetGroup}
-            onSyncTopics={handleSyncTopics}
-            onForwardPending={handleForwardPending}
-            syncResult={syncResult}
-            scanning={scanning}
-            scanProgress={scanProgress}
-            scanResult={scanResult}
-            onScanInventory={handleScanInventory}
-            discovering={discovering}
-            discoverProgress={discoverProgress}
-            onDiscoverTopics={handleDiscoverTopics}
-            onClearScanData={handleClearScanData}
-            onAuditDupes={handleAuditDupes}
-            onCleanDupes={handleCleanDupes}
             newPosterName={newPosterName}
             onNewPosterNameChange={setNewPosterName}
             newPosterChatId={newPosterChatId}
             onNewPosterChatIdChange={setNewPosterChatId}
             onAddPoster={handleAddPoster}
             onRemovePoster={handleRemovePoster}
-            onSyncPosterTopics={handleSyncPosterTopics}
-            onForwardSounds={handleForwardSounds}
             onUnassignPage={handleUnassignPage}
             posterSelectedPages={posterSelectedPages}
             posterAssignOpen={posterAssignOpen}
@@ -1111,16 +830,6 @@ export function DistributionPage() {
             onAssignPages={handleAssignPages}
             onOpenAssign={(posterId) => setPosterAssignOpen((prev) => ({ ...prev, [posterId]: true }))}
             onCloseAssign={(posterId) => setPosterAssignOpen((prev) => ({ ...prev, [posterId]: false }))}
-            sendPage={sendPage}
-            onSendPageChange={setSendPage}
-            sendFilePath={sendFilePath}
-            onSendFilePathChange={setSendFilePath}
-            sendCaption={sendCaption}
-            onSendCaptionChange={setSendCaption}
-            sendResult={sendResult}
-            onSendToStaging={handleSendToStaging}
-            topicEntries={topicEntries}
-            pagesWithTopics={pagesWithTopics}
           />
         )}
       </div>
@@ -1140,7 +849,6 @@ export function DistributionPage() {
             onToggleSound={handleToggleSound}
             onDeleteSound={handleDeleteSound}
             onNotionSync={handleNotionSync}
-            onForwardSoundsAll={handleForwardSoundsAll}
           />
         )}
       </div>

@@ -79,92 +79,37 @@ def test_find_duplicates_detects_emoji_and_case_collisions(sync_client):
     assert by_id["id2"]["has_project"] is False
 
 
-def test_find_duplicates_surfaces_inventory_counts(sync_client):
+def test_find_duplicates_ignores_legacy_telegram_state(sync_client):
     _add_page("keep", "Dup")
     _add_page("drop", "dup")
     cfg = tg.load_config()
-    cfg["inventory"]["keep"] = [
-        {"forwarded": True},
-        {"forwarded": False},
-        {"forwarded": False},
-    ]
+    cfg["inventory"] = {"keep": [{"forwarded": True}]}
+    cfg["staging_group"] = {"topics": {"keep": {"topic_id": 42}}}
     tg.save_config(cfg)
+    before = tg.CONFIG_PATH.read_bytes()
 
-    r = sync_client.get("/api/roster/duplicates")
-    entries = {e["integration_id"]: e for e in r.json()["duplicates"][0]["entries"]}
-    assert entries["keep"]["inventory_total"] == 3
-    assert entries["keep"]["inventory_pending"] == 2
-    assert entries["keep"]["inventory_forwarded"] == 1
-    assert entries["drop"]["inventory_total"] == 0
+    response = sync_client.get("/api/roster/duplicates")
+    entries = response.json()["duplicates"][0]["entries"]
+    assert all("inventory_total" not in entry and "topic_id" not in entry for entry in entries)
+    assert tg.CONFIG_PATH.read_bytes() == before
 
 
 # ── dedup_roster ────────────────────────────────────────────────────────────
 
 
-def test_dedup_keeps_highest_inventory_and_merges(sync_client):
-    # Scoring: inventory items weigh 100 each, project only 10. So the entry
-    # with 2 inventory items (200) beats the 1-item-plus-project entry (110).
-    _add_page("one_item", "Page", project="p")  # score 100 + 10 = 110
-    _add_page("two_items", "page")              # score 200 -> survivor
-
+def test_dedup_prefers_project_and_leaves_legacy_telegram_data(sync_client):
+    _add_page("plain", "Page")
+    _add_page("project", "page", project="p")
     cfg = tg.load_config()
-    cfg["inventory"]["one_item"] = [{"forwarded": True}]
-    cfg["inventory"]["two_items"] = [{"forwarded": False}, {"forwarded": False}]
+    cfg["inventory"] = {"plain": [{"forwarded": False}]}
     tg.save_config(cfg)
+    before = tg.CONFIG_PATH.read_bytes()
 
-    r = sync_client.post("/api/roster/dedup")
-    assert r.status_code == 200
-    body = r.json()
-    assert body["removed"] == 1
-    assert body["remaining"] == 1
-    # only the *removed* entry's inventory is counted as merged
-    assert body["inventory_merged"] == 1
-
-    # the higher-inventory entry survives, the other is gone
-    pages = {p["integration_id"] for p in roster.list_all_pages()}
-    assert pages == {"two_items"}
-
-    # merged inventory persisted to disk under the survivor, dupe key removed
-    inv = tg.load_config()["inventory"]
-    assert len(inv["two_items"]) == 3
-    assert "one_item" not in inv
-
-
-def test_dedup_aborts_atomically_when_inventory_save_fails(sync_client, monkeypatch):
-    """If persisting the merged inventory fails, no roster entries are removed.
-
-    Regression: the dedup endpoint used to remove duplicate pages *before*
-    saving the merged telegram config, so an I/O error on save left the roster
-    short the dupes while their inventory was lost — an inconsistent state.
-    The save now happens first; a failure must leave roster + config untouched.
-    """
-    _add_page("keeper", "Page")                 # score 200 -> survivor
-    _add_page("dropme", "page", project="p")    # score 110 -> would be removed
-
-    cfg = tg.load_config()
-    cfg["inventory"]["keeper"] = [{"forwarded": False}, {"forwarded": False}]
-    cfg["inventory"]["dropme"] = [{"forwarded": True}]
-    tg.save_config(cfg)
-
-    def boom(_data):
-        raise OSError("disk full")
-
-    # dedup_roster imports save_config locally from services.telegram, so patch
-    # it at the source module.
-    monkeypatch.setattr(tg, "save_config", boom)
-
-    r = sync_client.post("/api/roster/dedup")
-    assert r.status_code == 500
-    assert "roster left unchanged" in r.json()["detail"]
-
-    # Both pages still present — nothing was destroyed.
-    pages = {p["integration_id"] for p in roster.list_all_pages()}
-    assert pages == {"keeper", "dropme"}
-
-    # On-disk inventory untouched (the failed save wrote nothing).
-    inv = tg.load_config()["inventory"]
-    assert "dropme" in inv
-    assert len(inv["keeper"]) == 2
+    response = sync_client.post("/api/roster/dedup")
+    assert response.status_code == 200
+    assert response.json()["removed"] == 1
+    assert {page["integration_id"] for page in roster.list_all_pages()} == {"project"}
+    assert tg.CONFIG_PATH.read_bytes() == before
 
 
 def test_dedup_noop_when_no_duplicates(sync_client):
@@ -174,25 +119,6 @@ def test_dedup_noop_when_no_duplicates(sync_client):
     body = r.json()
     assert body["removed"] == 0
     assert body["remaining"] == 2
-    assert body["inventory_merged"] == 0
-
-
-def test_dedup_score_prefers_topic_over_plain(sync_client):
-    """With no inventory, the entry that owns a staging topic must win."""
-    _add_page("plain", "Page")
-    _add_page("with_topic", "page")
-
-    cfg = tg.load_config()
-    cfg["staging_group"]["topics"]["with_topic"] = {
-        "topic_id": 42,
-        "topic_name": "page",
-    }
-    tg.save_config(cfg)
-
-    r = sync_client.post("/api/roster/dedup")
-    assert r.json()["removed"] == 1
-    survivors = {p["integration_id"] for p in roster.list_all_pages()}
-    assert survivors == {"with_topic"}
 
 
 # ── notion_sync_status ──────────────────────────────────────────────────────
@@ -309,6 +235,6 @@ def test_dedup_preserves_external_owner_and_never_merges_its_inventory(sync_clie
     before_inventory = tg.CONFIG_PATH.read_bytes()
     response = sync_client.post('/api/roster/dedup')
     assert response.status_code == 200
-    assert response.json()['removed'] == response.json()['inventory_merged'] == 0
+    assert response.json()['removed'] == 0
     assert roster.ROSTER_PATH.read_bytes() == before_roster
     assert tg.CONFIG_PATH.read_bytes() == before_inventory

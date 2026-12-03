@@ -77,7 +77,7 @@ All runtime config and data lives on the Railway volume, mounted at `RAILWAY_VOL
 
 | File | Purpose |
 |---|---|
-| `telegram_config.json` | Bot token, staging group, posters, page assignments, sounds, schedule, inventory |
+| `telegram_config.json` | Bot token, posters, page assignments, sounds and playlists |
 | `page_roster.json` | Page roster and project mappings (Master Pages cache) |
 | `content_requests.json` | Mini App content-request queue (poster → agent) |
 | `email_rules.json` | Email routing rules |
@@ -92,27 +92,16 @@ These files are the source of truth at runtime. Railway env vars override stored
 | Page roster (`page_roster.json`) | Page identities, assignments and project mappings |
 | Campaign Hub (separate service) | Active campaign list, financial data, creator roster |
 | Notion CRM | Client relationships, TikTok Sound Links per campaign |
-| Telegram config (`telegram_config.json`) | Posters, staging group, sounds pool, inventory, schedule |
+| Telegram config (`telegram_config.json`) | Posters, sounds pool and page playlists |
 
 The lab does **not** own active-campaign status — Campaign Hub does. The lab pulls active campaigns from Hub when syncing the sound library.
 
 ## Telegram Distribution System
 
-The Telegram pipeline is a major feature. Three group types:
-
-1. **Staging group** (one shared group with topics-per-page) — content arrives here first
-2. **Poster groups** (one supergroup per poster, with topics-per-page they own) — content forwards here
-3. **Campaign Sounds topic** (per-poster) — daily sound link assignments
-
-### Posters (8 currently)
-
-Each poster is a person who manages a set of pages. They have:
-- A dedicated Telegram supergroup (forum-enabled)
-- A "Campaign Sounds" topic in their group for sound assignments
-- Topics per page they own (mirroring staging group structure)
-- A `page_ids[]` list — which pages they run (1 page → 1 poster)
-
-Default posters seeded on first boot: Seffra, Gigi, Johnny Balik, Sam Hudgen, Jake Balik, Eric Cromartie, John Smathers. Seeno was added manually.
+The main Telegram bot sends personalized sound assignments to poster groups.
+Each poster has a forum-enabled group, a Campaign Sounds topic and a `page_ids[]`
+list. A missing Campaign Sounds topic is created when an assignment is sent.
+Poster registration stores the supplied group ID without contacting Telegram.
 
 ### Sound library
 
@@ -125,8 +114,8 @@ Sync endpoint: `POST /api/telegram/sounds/sync`. Returns matched/unmatched/AI co
 
 ### Bot lifecycle
 
-- **aiogram** — primary bot (send, receive, forum topic management)
-- **pyrogram** (optional) — used for topic discovery (lists all forum topics in a group)
+- **aiogram** — send-only main bot; no polling, forwarding, media sends or deletion
+- Sound library sync runs independently of the bot session
 - Bot token: `TELEGRAM_BOT_TOKEN` env var > `telegram_config.json` stored value
 - Auto-starts in `app.py` lifespan if token present
 
@@ -143,8 +132,7 @@ the pages they run, and can request more from the attached agent.
   the poster's `page_ids` are unioned in as a manual override.
 - **Content** = rendered videos from each page's `project` folder, served via
   the `/projects` static mount. Aggregation lives in `services/poster_content.py`
-  (read-only; it does **not** send anything — existing per-page forwarding is
-  untouched).
+  (read-only; it does **not** send anything).
 - **Auth**: Telegram `initData` is HMAC-validated against the bot token
   (`services/miniapp_auth.py`), then the Telegram user is resolved to a poster
   via `telegram_user_ids` / `telegram_username` bindings on the poster record.
@@ -173,7 +161,7 @@ Control Plane modules share one prefix.
 | `captions.py`, `clipper.py`, `burn.py` | `/api/captions`, `/api/clipper`, `/api/burn` | Caption scraping, clipping and rendering |
 | `projects.py`, `recreate.py`, `slideshow.py` | `/api/projects`, `/api/recreate`, `/api/slideshow` | Project and content workflows |
 | `roster.py`, `pages.py`, `pipeline.py` | `/api/roster`, `/api/pages`, `/api/pipeline` | Page roster and intake |
-| `telegram.py`, `miniapp.py` | `/api/telegram`, `/api/miniapp` | Distribution and poster requests |
+| `telegram.py`, `miniapp.py` | `/api/telegram`, `/api/miniapp` | Bot, posters, sounds, playlists, user binding, distribution and poster requests |
 | `email_routing.py`, `upload.py` | `/api/email`, `/api/upload` | Email routing and upload jobs |
 | `debug.py` | `/api/debug` | Diagnostics |
 
@@ -181,7 +169,7 @@ Control Plane modules share one prefix.
 
 | File | Purpose |
 |---|---|
-| `telegram.py` | `telegram_config.json` data access (posters, sounds, staging, schedule, user bindings) |
+| `telegram.py` | `telegram_config.json` data access (posters, sounds, playlists and user bindings) |
 | `roster.py` | `page_roster.json` data access |
 | `poster_content.py` | Per-poster content federation: resolve a poster → their Master-Pages → rendered videos |
 | `content_requests.py` | `content_requests.json` data access — Mini App content-request intake queue |
@@ -201,7 +189,7 @@ Control Plane modules share one prefix.
 | File | Lines | Purpose |
 |---|---|---|
 | `app.py` | 276 | FastAPI entry, router registration, lifespan, CORS, request logging |
-| `telegram_bot.py` | 1010 | Bot session, send/forward primitives, topic management, daily batch |
+| `telegram_bot.py` | — | Send-only sound assignments and sounds-topic creation |
 | `project_manager.py` | ~300 | Project CRUD, path utilities, sanitization |
 | `debug_logger.py` | ~200 | Structured logging setup |
 
@@ -234,8 +222,8 @@ Control Plane modules share one prefix.
 | Sub-tab | File | Purpose |
 |---|---|---|
 | Roster | `RosterTab.tsx` | Page roster CRUD and project assignment |
-| Telegram | `TelegramTab.tsx` | Bot config, staging group, posters, page assignment to posters, topic sync |
-| Sounds | `SoundsTab.tsx` | Sound library: sync from Hub/Notion, manual add/edit, forward to posters |
+| Telegram | `TelegramTab.tsx` | Bot config, posters and page assignments |
+| Sounds | `SoundsTab.tsx` | Sound library: sync from Hub/Notion and manual add/edit |
 | Uploads | `UploadsTab.tsx` | TikTok/IG direct upload jobs and status |
 
 ### Tab switching
@@ -293,8 +281,7 @@ separate provider integrations.
 - **`telegram_config.json` and `page_roster.json` are the live DB.** Atomic writes (tmp + rename). They live on the Railway volume so they survive deploys and restarts.
 - **Bot token priority: env var > stored config.** Lets ops override without redeploys.
 - **Source-of-truth split for sounds:** Campaign Hub owns "what's active," Notion owns "what's the URL," AI bridges naming differences.
-- **Forum topics for organization.** Both staging group and poster groups use Telegram forum topics — one topic per page. Posters' Sound Assignment topics are separate.
-- **Append-only topic mappings by default.** Topic creation never overwrites existing mappings unless `force=True` is explicitly passed (prevents accidental remapping bugs).
+- **Campaign Sounds topics.** The bot creates a poster's sounds topic only when an assignment needs one. Legacy staging and inventory keys are ignored and retained on disk. A legacy `schedule.timezone` still dates the assignment message (default America/New_York); other schedule fields are ignored.
 - **In-memory job state** — restart loses background job tracking, but files on disk and Telegram messages survive.
 - **Single FastAPI process** — frontend served from same origin as API in production. No separate Node server.
 
@@ -310,14 +297,12 @@ separate provider integrations.
 
 - Don't break the bot token priority (env over config)
 - Don't write to `telegram_config.json` non-atomically (use `save_config`)
-- Don't overwrite existing topic mappings without `force=True`
 - Don't bypass `services.telegram` — go through the data layer, not raw JSON
 - Don't add destructive bot operations (delete + repost) — append-only sends are safer
-- Don't auto-trigger forwards or sends on app startup — manual or schedule-driven only
+- Don't auto-trigger sound assignment sends on app startup
 
 ## Pending Work / Known Issues
 
-- **RESOLVED — destructive delete-and-repost behavior in inventory tracking.** Root cause: the old `_scan_topic_fallback()` in `telegram_bot.py` brute-forced topic scanning by forwarding every message back into the same staging group to read its media, then deleting the copy; a crash/rate-limit/permission failure between forward and delete orphaned content and desynced inventory. Fix (in place): the fallback is now inert (returns "scan unavailable", never forwards/deletes/sends); real backfill goes through the read-only Pyrogram scanner; the live `forward_new_messages()` path checkpoints its high-water mark per successful forward and caps it on a blocking error so no message is orphaned or re-forwarded. Pinned by `tests/test_telegram_bot_safety.py` (6 tests). Bot is safe to run.
 - **5 active campaigns unmatched** in latest sound sync (Liam St John, In Color, Alex Nicol, Gregory Alan Isakov, Matilda Lyn) — either missing TikTok Sound Links in Notion or names differ enough that AI matcher fails.
 - **Sound Assignments feature** — in development. Per-page sound playlists, with sends grouped per poster by their pages. UI lives in Campaign Hub (separate repo); lab provides backend data + endpoints + send primitives.
 
