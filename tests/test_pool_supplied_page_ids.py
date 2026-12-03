@@ -63,6 +63,9 @@ POOL_FED_PAGE_IDS = frozenset({
     "acct:user2524162424686",
     # between.the.lines66: vault pool clips with no Lab receipt (pad #746).
     "acct:between-the-lines66",
+    # miles.of.memories77: vault pool clips with no Lab receipt, same as
+    # between.the.lines66 (Miles lost every post from 11-29 to 12-03).
+    "acct:rail:6880a7944b9f074c700d6218",
 })
 
 
