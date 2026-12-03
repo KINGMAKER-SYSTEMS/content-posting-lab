@@ -490,6 +490,32 @@ def test_source_import_artifact_origin_is_independent_from_control_plane(lab, mo
             cp._source_artifact_origin()
 
 
+@pytest.mark.parametrize("origin", [
+    None, "", "http://content-lab.example.com", "https://user@content-lab.example.com",
+    "https://@content-lab.example.com",
+    "https://content-lab.example.com/path", "https://content-lab.example.com//",
+    "https://content-lab.example.com?query=1",
+    "https://content-lab.example.com#fragment", "https://[invalid", "https://:443",
+    "https://content-lab.example.com:invalid", "https://bad host.example.com",
+])
+def test_source_import_requires_public_origin_before_creating_job(lab, monkeypatch, origin):
+    client, intent, revision, started = lab
+    if origin is None:
+        monkeypatch.delenv("CONTENT_LAB_PUBLIC_ORIGIN", raising=False)
+    else:
+        monkeypatch.setenv("CONTENT_LAB_PUBLIC_ORIGIN", origin)
+
+    response = client.post(
+        "/api/control-plane/v1/source-imports",
+        headers=HEADERS,
+        json=_body(intent, revision),
+    )
+    assert response.status_code == 503
+    assert response.json()["detail"] == "source_import_public_origin_unavailable"
+    assert not cp._jobs_path().exists()
+    assert started == []
+
+
 def test_source_import_requires_allowlist_configuration(lab, monkeypatch):
     client, intent, revision, _ = lab
 

@@ -763,6 +763,7 @@ def test_archived_idempotency_key_rejected_by_source_import(
 
     monkeypatch.setattr(cp, "require_control_plane_bearer", lambda _auth: None)
     monkeypatch.setattr(cp, "_validated_source_url", validated_source_url)
+    monkeypatch.setenv("CONTENT_LAB_PUBLIC_ORIGIN", "https://content-lab.example.com")
     monkeypatch.setattr(cp, "exact_intent", lambda intent, _hash, **_kwargs: intent)
     monkeypatch.setattr(
         cp, "_current_master_pages_intent",

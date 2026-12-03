@@ -1961,3 +1961,87 @@ under local Node 26; CI uses Node 20). tools/ci_gate.py under xdist -n 8: 7386 p
 teardown, dossier_ingredients unselected model, two generation_moderation_retry christmas-pov
 cases); the other 5 are load-timing tests that pass alone.
 _________________________________________________________________________________
+
+## 2026-12-02 — Factory #474 conflict resolution after ABN retirement
+
+agent: ocean-codex (Ocean openai-codex/gpt-6.1-sol)
+worktree: factory/474-youtube-publish-always-reports-v-a917f0
+
+Resolved the modify/delete conflicts in `routers/agenticnews.py` and
+`tests/test_abn_youtube.py` by retaining main's intentional ABN removal (#519).
+The PR's asset-URL-to-disk-path fix has no remaining publisher to apply to;
+restoring these files would resurrect an orphan router and tests importing
+removed services. Added focused retirement coverage for publish-package GET
+and publish POST, with and without a built frontend. No publishing performed.
+
+Verification: `python3 -m pytest -q tests/test_api404_retired_paths.py` —
+21 passed. Full suite not run, per factory instructions.
+
+_________________________________________________________________________________
+
+## 2026-12-02 — Factory #473 conflict resolution after ABN retirement
+
+agent: ocean-codex (Ocean openai-codex/gpt-6.1-sol)
+worktree: factory/473-abn-auto-publish-calls-its-own-s-b736a8
+
+Resolved modify/delete conflicts in `routers/agenticnews.py`,
+`services/abn_factory.py`, and `tests/test_abn_youtube.py` by preserving
+main's intentional ABN retirement (#519). Removed the incoming orphan
+`services/abn_publishing.py` helper as well: its direct async publishing
+operation has no remaining factory or publisher, and its dependencies were
+retired. This supersedes the blocking self-HTTP-call fix without restoring
+the deleted pipeline. Added focused regression coverage that the three
+publication modules remain absent; existing retired publish-endpoint checks
+continue to cover built and unbuilt frontend states. No publishing performed.
+
+Verification: `python3 -m pytest -q tests/test_api404_retired_paths.py` —
+24 passed, 1 warning. Full suite not run, per factory instructions.
+
+## 2026-12-03 — Factory #473 / PR #495 CI attempt 3: atomic test handshakes
+
+agent: ocean-codex
+worktree: factory/473-abn-auto-publish-calls-its-own-s-b736a8
+
+Fixed the new CI failure in the owned-import parent-death regression. Both
+fixture subprocesses now write their PID to a sibling pending file and rename
+it into place, so the reader's existence handshake cannot observe an empty or
+partial PID. Kept exact-birth process observations and cleanup assertions intact;
+no production process behavior, CI configuration, or ABN retirement changed.
+
+Verification:
+- `python3 -m pytest -q tests/test_owned_import_process.py tests/test_api404_retired_paths.py` — 50 passed.
+- `for run in 1 2 3 4 5; do python3 -m pytest -q tests/test_owned_import_process.py::test_parent_death_closes_private_pipe_and_stops_supervisor_descendants || exit; done` — all five passed.
+- `python3 -m pytest -q tests/test_owned_import_process.py tests/test_api404_retired_paths.py tests/test_capability_job_snapshot_perf.py::test_capabilities_p95_p99_under_concurrent_writes tests/test_generation_moderation_retry.py::test_the_people_family_list_covers_the_whole_catalog 'tests/test_generation_moderation_retry.py::test_every_real_catalog_prompt_gets_person_wording_only_if_its_family_depicts_people[christmas_pov.v1.json-christmas-pov]' tests/test_dossier_ingredients.py::test_selected_version_ignores_an_unselected_model_option tests/test_upload_api.py::test_provider_receives_staged_original_bytes_not_retargeted_symlink` — 52 passed, 3 failed. All three failures are already listed in tests/ci-known-failures.txt (Christmas catalog classification/person wording and unused-provider lookup); left unrelated baseline defects unchanged. Performance and upload failures did not reproduce.
+- `git diff --check` — passed. Full suite not run, per factory instructions.
+
+## 2026-12-03 — Factory #470 CI legacy render parity stabilization
+
+agent: ocean-codex (Ocean openai-codex/gpt-6.1-sol)
+worktree: factory/470-control-plane-py-keeps-an-unused-0adca9
+
+Pinned the final x264 encoder to one thread only inside the legacy exact-byte
+parity test. Threaded VBV encoding can vary across independent encodes under
+load; the test still compares complete receipt bytes and artifact hashes across
+repair-flag off/on requests without a repair field. Production rendering and
+CI baselines are unchanged. Corrected stale comments claiming a committed golden.
+
+Verification:
+- `python3 -m pytest -q tests/test_source_duration_repair_lab.py` — 28 passed
+  (an earlier invocation hit the tool's 200-second timeout; rerun completed).
+- `python3 -m pytest -q tests/test_source_duration_repair_lab.py::test_t2_legacy_parity_flag_off_and_on_no_field tests/test_control_plane_roster.py tests/test_control_plane_dossier_execution.py` — 123 passed.
+- `python3 -m pytest -q tests/test_generation_moderation_retry.py::test_the_people_family_list_covers_the_whole_catalog 'tests/test_generation_moderation_retry.py::test_every_real_catalog_prompt_gets_person_wording_only_if_its_family_depicts_people[christmas_pov.v1.json-christmas-pov]' tests/test_dossier_ingredients.py::test_selected_version_ignores_an_unselected_model_option tests/test_upload_api.py::test_provider_receives_staged_original_bytes_not_retargeted_symlink` — 1 passed (upload), 3 existing known failures, all already in tests/ci-known-failures.txt.
+
+No full suite, workflow changes, provider calls, push or PR edits.
+
+## 2026-12-03 — Factory #470 / PR #498 ledger conflict resolution
+
+agent: ocean-codex (Ocean openai-codex/gpt-6.1-sol)
+worktree: factory/470-control-plane-py-keeps-an-unused-0adca9
+
+Resolved the `events.md` conflict by retaining both main's Factory #473 entries
+and this PR's Factory #470 legacy render parity entry. Removed conflict markers;
+no runtime code or test behavior changed. Verified every line from both Git
+conflict stages remains in the resolved ledger.
+
+Verification: `python3 -m pytest -q tests/test_no_production_host_guard.py::test_non_python_files_name_production_urls_only_when_allowlisted`
+— 1 passed, 1 warning. Full suite not run, per factory instructions.

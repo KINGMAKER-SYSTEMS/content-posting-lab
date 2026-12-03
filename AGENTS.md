@@ -79,7 +79,15 @@
   whose ComfyUI is rendering someone else's job (or whose load is over
   `LOCAL_WORKER_MAX_LOAD`) checks in with `claim?busy=true` and takes nothing;
   an unclaimed hand-off gives up after `local.claim_timeout_s`. A down, busy or
-  failed local engine falls to the next entry; a request shape the local engine
+  failed local engine falls to the next entry, except that a job which asked
+  for a local engine waits in that engine's line when it is only busy
+  (`local.overflow: wait`, the default; clips are rendered ahead of need, so a
+  full Studio queue never buys paid renders) and gets no claim timeout; only
+  `local.overflow: hosted` lets it overflow to paid. With `local.paid_fallback: false`
+  (Studio only) a chain naming a local engine never reaches its paid entry: the
+  job is served locally, waits in line, or fails when the Studio is down or the
+  render fails. Providers with no local twin (Hailuo, FLUX stills, P-Video,
+  Grok) are unaffected. A request shape the local engine
   refuses (`ValueError`) skips it quietly. A chain holds at most one paid
   provider, after every local one, and a paid failure ends the job as before, so
   one job makes at most one paid request plus that provider's own retries. A
@@ -108,6 +116,11 @@
   recreate-directory child before any job write or deletion. Reject encoded
   parent traversal and symlinked job directories; listing skips unsafe jobs and
   symlinked frame assets. The browser's UUID job IDs remain supported.
+
+- `routers/slideshow.py` streams image and audio uploads in bounded chunks.
+  Image requests accept at most 20 files of 25 MiB each; audio accepts one
+  file of 50 MiB. Oversized requests return 413 and remove staged files before
+  publishing images. Image cropping runs off the event loop.
 
 - Recreate LaMa frame cleaning records a private exact-image/mask/version
   budget-pending identity before the debit and a separate submission intent
@@ -533,6 +546,9 @@
   The zero-plan explanation uses the same eligible photo set as planning:
   fewer eligible photos than the template requires reports a library shortage;
   enough eligible photos held by reservations reports generic exhaustion.
+- Job-store mutations initialize only a missing store. Unreadable or invalid
+  existing JSON, including a missing `jobs` key, fails closed with 503 and is
+  never replaced with an empty history.
 - The job store's archive index has one reader,
   `job_store_compaction.read_archive_index`: a missing key means nothing is
   archived yet, a dict is the index, and anything else (null included) raises
@@ -943,7 +959,8 @@
   hashes, byte counts, and media facts. An input already matching that exact
   refillable contract is retained byte-for-byte without another encode.
   Source-import artifact URLs use only the
-  configured `CONTENT_LAB_PUBLIC_ORIGIN`; the separate
+  configured `CONTENT_LAB_PUBLIC_ORIGIN`, which must be a bare HTTPS origin
+  before intake can create or restart a job; the separate
   `CONTENT_LAB_CONTROL_PLANE_ORIGIN` remains the authority for reading page-vault
   media from Control Plane. Source imports try public downloads first; only an
   exact YouTube host's authentication refusal may use a private copy of the
@@ -1272,6 +1289,8 @@
   module and return the same versioned schema and hashes.
 
 ## Verification
+- Run `python -m pytest -q tests/test_slideshow_upload_cleanup.py tests/test_slideshow_upload_limits.py`
+  for slideshow upload limits, cleanup and off-thread cropping.
 - Run `pytest -q tests/test_generated_media_retention.py tests/test_source_import_flat_retention.py tests/test_scrambler_private_retention.py tests/test_slideshow_runner_ownership.py tests/test_truck_recovery_runner_ownership.py`
   for retention deadlines, malformed-job holds, probe fairness and protected media ownership.
 - Run `pytest -q tests/test_retention_descriptor_plan_peer_probe.py tests/test_retention_directory_descriptor_peer_probe.py tests/test_retention_resolver_plan_peer_probe.py tests/test_layerb_loop_recipe_runtime.py`

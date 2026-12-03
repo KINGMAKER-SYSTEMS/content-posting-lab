@@ -9,3 +9,6 @@ tests/test_upload_api.py::test_provider_receives_staged_original_bytes_not_retar
 tests/test_capability_job_snapshot_perf.py*
 tests/test_post_render.py::test_class_guard_nothing_missing_from_the_video_passes_and_a_real_render_is_never_not_drawn*
 tests/test_caption_glyph_admission.py::test_real_caption_pool_keeps_ordinary_bytes_and_refuses_emoji*
+# Flaky on CI runners: failed on unrelated PRs and/or main, passed on others (2026-12-02).
+tests/test_source_duration_repair_lab.py::test_t2_legacy_parity_flag_off_and_on_no_field*
+tests/test_scrambler_feed_pull.py::test_concurrent_read_during_replace_never_sees_bad_pair*
