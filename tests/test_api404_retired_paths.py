@@ -111,6 +111,18 @@ def test_retired_youtube_publish_endpoints_404(tmp_path, monkeypatch, built, met
     assert response.json() == {"detail": "Not Found"}
 
 
+@pytest.mark.parametrize("module", [
+    "routers.agenticnews",
+    "services.abn_factory",
+    "services.abn_publishing",
+])
+def test_retired_abn_publication_modules_remain_removed(module):
+    """The async auto-publish fix must not resurrect the retired ABN pipeline."""
+    from importlib.util import find_spec
+
+    assert find_spec(module) is None
+
+
 def test_known_api_wrong_method_keeps_405_and_allow(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "FRONTEND_DIR", _build_dist(tmp_path))
     _ensure_spa_catchall()

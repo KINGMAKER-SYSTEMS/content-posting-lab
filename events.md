@@ -1976,3 +1976,23 @@ and publish POST, with and without a built frontend. No publishing performed.
 
 Verification: `python3 -m pytest -q tests/test_api404_retired_paths.py` —
 21 passed. Full suite not run, per factory instructions.
+
+_________________________________________________________________________________
+
+## 2026-12-02 — Factory #473 conflict resolution after ABN retirement
+
+agent: ocean-codex (Ocean openai-codex/gpt-6.1-sol)
+worktree: factory/473-abn-auto-publish-calls-its-own-s-b736a8
+
+Resolved modify/delete conflicts in `routers/agenticnews.py`,
+`services/abn_factory.py`, and `tests/test_abn_youtube.py` by preserving
+main's intentional ABN retirement (#519). Removed the incoming orphan
+`services/abn_publishing.py` helper as well: its direct async publishing
+operation has no remaining factory or publisher, and its dependencies were
+retired. This supersedes the blocking self-HTTP-call fix without restoring
+the deleted pipeline. Added focused regression coverage that the three
+publication modules remain absent; existing retired publish-endpoint checks
+continue to cover built and unbuilt frontend states. No publishing performed.
+
+Verification: `python3 -m pytest -q tests/test_api404_retired_paths.py` —
+24 passed, 1 warning. Full suite not run, per factory instructions.
