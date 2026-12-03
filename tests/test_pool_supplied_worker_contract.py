@@ -87,6 +87,68 @@ def test_vendored_worker_validator_matches_live_sha():
     assert hashlib.sha256(VENDORED.read_bytes()).hexdigest() == WORKER_VALIDATOR_SHA256
 
 
+WORKER_SOURCE_ORIGIN_BODY = HERE / "fixtures/worker-source-origin/receiptless-pool-clip-body.json"
+
+
+def _live_worker_pool_body() -> dict:
+    """The exact post-render body the Worker builds for a receipt-less finished
+    vault_pool clip (control-plane-worker test/scheduler/poolClipPreparation.test.mjs
+    test 1, written with POOL_ORIGIN_FIXTURE_OUT). Its page is NOT on the list."""
+    return json.loads(WORKER_SOURCE_ORIGIN_BODY.read_text())
+
+
+def _enqueue_as_control_plane(tmp_path, body: dict, key: str):
+    """Enqueue exactly as the Control Plane route does; the decision under test is made at enqueue."""
+    from services import post_render_jobs as jobs
+
+    worker = jobs.PostRenderJobs(tmp_path / "jobs")
+    return worker, worker.enqueue(jobs.RenderJobSubmission.model_validate(body), key)
+
+
+def test_live_worker_receiptless_pool_body_is_queued_for_a_page_not_on_the_list(tmp_path):
+    """CI guard (gap #5, 12-03). The Worker's exact body for a receipt-less pool
+    clip must be accepted on a page that is NOT in recipes/pool-supplied-pages.v1.json.
+    If either side renames or drops ``source_origin`` this goes red before a
+    page can lose a day of posts to the hand-kept list again."""
+    body = _live_worker_pool_body()
+    assert body["source_provenance"] is None
+    assert body["source_origin"]["kind"] == "vault_pool"
+    page_id = body["request"]["page_id"]
+    assert page_id not in load_pool_supplied_page_ids(), page_id
+    _worker, accepted = _enqueue_as_control_plane(tmp_path, body, "worker-source-origin-fixture")
+    assert accepted["state"] == "queued", accepted
+    assert accepted["error_code"] is None
+
+
+def test_live_worker_body_stripped_of_its_attestation_is_still_refused_off_the_list(tmp_path):
+    """The footage-rights purpose of the gate is intact: no receipt and no
+    attestation on an unlisted page is still regeneration_needed."""
+    body = _live_worker_pool_body()
+    body.pop("source_origin")
+    _worker, accepted = _enqueue_as_control_plane(tmp_path, body, "worker-no-origin-fixture")
+    assert accepted["state"] == "regeneration_needed"
+    assert accepted["error_code"] == "source_treatment_provenance_missing"
+
+
+def test_every_listed_page_and_an_unlisted_one_render_an_attested_pool_clip(tmp_path):
+    """No active pool-fed page's supply path may depend on the list: with the
+    Worker's attestation every listed page and an unlisted page are queued."""
+    body = _live_worker_pool_body()
+    for index, page_id in enumerate([*LISTED_PAGES, UNLISTED_PAGE]):
+        candidate = json.loads(json.dumps(body))
+        slot = json.loads(candidate["slot_payload_json"])
+        slot["page_id"] = page_id
+        candidate["slot_payload_json"] = json.dumps(slot, separators=(",", ":"))
+        candidate["request"]["page_id"] = page_id
+        candidate["request"]["slot_payload_sha256"] = hashlib.sha256(candidate["slot_payload_json"].encode()).hexdigest()
+        candidate["request"]["slot_id"] = f"slot:origin-guard-{index}"
+        slot["slot_id"] = candidate["request"]["slot_id"]
+        candidate["slot_payload_json"] = json.dumps(slot, separators=(",", ":"))
+        candidate["request"]["slot_payload_sha256"] = hashlib.sha256(candidate["slot_payload_json"].encode()).hexdigest()
+        _worker, accepted = _enqueue_as_control_plane(tmp_path / str(index), candidate, f"origin-guard-{index}")
+        assert accepted["state"] == "queued", (page_id, accepted)
+
+
 def test_worker_accepts_catalog_for_every_listed_and_one_unlisted_page(tmp_path):
     _require_node_or_skip()
     # The exact roster guard separately checks membership, including Culture Core.

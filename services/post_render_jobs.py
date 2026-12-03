@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from services.post_render import (
     Hash, Identity, MAX_SOURCE_BYTES, MAX_FINAL_BYTES, MAX_OVERLAY_BYTES, MAX_QA_BYTES,
-    PostRenderError, PostRenderRequest, RenderedPost, render_post, sha256, source_visual_matches, _caption_delivery,
+    PostRenderError, PostRenderRequest, RenderedPost, VaultPoolOrigin, render_post, sha256, source_visual_matches, _caption_delivery,
     BURNED_REFUSED_MARKER, BURNED_REFUSED_SCHEMA, IN_APP_FALLBACK_CLEAN_ONLY_CODES,
     _unique_object, _reject_nonfinite, source_duration_repair_enabled,
 )
@@ -270,10 +270,24 @@ class RenderJobSubmission(BaseModel):
     request: Annotated[PostRenderRequest | TimedPostRenderRequest, Field(discriminator="schema_")]
     slot_payload_json: str = Field(min_length=2, max_length=256 * 1024)
     source_provenance: SourceProvenance | None = None
+    # Optional and absent for every submission that carries a receipt. Older
+    # Workers never send it; the hand list below stays as the second path for
+    # them. Serialized only when present (see submission_json) so the stored
+    # request_hash of every pre-existing job is byte-identical.
+    source_origin: VaultPoolOrigin | None = None
 
     @model_validator(mode="after")
     def bind_slot_and_provenance(self):
         request = self.request
+        origin = self.source_origin
+        if origin is not None:
+            # A clip with a producer receipt is not a pool clip, and the
+            # attestation is bound to the exact bytes the fetcher will hash:
+            # the same content-addressed key the Worker's source door serves.
+            if self.source_provenance is not None:
+                raise ValueError("source_origin contradicts source_provenance")
+            if origin.source_sha256 != request.source_sha256 or origin.r2_key != f"videos/{request.source_sha256}.mp4":
+                raise ValueError("source_origin does not match the immutable render request")
         if sha256(self.slot_payload_json.encode()) != request.slot_payload_sha256:
             raise ValueError("exact slot payload hash mismatch")
         slot = json.loads(self.slot_payload_json)
@@ -308,6 +322,30 @@ class RenderJobSubmission(BaseModel):
                 or provenance.source_visual_treatment_sha256 != request.source_visual_treatment_sha256):
             raise ValueError("regeneration_required: missing or different source treatment provenance")
         return self
+
+
+def submission_json(submission: RenderJobSubmission) -> str:
+    """The immutable, hashed submission bytes.
+
+    ``source_origin`` is written only when present: a submission without it
+    serializes exactly as it did before the field existed, so every stored
+    request_hash still matches its replayed key instead of raising
+    idempotency_conflict across the deploy that added the field.
+    """
+    exclude = {"source_origin"} if submission.source_origin is None else None
+    return submission.model_dump_json(by_alias=True, exclude=exclude)
+
+
+def pool_supplied_submission(submission: RenderJobSubmission) -> bool:
+    """May this receipt-less source render as a finished vault-pool clip?
+
+    Two authorities, either is enough: the Worker's per-asset attestation
+    (``source_origin``, bound to the request's sha and content-addressed key),
+    or the page being on the committed pool-supplied list (older Workers).
+    A submission that carries a receipt is never a pool clip.
+    """
+    return submission.source_provenance is None and (
+        submission.source_origin is not None or is_pool_supplied(submission.request.page_id))
 
 
 @dataclass(frozen=True, repr=False)
@@ -666,7 +704,7 @@ class PostRenderJobs:
         if not re.fullmatch(r"[A-Za-z0-9._:-]{8,200}", key):
             raise RenderJobError("invalid_idempotency_key")
         submission = RenderJobSubmission.model_validate(submission.model_dump(by_alias=True))
-        payload = submission.model_dump_json(by_alias=True)
+        payload = submission_json(submission)
         request_hash = sha256(payload.encode())
         request, now = submission.request, self.clock_ms()
         if request.created_at_ms > now:
@@ -683,7 +721,7 @@ class PostRenderJobs:
                 raise RenderJobError("idempotency_conflict")
             if not existing:
                 has_provenance = submission.source_provenance is not None
-                pool_without_provenance = not has_provenance and is_pool_supplied(request.page_id)
+                pool_without_provenance = pool_supplied_submission(submission)
                 matches = pool_without_provenance or (has_provenance and source_visual_matches(request))
                 state = "queued" if matches else "regeneration_needed"
                 reason = None if matches else "source_treatment_mismatch" if has_provenance else "source_treatment_provenance_missing"
@@ -775,7 +813,7 @@ class PostRenderJobs:
 
     def provide_provenance(self, job_id: str, submission: RenderJobSubmission) -> dict:
         submission = RenderJobSubmission.model_validate(submission.model_dump(by_alias=True))
-        payload = submission.model_dump_json(by_alias=True)
+        payload = submission_json(submission)
         request_hash = sha256(payload.encode())
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -790,6 +828,7 @@ class PostRenderJobs:
             new = submission.model_dump(by_alias=True)
             for value in (old, new):
                 value.pop("source_provenance")
+                value.pop("source_origin")
                 value["request"].pop("source_visual_treatment_json")
                 value["request"].pop("source_visual_treatment_sha256")
             if old != new or row["state"] != "regeneration_needed" or row["attempts"] != 0:
@@ -1829,10 +1868,13 @@ class PostRenderJobs:
                     raise RenderJobError("SOURCE_DURATION_REPAIR_UNSUPPORTED")
             self.fetcher(request, source)
             renderer_kwargs = {"clock_ms": self.clock_ms}
-            if submission.source_provenance is None and is_pool_supplied(request.page_id):
-                # A listed pool page supplies a finished clip, so this is the
-                # one path permitted to cross the renderer's no-receipt gate.
+            if pool_supplied_submission(submission):
+                # A finished pool clip (Worker-attested per asset, or a listed
+                # pool page) is the one path permitted to cross the renderer's
+                # no-receipt gate.
                 renderer_kwargs["allow_pool_supplied_without_provenance"] = True
+                if submission.source_origin is not None:
+                    renderer_kwargs["source_origin"] = submission.source_origin
             self.renderer(source, self._output(row), request, **renderer_kwargs)
             authority = self._verify_output(row)
             self._finish(row, authority)
