@@ -31,7 +31,10 @@ async def create_render(
         renders.audit(None, None, None, None, exc.result)
         raise _http(exc) from exc
     try:
-        payload = renders.read_body(await request.body())
+        payload = await renders.read_request_body(
+            request.stream,
+            request.headers.get("content-length"),
+        )
         job, snapshot = renders.accept(requester, payload)
     except renders.AgentError as exc:
         renders.audit(

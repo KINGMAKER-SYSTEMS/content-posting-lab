@@ -17,6 +17,7 @@ import os
 import re
 import threading
 import uuid
+from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -572,9 +573,17 @@ async def _generate(job_id: str, snapshot: dict[str, Any]) -> str:
     return str(path)
 
 
-def read_body(raw: bytes) -> Any:
-    if len(raw) > _MAX_BODY:
-        raise AgentError(413, "request body is too large", "bad_request")
+def _declared_length(content_length: str | None) -> int | None:
+    """Parse a Content-Length header. Untrusted values are ignored."""
+    if content_length is None:
+        return None
+    text = content_length.strip()
+    if not text.isdigit():
+        return None
+    return int(text)
+
+
+def _decode_body(raw: bytes | bytearray) -> Any:
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -583,3 +592,33 @@ def read_body(raw: bytes) -> Any:
         return json.loads(text) if text.strip() else None
     except json.JSONDecodeError as exc:
         raise AgentError(400, "body must be JSON", "bad_request") from exc
+
+
+def read_body(raw: bytes | bytearray) -> Any:
+    if len(raw) > _MAX_BODY:
+        raise AgentError(413, "request body is too large", "bad_request")
+    return _decode_body(raw)
+
+
+async def read_request_body(
+    open_stream: Callable[[], AsyncIterator[bytes]],
+    content_length: str | None = None,
+) -> Any:
+    """Read one JSON body, stopping once it passes ``_MAX_BODY``.
+
+    A Content-Length over the limit is refused before ``open_stream`` is
+    called. Otherwise each chunk is counted and the stream is not pulled
+    again after the running total would pass the limit, so the rest of a
+    large upload is never buffered. Cap checks run only after this returns.
+    """
+    announced = _declared_length(content_length)
+    if announced is not None and announced > _MAX_BODY:
+        raise AgentError(413, "request body is too large", "bad_request")
+    buf = bytearray()
+    async for chunk in open_stream():
+        if not chunk:
+            continue
+        if len(chunk) > _MAX_BODY - len(buf):
+            raise AgentError(413, "request body is too large", "bad_request")
+        buf.extend(chunk)
+    return read_body(buf)

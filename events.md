@@ -2280,3 +2280,21 @@ exempt. No conflict markers remain. No dependency or workflow change.
 
 Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_agent_renders.py tests/test_telegram_auth_and_send_confinement.py tests/test_local_worker_api_key.py` — 101 passed, 1 warning in 2.48s at 2026-12-03T13:23:28Z (HEAD aae08468277aeba8e9fc498620847e0e245f1bbc). CI defines no Python formatter or lint step. Full suite not run.
 _________________________________________________________________________________
+
+## 2026-12-03 — Factory #522 agent render body limit
+
+agent: grok (grok grok-4.7) on studio
+worktree: factory/522-agent-render-api-queue-a-local-c-1e594c
+run: content-posting-lab-522-1e594c attempt 4
+
+`POST /api/agent/renders` was buffering the whole upload with `request.body()`
+before the 40,000,000-byte check, so an authenticated caller could exhaust
+memory before the route returned 413. The same full read happened when the
+requester was already over a cap, because those checks run after the body is
+in memory. The route now counts `request.stream()` and stops as soon as the
+next chunk would pass the limit. A Content-Length that already declares a
+larger body is refused before the stream is opened. A body that fits is still
+accepted, and a normal over-cap request is still 429.
+
+Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_agent_renders.py` — 25 passed, 1 warning in 1.58s at 2026-12-03T13:47:20Z (HEAD c411e7edf81581e7298e42535113fce473825250, dirty). `git diff --check` passed. CI defines no Python formatter or lint step. No dependency changes. Full suite not run.
+_________________________________________________________________________________

@@ -164,6 +164,123 @@ async def test_daily_cap_rejects_after_the_day_is_full(client, tmp_path, monkeyp
     assert _log_lines()[-1]["result"] == "rate_limited"
 
 
+_UNREAD = b"SENTINEL_UNREAD_BODY"
+
+
+async def _post_chunks(
+    chunks: list[bytes],
+    *,
+    token: bytes | None = TOKEN.encode(),
+    content_length: bytes | None = None,
+) -> tuple[int, dict, list[bytes]]:
+    """POST chunked bytes through the production app and record each chunk it pulls."""
+    from app import app
+
+    received: list[bytes] = []
+    index = 0
+
+    async def receive():
+        nonlocal index
+        if index >= len(chunks):
+            return {"type": "http.request", "body": b"", "more_body": False}
+        body = chunks[index]
+        index += 1
+        received.append(body)
+        return {"type": "http.request", "body": body, "more_body": index < len(chunks)}
+
+    headers = [(b"content-type", b"application/json")]
+    if token is not None:
+        headers.append((b"x-agent-token", token))
+    if content_length is not None:
+        headers.append((b"content-length", content_length))
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/agent/renders",
+        "raw_path": b"/api/agent/renders",
+        "query_string": b"",
+        "headers": headers,
+        "client": ("127.0.0.1", 9),
+        "server": ("test", 80),
+    }
+    messages: list[dict] = []
+
+    async def send(message):
+        messages.append(message)
+
+    await app(scope, receive, send)
+    status = next(message["status"] for message in messages if message["type"] == "http.response.start")
+    raw = b"".join(message.get("body", b"") for message in messages if message["type"] == "http.response.body")
+    return status, json.loads(raw), received
+
+
+async def test_an_oversized_body_is_refused_before_the_rest_is_read(monkeypatch):
+    monkeypatch.setattr(renders, "_MAX_BODY", 10)
+    status, body, received = await _post_chunks([b"0123456789", b"X", _UNREAD])
+    assert status == 413
+    assert body["detail"] == "request body is too large"
+    assert received == [b"0123456789", b"X"]
+    assert _log_lines()[-1]["result"] == "bad_request"
+    assert _UNREAD.decode() not in renders.log_path().read_text(encoding="utf-8")
+
+
+async def test_a_declared_oversize_is_refused_before_any_byte_is_read(monkeypatch):
+    monkeypatch.setattr(renders, "_MAX_BODY", 10)
+    status, body, received = await _post_chunks(
+        [_UNREAD],
+        content_length=b"11",
+    )
+    assert status == 413
+    assert body["detail"] == "request body is too large"
+    assert received == []
+    assert _log_lines()[-1]["result"] == "bad_request"
+    assert _UNREAD.decode() not in renders.log_path().read_text(encoding="utf-8")
+
+
+async def test_an_over_cap_requester_still_stops_at_the_body_limit(monkeypatch):
+    monkeypatch.setenv("AGENT_RENDER_MAX_ACTIVE", "0")
+    monkeypatch.setattr(renders, "_MAX_BODY", 10)
+    status, body, received = await _post_chunks([b"0123456789", b"X", _UNREAD])
+    assert status == 413
+    assert body["detail"] == "request body is too large"
+    assert received == [b"0123456789", b"X"]
+    assert _log_lines()[-1]["result"] == "bad_request"
+    assert _UNREAD.decode() not in renders.log_path().read_text(encoding="utf-8")
+
+
+async def test_missing_token_does_not_read_the_body():
+    status, body, received = await _post_chunks([_UNREAD, b"more"], token=None)
+    assert status == 401
+    assert body["detail"] == "invalid or missing agent token"
+    assert received == []
+    assert _log_lines()[-1]["result"] == "unauthorized"
+    assert _UNREAD.decode() not in renders.log_path().read_text(encoding="utf-8")
+
+
+async def test_a_body_at_the_limit_is_accepted_and_one_byte_over_is_refused(client, tmp_path, monkeypatch):
+    _stub_file(tmp_path, monkeypatch)
+    raw = json.dumps(_shot()).encode("utf-8")
+    monkeypatch.setattr(renders, "_MAX_BODY", len(raw))
+    accepted = await client.post(
+        "/api/agent/renders",
+        headers={**AUTH, "content-type": "application/json"},
+        content=raw,
+    )
+    assert accepted.status_code == 202, accepted.text
+    monkeypatch.setattr(renders, "_MAX_BODY", len(raw) - 1)
+    refused = await client.post(
+        "/api/agent/renders",
+        headers={**AUTH, "content-type": "application/json"},
+        content=raw,
+    )
+    assert refused.status_code == 413, refused.text
+    assert refused.json()["detail"] == "request body is too large"
+    assert _log_lines()[-1]["result"] == "bad_request"
+
+
 async def test_accepted_job_reaches_done_with_an_absolute_output(client, tmp_path, monkeypatch):
     calls = _stub_file(tmp_path, monkeypatch)
     image = tmp_path / "start.png"

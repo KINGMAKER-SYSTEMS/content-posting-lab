@@ -86,7 +86,9 @@
   blocks these routes. Each requester may have at most
   `AGENT_RENDER_MAX_ACTIVE` (default 2) queued or running jobs and
   `AGENT_RENDER_DAILY` (default 20) accepted jobs per UTC day; either limit
-  answers 429. The daily count is the day's `accepted` lines in
+  answers 429. The POST body is counted as it arrives and refused at
+  40,000,000 bytes, before any further byte is buffered, including when the
+  requester is already over a cap. The daily count is the day's `accepted` lines in
   `logs/agent_renders.jsonl`, so a restart does not reset it. ComfyUI's
   `_ServerGate` still runs one render at a time per server. Every call
   appends one JSON line to that log (`requester`, `engine`, `reason`, `id`,
