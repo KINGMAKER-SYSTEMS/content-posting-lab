@@ -2412,3 +2412,22 @@ Verification: `python3 -m pytest -q tests/test_agent_guide_docs.py tests/test_se
 — 37 passed. `git diff --check` passed. No code, workflow, dependency or lockfile
 changes. CI defines no Python formatter or lint step for these files. No commit,
 push, PR or label edits.
+
+_________________________________________________________________________________
+
+## 2026-12-03 — Factory #526 local-worker queue status line
+
+agent: grok (grok grok-4.7) on studio
+worktree: factory/526-ops-local-comfyui-worker-queue-h-56a51d
+run: content-posting-lab-526-56a51d attempt 1
+
+The local ComfyUI hand-off queue now logs one status line on each claim and
+each busy check-in: `local-worker live/cap, queued N, oldest pending <age>,
+last wake <time>`. Cap is 1. `GET /api/local-worker/status` (worker key)
+returns those numbers. When the worker is free and the oldest waiting job is
+older than 15 minutes, the line ends with `, STUCK` and one `ALERT local-worker`
+is logged for that episode, the same ALERT path the other lab alerts use.
+`/api/ready` includes `local_worker` when `LOCAL_WORKER_KEY` is set.
+`/api/health` does not. A stuck line does not fail readiness.
+
+Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_local_worker_status.py tests/test_local_worker.py tests/test_local_render_order.py tests/test_local_worker_api_key.py` — 59 passed, 1 warning in 6.07s at 2026-12-03T15:25:53Z. `git diff --check` passed. CI defines no Python formatter or lint step. No dependency changes. Full suite not run.

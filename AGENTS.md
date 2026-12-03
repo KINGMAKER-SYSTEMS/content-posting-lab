@@ -115,7 +115,19 @@ and verification commands; read the relevant one before changing a service.
   re-downloaded, by `generate_one`. Unclaimed jobs check pool liveness.
   Claimed jobs expire when their own worker stops heartbeating for
   `WORKER_STALE_SECONDS` or the render outlasts `COMFYUI_TIMEOUT_SECONDS`
-  from its claim. A restart drops queued hand-offs. Explicit local Generate
+  from its claim. Each claim and each busy check-in logs one line,
+  `local-worker <live>/<cap>, queued <n>, oldest pending <age>, last wake <time>`.
+  Live is a job this worker is rendering and cap is 1. Queued is jobs still
+  waiting. Last wake is that check-in. `GET /api/local-worker/status` uses the
+  same worker key and returns those numbers. The worker is free when it is
+  online, not marked busy, and not rendering. When it is free and the oldest
+  waiting job is older than 15 minutes, the line ends with `, STUCK` and one
+  `ALERT local-worker` is logged for that episode. That `ALERT` prefix is the
+  Slack/Telegram path the other lab alerts already use. A later wake that is
+  not stuck arms the alert again. `/api/ready` includes `local_worker` with
+  the same numbers when `LOCAL_WORKER_KEY` is set and omits it when the key
+  is unset. A stuck line does not by itself fail readiness. `/api/health`
+  stays anonymous and does not include the queue. A restart drops queued hand-offs. Explicit local Generate
   requests use a separate one-job permit from paid Generate requests. Concurrent
   result uploads use independent spool files. Only the winning result is handed
   to the waiting job.
@@ -1413,6 +1425,9 @@ and verification commands; read the relevant one before changing a service.
 - Run `pytest -q tests/test_health_tool_latency.py tests/test_smoke.py`
   for nonblocking single-flight tool refresh, missing-tool degradation and
   the public health response.
+- Run `pytest -q tests/test_local_worker_status.py` for the local-worker
+  wake line, the one STUCK alert, `GET /api/local-worker/status`, and the
+  `/api/ready` queue report.
 
 
 - Run `pytest -q tests/test_generation_budget_request_boundaries.py` for queued
