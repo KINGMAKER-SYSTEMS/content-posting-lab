@@ -51,7 +51,7 @@ RESERVED_HOST_SUFFIXES = (".test", ".example", ".invalid", ".localhost")
 # Tracked non-Python files that name production hosts by design.
 ALLOWLIST = {
     "AGENTS.md": "devlog/ownership doc; states where production runs, never loaded at runtime",
-    "CLAUDE.md": "agent operating doc; describes the deployed topology, never loaded at runtime",
+    "docs/claude-md-2026-04-archive.md": "archived 2026-04 agent operating doc; names the deployed topology as of that date",
     "events.md": "append-only devlog of production events, never loaded at runtime",
     "docs/post-render-setup.md": "deploy doc: the production ingress origins an operator sets",
     "docs/visual-admission.md": "deploy doc: where the production visual gate runs",

@@ -2393,3 +2393,22 @@ Verification commands and results
 /Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q --tb=short tests/test_{capability_job_snapshot,capability_job_snapshot_cache_key,job_store_compaction,media_retention_killswitch,generation_restart_recovery,slideshow_runner_ownership,truck_recovery_runner_ownership,source_runtime_startup,source_runtime_overlap,visual_admission_sweep_failures,source_byte_facts,job_token_rotation,control_plane_external_pages}.py
 # 293 passed, 1 warning
 ```
+time: [09:31] [03-12-26]
+agent: ocean-claude (ocean-claude)
+worktree: factory/528-docs-claude-md-is-from-april-and-090b26
+run: content-posting-lab-528-090b26 attempt 1
+type: [docs]: Issue #528 current agent guide
+area: [docs], [testing]
+
+CLAUDE.md is now a short current guide (last updated 2026-12-03) that points to
+AGENTS.md and lists the run, test, deploy, routing and hard rules. The April
+CLAUDE.md is kept verbatim as docs/claude-md-2026-04-archive.md, allowlisted in
+the production-host guard as a dated archive. AGENTS.md opens with a one-page
+"Start here" summary covering what the Lab does, its main parts, run, test,
+deploy and the logs and alerts. Its ownership, local-contract and verification
+sections stay in place because agents load that file as their rules.
+
+Verification: `python3 -m pytest -q tests/test_agent_guide_docs.py tests/test_setup_sh.py tests/test_no_production_host_guard.py`
+— 37 passed. `git diff --check` passed. No code, workflow, dependency or lockfile
+changes. CI defines no Python formatter or lint step for these files. No commit,
+push, PR or label edits.
