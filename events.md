@@ -2510,3 +2510,23 @@ tuples, the lavfi commands, and the stream-copy command for the master.
 
 Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_hdr_color_matrix.py tests/test_ffmpeg_cc.py tests/test_ffmpeg_encode_timeout.py` — 275 passed, 1 skipped, 1 warning in 23.46s at 2026-12-03T20:38:59Z (HEAD 157db60, dirty). The skip is the unset PQ master opt-in. `git diff --check` passed. CI defines no Python formatter or lint step. No dependency changes. Full suite not run.
 
+## 2026-12-03 — Factory #485 captured source-regeneration authority is opt-in
+
+agent: grok (grok grok-4.7) on studio
+worktree: factory/485-make-captured-source-regeneratio-e67390
+run: content-posting-lab-485-e67390 attempt 1
+
+The captured a323 parent and its registered recipe are not in this checkout
+(`/tmp/warner-real-parent-source-authority-1021.json` and the recipe file are
+absent, and `CONTENT_LAB_CAPTURED_PARENT_AUTHORITY` was unset), so they stay
+out of git. `tests/test_slot_source_regeneration.py` loads that pair through
+the `captured_parent_authority` marker and the `real_authority` fixture.
+Unset, the retired-master and foreign-page checks skip and name the command.
+Selecting the marker without the directory fails. A configured directory that
+is missing, not a directory, or missing either `parent-source.json` or
+`registered-recipes.json` fails and names the path. A present pair must bind
+the parent `cpl-dc0287c3a8d95056`, one matching registered record, and a
+resolvable intent. A loader stand-in proves that binding and does not pass
+the captured checks. AGENTS.md records the command.
+
+Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_slot_source_regeneration.py` — 65 passed, 2 skipped, 1 warning in 42.10s, checked at 2026-12-03T20:42:49Z (HEAD 157db60, dirty). The two skips are the captured checks; their skip text names the opt-in command. No capture directory was on this machine, so that command was not run against production records. `tests/test_agent_guide_docs.py` passed in the same check (3 passed). `git diff --check` passed. CI defines no Python formatter or lint step. No dependency changes. Full suite not run.

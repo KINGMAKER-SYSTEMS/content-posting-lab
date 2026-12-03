@@ -1562,6 +1562,20 @@ and verification commands; read the relevant one before changing a service.
   clips stay in the other QA gate tests:
   `pytest -q tests/test_qa_gate.py tests/test_qa_gate_stutter.py tests/test_qa_gate_wiring.py tests/test_qa_gate_generation_wiring.py tests/test_qa_gate_heal_preset.py tests/test_qa_gate_real_bodies.py`.
 
+- Captured source-regeneration authority stays outside this repo. The retired
+  parent and foreign-page checks use the `captured_parent_authority` marker
+  and the `real_authority` fixture in `tests/test_slot_source_regeneration.py`.
+  `CONTENT_LAB_CAPTURED_PARENT_AUTHORITY` names a directory with
+  `parent-source.json` and `registered-recipes.json` from that trimmed capture:
+  `CONTENT_LAB_CAPTURED_PARENT_AUTHORITY=/path/to/capture pytest -q -m captured_parent_authority tests/test_slot_source_regeneration.py`
+  When that variable is set, a missing directory or either missing file fails
+  the run and names the path. Selecting `-m captured_parent_authority` without
+  the variable fails too, as does any mark expression that selects those tests
+  only because they carry the marker. An unrelated exclusion such as
+  `-m 'not slow'` still skips. A loader stand-in is not that capture.
+  `pytest -q tests/test_slot_source_regeneration.py` runs the file; the two
+  captured checks skip unless the directory is set.
+
 ## Child devlog Index
 
 Source-import rollout compatibility: `services/source_import_layout.py` defines
