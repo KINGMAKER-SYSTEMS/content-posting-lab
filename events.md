@@ -2055,3 +2055,64 @@ Made the Scrambler feed replacement concurrency test wait for the reader to
 observe both the held intermediate pair and the completed replacement. This
 removes a reader scheduling race without changing the feed publication contract.
 _________________________________________________________________________________
+## 2026-12-02 — Factory #472 conflict resolution after ABN retirement
+
+agent: ocean-codex (Ocean openai-codex/gpt-6.1-sol)
+worktree: factory/472-kinetic-inserts-are-rendered-for-63fdfa
+
+Resolved the modify/delete conflicts in `services/abn_factory.py` and
+`tests/test_abn_factory.py` by retaining main's intentional ABN removal (#519).
+The PR's kinetic-insert propagation fix is superseded: the factory, timeline
+builders and their dependencies no longer exist on main. Restoring these two
+files would leave orphan code importing deleted services. Added focused
+regression coverage that both retired files remain absent, alongside the
+existing retired-API tests. No ABN pipeline or external action was run.
+
+Verification: `python3 -m pytest -q tests/test_api404_retired_paths.py` —
+23 passed (one dependency deprecation warning). Full suite not run, per factory
+instructions.
+
+## 2026-12-03 — Factory #472 CI legacy-parity stabilization
+
+agent: ocean-codex (Ocean openai-codex/gpt-6.1-sol)
+worktree: factory/472-kinetic-inserts-are-rendered-for-63fdfa
+
+The new CI failure compared exact receipt bytes from independent legacy
+FFmpeg renders. CI retained the same source hash but produced different final
+and QA hashes; the test passed on a serial local rerun. Reuse one synthetic
+source and constrain codec/filter threading inside this parity test only.
+Retain the real job runner, encode, decode, QA and exact receipt-byte equality;
+production delivery settings and the CI known-failure baseline are unchanged.
+Also corrected stale comments claiming this test reads committed goldens.
+The original kinetic-insert issue remains superseded by ABN retirement.
+
+Verification: `pytest -q tests/test_source_duration_repair_lab.py tests/test_api404_retired_paths.py`
+— 51 passed. Reran the four other CI-failing test IDs: the upload symlink case
+passed locally; the two Christmas catalog cases and the Dossier unused-provider
+case reproduced their existing baseline failures. No full suite run.
+
+## 2026-12-03 — Factory #472 / PR #496 event-log conflict resolution
+
+agent: ocean-codex (Ocean openai-codex/gpt-6.1-sol)
+worktree: factory/472-kinetic-inserts-are-rendered-for-63fdfa
+
+Resolved the append-only `events.md` conflict by retaining both main's #473
+entries and this PR's #472 entries. No production or test behavior changed.
+
+Verification: `python3 -m pytest -q tests/test_source_duration_repair_lab.py tests/test_api404_retired_paths.py`
+— 54 passed, 1 dependency deprecation warning. The initial run timed out;
+the completed rerun passed. Full suite not run, per factory instructions.
+
+## 2026-12-03 — Factory #472 / PR #496 parity-test conflict resolution
+
+agent: ocean-codex (Ocean openai-codex/gpt-6.1-sol)
+worktree: factory/472-kinetic-inserts-are-rendered-for-63fdfa
+
+Resolved `tests/test_source_duration_repair_lab.py` by combining main's
+final libx264 encoder and two-encode assertions with the PR's shared synthetic
+source and test-local deterministic codec/filter threading. Retained exact
+receipt-byte parity checks; production rendering remains unchanged.
+
+Verification: `python3 -m pytest -q tests/test_source_duration_repair_lab.py`
+— 28 passed, 1 dependency deprecation warning. No full suite run. CI defines
+no Python formatter or lint step. No dependencies changed.

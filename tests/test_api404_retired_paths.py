@@ -13,6 +13,8 @@ These tests build a real ``frontend/dist`` in ``tmp_path`` and drive the REAL
 way ``app.py`` does under the built condition, so the API catch-all must win
 over it for ``/api/`` paths but not for client routes like ``/apiculture``.
 """
+from pathlib import Path
+
 import pytest
 
 import app as app_module
@@ -64,6 +66,20 @@ def _client():
     # No context manager: entering it would run the app lifespan, which
     # tests/conftest.py deliberately avoids.
     return TestClient(app_module.app)
+
+
+@pytest.mark.parametrize("relative_path", [
+    "services/abn_factory.py",
+    "tests/test_abn_factory.py",
+])
+def test_retired_abn_factory_files_remain_removed(relative_path):
+    """ABN retirement supersedes the kinetic-insert fix and its pipeline tests.
+
+    Restoring either side of the modify/delete conflict leaves orphan code
+    importing services and timeline builders that main intentionally removed.
+    """
+    root = Path(__file__).resolve().parents[1]
+    assert not (root / relative_path).exists()
 
 
 # ------------------------------------------------------------------- built state
