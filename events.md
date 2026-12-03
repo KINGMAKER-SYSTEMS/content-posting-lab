@@ -2553,3 +2553,36 @@ unchanged.
 Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_scrambler_release_contract_independent.py tests/test_scrambler_fallback_alert.py tests/test_scrambler_executor_behavior.py::test_on_enqueue_without_originality_feed_plans_plain_and_reserves_nothing tests/test_scrambler_executor_behavior.py::test_on_enqueue_with_missing_page_handle_plans_plain tests/test_scrambler_preflight_origins.py::test_unmapped_master_plans_plain_and_logs_why` — 29 passed, 1 warning in 0.99s at 2026-12-03T21:35:10Z (HEAD c4b2f57, dirty). `git diff --check` passed. CI defines no Python formatter or lint step. No dependency changes. Full suite not run.
 
 
+## 2026-12-03 — Factory #486 portable finished-clip probe
+
+agent: grok (grok grok-4.7) on studio
+worktree: factory/486-make-finished-clip-probe-and-int-557394
+run: content-posting-lab-486-557394 attempt 1
+
+Real ffprobe, ordinal intake, authenticated download and readback now use the
+committed silent clip `tests/fixtures/finished-clips/silent-h264-1080x1920-6s.mp4`
+(sha256 `700bc7eae8a141540699e90c79e3910e7f2e585a0d38e5f48d2cef6939309115`,
+1080x1920 H.264, six seconds, no audio). That file is synthetic. It is not
+booked custody body `3fc6a5414216274fc6bc0d8eb78757516782f453e4120356379fbb0344779a43`,
+and a passing probe of it does not prove those bytes. The custody check remains
+`test_booked_custody_clip_matches_its_sha` under the `finished_clip_custody`
+marker. Unset, it skips and names the command. When `FINISHED_CLIP_CUSTODY_DIR`
+is set, a missing directory, a missing clip, an unreadable clip, or any other
+bytes fail. Selecting the marker without the variable fails. An unrelated
+exclusion such as `-m 'not slow'` still skips. AGENTS.md records the command.
+
+Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_finished_clips.py` — 41 passed, 1 skipped, 1 warning in 12.13s, checked at 2026-12-03T20:35:34Z (HEAD 157db600d005050de80d7105e205f30c60e3a474, dirty). The skip is the opt-in custody check. `FINISHED_CLIP_CUSTODY_DIR` was unset, so the documented custody command was not run against a custody clip. `git diff --check` passed. CI defines no Python formatter or lint step. No dependency changes. Full suite not run.
+
+## 2026-12-03 — Factory #486 / PR #540 conflict resolution
+
+agent: grok (grok grok-4.7) on studio
+worktree: factory/486-make-finished-clip-probe-and-int-557394
+run: content-posting-lab-486-557394 attempt 2
+
+Resolved the merge of the portable finished-clip probe onto current main.
+Kept main's `captured_parent_authority` marker and its AGENTS.md command.
+Kept this PR's `finished_clip_custody` marker and its AGENTS.md command for
+the committed silent fixture. No conflict markers remain. No production
+behavior, dependency, or workflow change.
+
+Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_agent_guide_docs.py tests/test_finished_clips.py::test_the_opt_in_marker_is_registered tests/test_finished_clips.py::test_the_custody_command_is_documented tests/test_slot_source_regeneration.py::test_the_opt_in_marker_is_registered tests/test_slot_source_regeneration.py::test_the_captured_parent_command_is_documented tests/test_qa_gate_real_bodies.py::test_the_opt_in_marker_is_registered tests/test_qa_gate_real_bodies.py::test_the_real_body_command_is_documented tests/test_hdr_color_matrix.py::test_the_pq_master_command_is_documented tests/test_no_production_host_guard.py::test_non_python_files_name_production_urls_only_when_allowlisted` — 11 passed, 1 warning in 0.24s at 2026-12-03T21:49:48Z (HEAD 5e090b16baea7e624f4acf48ac9e9d882d9b0629, dirty). `git diff --check` on AGENTS.md and pytest.ini passed. CI defines no formatter or lint step for these files. Full suite not run.

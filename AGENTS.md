@@ -1576,6 +1576,22 @@ and verification commands; read the relevant one before changing a service.
   `pytest -q tests/test_slot_source_regeneration.py` runs the file; the two
   captured checks skip unless the directory is set.
 
+- Finished-clip probe, ordinal intake, authenticated download and readback use
+  the committed silent fixture
+  `tests/fixtures/finished-clips/silent-h264-1080x1920-6s.mp4`
+  (`tests/test_finished_clips.py`). That clip is synthetic black H.264. It is
+  not booked custody body
+  `3fc6a5414216274fc6bc0d8eb78757516782f453e4120356379fbb0344779a43`, and a
+  passing probe of it does not prove those bytes. The custody check is the
+  `finished_clip_custody` marker:
+  `FINISHED_CLIP_CUSTODY_DIR=/path/to/custody pytest -q -m finished_clip_custody tests/test_finished_clips.py`
+  The directory's expected file is that sha with a `.mp4` suffix. When
+  `FINISHED_CLIP_CUSTODY_DIR` is set, a missing directory or missing clip fails
+  that run. Selecting `-m finished_clip_custody` without the variable fails
+  too, as does any mark expression that selects that test only because it
+  carries the marker. An unrelated exclusion such as `-m 'not slow'` still
+  skips. Run `pytest -q tests/test_finished_clips.py`.
+
 ## Child devlog Index
 
 Source-import rollout compatibility: `services/source_import_layout.py` defines
