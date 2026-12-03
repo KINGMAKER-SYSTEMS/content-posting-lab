@@ -2221,6 +2221,82 @@ and distribution-tab descriptions, including sounds and playlists. No conflict
 markers remain. No production code, dependency, or workflow change.
 
 Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_no_production_host_guard.py::test_non_python_files_name_production_urls_only_when_allowlisted tests/test_setup_sh.py::test_repos_own_docs_match_script_start_command` — 2 passed, 1 warning in 0.24s. `git diff --check` on `CLAUDE.md` passed. CI defines no formatter or lint step for these Markdown files. Full suite not run.
+time:      [12:41 UTC] [03-12-26]
+agent:     [grok] [grok-4.7]
+worktree:  [factory/522-agent-render-api-queue-a-local-c-1e594c]
+type:      [feature]: Agent render API
+area:      [backend]
+
+Added an agent-scoped local render API for the HQ agent on the Studio.
+`POST /api/agent/renders` queues a shot through the existing `generate_one`
+path and only accepts catalog engines with `billing: local`. Status and list
+routes report queued, running, done or failed, and `output_path` is the
+absolute file on this machine. `X-Agent-Token` is checked with
+`hmac.compare_digest` against `AGENT_RENDER_TOKENS` (503 when unset). The
+browser `APP_API_KEY` neither grants nor blocks the routes. Each requester is
+capped at `AGENT_RENDER_MAX_ACTIVE` (default 2) queued or running jobs and
+`AGENT_RENDER_DAILY` (default 20) accepted jobs per UTC day. Every call
+appends one line to `logs/agent_renders.jsonl` with no token or image bytes.
+`scripts/agent_render.py` calls the routes on 127.0.0.1:8000.
+`scripts/ocean_gate.sh` is the ssh forced command: it allows only
+`agent_render.py submit|status|list` and the ComfyUI `launchctl kickstart`,
+and refuses everything else. AGENTS.md documents the routes, env vars, caps
+and the authorized_keys line.
+
+Verification:
+- `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_agent_renders.py` — 17 passed.
+- `git diff --check` — passed. CI has no Python formatter or lint step. No dependency changes. Full suite not run.
+_________________________________________________________________________________
+time:      [13:16 UTC] [03-12-26]
+agent:     [grok] [grok-4.7]
+worktree:  [factory/522-agent-render-api-queue-a-local-c-1e594c]
+type:      [fix]: Agent render paid fallback
+area:      [backend]
+
+Agent renders stay on local engines when `CONTENT_LAB_BACKEND_ORDER` is on.
+`generate_one(..., local_only=True)` tells `providers/backend_order.py` to drop
+every hosted backend for that request, including a saved hosted prediction, so
+a down or failed ComfyUI render fails the job and never reserves or calls the
+hosted twin. Other jobs still follow the order file's paid fallback.
+
+Verification:
+- `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_agent_renders.py tests/test_backend_order.py` — 77 passed.
+- `git diff --check` — passed. CI has no Python formatter or lint step. No dependency changes. Full suite not run.
+_________________________________________________________________________________
+
+## 2026-12-03 — Factory #522 app.py conflict resolution
+
+agent: grok (grok grok-4.7) on studio
+worktree: factory/522-agent-render-api-queue-a-local-c-1e594c
+run: content-posting-lab-522-1e594c attempt 3
+
+Resolved the `app.py` API-key skip conflict left after main moved ahead of the
+agent render API. Kept main's Telegram comment: the router can configure the
+bot and send sound assignments, and `/api/telegram/*` stays behind the browser
+key. Kept this PR's `/api/agent/` entry on `_AUTH_SKIP`, so `X-Agent-Token`
+still admits agent renders when `APP_API_KEY` is set and the browser key
+still does not. `/api/health`, `/api/miniapp/` and `/api/local-worker/` stay
+exempt. No conflict markers remain. No dependency or workflow change.
+
+Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_agent_renders.py tests/test_telegram_auth_and_send_confinement.py tests/test_local_worker_api_key.py` — 101 passed, 1 warning in 2.48s at 2026-12-03T13:23:28Z (HEAD aae08468277aeba8e9fc498620847e0e245f1bbc). CI defines no Python formatter or lint step. Full suite not run.
+_________________________________________________________________________________
+
+## 2026-12-03 — Factory #522 agent render body limit
+
+agent: grok (grok grok-4.7) on studio
+worktree: factory/522-agent-render-api-queue-a-local-c-1e594c
+run: content-posting-lab-522-1e594c attempt 4
+
+`POST /api/agent/renders` was buffering the whole upload with `request.body()`
+before the 40,000,000-byte check, so an authenticated caller could exhaust
+memory before the route returned 413. The same full read happened when the
+requester was already over a cap, because those checks run after the body is
+in memory. The route now counts `request.stream()` and stops as soon as the
+next chunk would pass the limit. A Content-Length that already declares a
+larger body is refused before the stream is opened. A body that fits is still
+accepted, and a normal over-cap request is still 429.
+
+Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_agent_renders.py` — 25 passed, 1 warning in 1.58s at 2026-12-03T13:47:20Z (HEAD c411e7edf81581e7298e42535113fce473825250, dirty). `git diff --check` passed. CI defines no Python formatter or lint step. No dependency changes. Full suite not run.
 _________________________________________________________________________________
 time: [07:13] [03-12-26]
 agent: codex (codex)

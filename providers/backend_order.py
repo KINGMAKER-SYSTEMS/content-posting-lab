@@ -14,7 +14,10 @@ job walks the first chain that contains it, in order:
   With ``local.paid_fallback: false`` (Studio only), a chain that names a local
   engine never reaches its paid entry at all: the job is served by the local
   engine, waits in its line, or fails if the Studio is down or the render
-  fails. Providers with no local twin are unaffected;
+  fails. ``generate(..., local_only=True)`` applies that same stop to one
+  request even when ``paid_fallback`` is true, and it will not resume a hosted
+  prediction. Agent renders set it, so an agent token cannot buy a hosted twin.
+  Providers with no local twin are unaffected;
 - a hosted (paid) entry ends the walk. Its failure ends the job exactly as
   before, so one job sends at most one paid generation request plus that
   provider's own existing retries. A hosted entry the caller did not reserve
@@ -261,6 +264,12 @@ def chain_for(provider: str) -> tuple[str, ...]:
     return (provider,)
 
 
+def _local_backends(chain: tuple[str, ...]) -> tuple[str, ...]:
+    from . import PROVIDERS
+
+    return tuple(backend for backend in chain if PROVIDERS[backend].get("billing") == "local")
+
+
 async def local_ready(client: httpx.AsyncClient) -> tuple[bool, str]:
     """Can the configured local engine take one more job right now?
 
@@ -346,14 +355,16 @@ async def generate(
     client: httpx.AsyncClient,
     *,
     price: Callable[[str], float],
+    local_only: bool = False,
 ) -> tuple[Any, str]:
     """Run one generation on the first backend that serves it.
 
     Returns ``(media, served_provider)``. ``price(provider_id)`` prices a
-    substitute hosted backend from the same request.
+    substitute hosted backend from the same request. ``local_only`` refuses
+    every hosted backend for this request, even when paid fallback is on.
     """
     async with contextlib.AsyncExitStack() as held:
-        return await _walk(provider, prompt, params, client, price, held)
+        return await _walk(provider, prompt, params, client, price, held, local_only=local_only)
 
 
 async def _walk(
@@ -363,6 +374,8 @@ async def _walk(
     client: httpx.AsyncClient,
     price: Callable[[str], float],
     held: contextlib.AsyncExitStack,
+    *,
+    local_only: bool = False,
 ) -> tuple[Any, str]:
     from . import PROVIDERS
 
@@ -370,7 +383,14 @@ async def _walk(
     chain = chain_for(provider)
     checkpoint = entry.get("_prediction_checkpoint")
     record = getattr(checkpoint, "record", None)
-    if record:
+    if local_only:
+        # This request may not buy a render. Drop every hosted entry, including
+        # a saved hosted prediction: resuming it would send a paid request.
+        chain = _local_backends(chain)
+        if not chain:
+            raise RuntimeError("local-only request has no local backend")
+        record = None
+    elif record:
         # Resuming a hosted prediction never detours through a local engine: it
         # resumes on the hosted backend whose model saved the checkpoint (a
         # local request's paid fallback included), else on the asked provider.
@@ -383,11 +403,13 @@ async def _walk(
         # Studio only: a chain with a local engine never reaches its paid entry.
         # The local engine becomes the last stop, so it is not probed or timed
         # out into a fallback; a down Studio or failed render fails the job.
-        local_only = tuple(b for b in chain if PROVIDERS[b].get("billing") == "local")
-        if local_only:
-            chain = local_only
+        kept = _local_backends(chain)
+        if kept:
+            chain = kept
     caller_reserved = paid_reserved.get()
     if chain == (provider,) and (caller_reserved or PROVIDERS[provider].get("billing") == "local"):
+        if local_only and PROVIDERS[provider].get("billing") != "local":
+            raise RuntimeError(f"local-only request refused paid backend {provider}")
         return await PROVIDERS[provider]["module"].generate(prompt, params, client), provider
 
     # A job that asked for a free engine is never bought a paid render just
@@ -399,6 +421,8 @@ async def _walk(
             _check_not_stopped(entry)
         info = PROVIDERS[backend]
         local = info.get("billing") == "local"
+        if local_only and not local:
+            raise RuntimeError(f"local-only request refused paid backend {backend}")
         final = position == len(chain) - 1
         substitute = backend != provider
         queued_behind = False

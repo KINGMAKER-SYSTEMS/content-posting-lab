@@ -56,7 +56,7 @@ python app.py (port 8000)
     ├── Lifespan: starts Telegram bot if token configured
     ├── Routers (registered in app.py under /api/*):
     │   ├── /api/control-plane/* → jobs, recipes, dossier, source libraries and renders
-    │   ├── /api/video/*, /api/local-worker/* → generation and local worker hand-off
+    │   ├── /api/video/*, /api/local-worker/*, /api/agent/* → generation, local worker and agent renders
     │   ├── /api/captions/*, /api/clipper/*, /api/burn/* → captions and video processing
     │   ├── /api/projects/*, /api/recreate/*, /api/slideshow/* → content workflows
     │   ├── /api/roster/*, /api/pages/*, /api/pipeline/* → page and intake management
@@ -158,6 +158,7 @@ Control Plane modules share one prefix.
 | `control_plane.py`, `finished_clips.py`, `post_renders.py` | `/api/control-plane` | Jobs, finished clips and prepared renders |
 | `control_plane_dossier.py`, `control_plane_recipes.py`, `control_plane_external_pages.py`, `control_plane_source_libraries.py` | `/api/control-plane` | Dossier, recipes, external pages and source libraries |
 | `video.py`, `local_worker.py` | `/api/video`, `/api/local-worker` | Generation and local worker hand-off |
+| `agent_renders.py` | `/api/agent` | Agent-scoped local ComfyUI renders (`X-Agent-Token`) |
 | `captions.py`, `clipper.py`, `burn.py` | `/api/captions`, `/api/clipper`, `/api/burn` | Caption scraping, clipping and rendering |
 | `projects.py`, `recreate.py`, `slideshow.py` | `/api/projects`, `/api/recreate`, `/api/slideshow` | Project and content workflows |
 | `roster.py`, `pages.py`, `pipeline.py` | `/api/roster`, `/api/pages`, `/api/pipeline` | Page roster and intake |
@@ -246,6 +247,7 @@ separate provider integrations.
 | `REPLICATE_API_TOKEN` | Hosted MiniMax, Wan, FLUX and P-Video catalog entries |
 | `XAI_API_KEY` | Direct xAI Grok generation |
 | `COMFYUI_URL` or `LOCAL_WORKER_KEY` | Operator-owned local H3 and Wan engines |
+| `AGENT_RENDER_TOKENS` | `requester=token,...` for `POST /api/agent/renders`. Unset answers 503. Caps: `AGENT_RENDER_MAX_ACTIVE` (default 2), `AGENT_RENDER_DAILY` (default 20) |
 | `OPENAI_API_KEY` | Recreate and other AI features, including sound matching; not a video generation backend |
 
 ### Integrations

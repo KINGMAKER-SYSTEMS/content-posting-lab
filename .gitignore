@@ -48,3 +48,6 @@ test-assets/
 upload_jobs.json
 upload_jobs.json.lock
 upload_jobs.json.quarantine.jsonl
+
+# Agent render and ocean-gate audit logs (runtime).
+logs/*.jsonl
