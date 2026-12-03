@@ -1470,9 +1470,12 @@ and verification commands; read the relevant one before changing a service.
   for font MIME/cache headers, changed-byte validators and static path containment.
 - Run `pytest -q tests/test_hdr_color_matrix.py tests/test_ffmpeg_cc.py tests/test_ffmpeg_encode_timeout.py`
   for PQ/HLG metadata preservation, unchanged SDR arguments, decoded pixel
-  parity, probe offloading, and bounded encode cleanup. The self-contained
-  HDR encode cases need only ffmpeg/ffprobe; real-master cases additionally
-  use the optional `HDR_FIXTURES_DIR` fixture directory.
+  parity, probe offloading, and bounded encode cleanup. Committed synthetic
+  SDR and HLG fixtures in `tests/fixtures/real/` supply the probe-path tag
+  checks. The real PQ master excerpt stays a named opt-in:
+  `HDR_FIXTURES_DIR=/path/to/hdr-fixtures pytest -q tests/test_hdr_color_matrix.py::test_hdr_render_restores_matrix_tag_and_keeps_pixels_identical`
+  When `HDR_FIXTURES_DIR` is set, a missing required file fails that run.
+  See `tests/fixtures/real/README.md`.
 
 - Run `pytest -q tests/test_upload_login_account_data.py tests/test_upload_login_lifecycle.py tests/test_upload_api.py tests/test_upload_locking.py tests/test_upload_cookies.py`
   for literal account transport, login subprocess ownership and existing

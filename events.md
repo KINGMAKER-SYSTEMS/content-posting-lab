@@ -2490,3 +2490,23 @@ still fails when the variable is unset. A configured missing, empty, or
 unreadable TSV, or a missing referenced video, still fails and names the path.
 
 Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_qa_gate_real_bodies.py` — 27 passed, 1 skipped, 1 warning in 11.47s, checked at 2026-12-03T19:34:16Z (HEAD 562b4f9, dirty). The skip is the opt-in comparison on a plain run of the file. `QA_GATE_REAL_BODIES_TSV` was unset, so the documented corpus command was not run. `git diff --check` passed. CI defines no Python formatter or lint step. No dependency changes. Full suite not run.
+
+_________________________________________________________________________________
+
+## 2026-12-03 — Factory #487 portable HDR and SDR probe fixtures
+
+agent: grok (grok grok-4.7) on studio
+worktree: factory/487-make-hdr-and-sdr-probe-path-fixt-cef613
+run: content-posting-lab-487-cef613 attempt 1
+
+Probe-path SDR and HLG checks now use four committed lavfi clips in
+`tests/fixtures/real/` (plain BT.709, BT.2020 primaries with BT.709 transfer,
+incomplete metadata, and a complete HLG tuple). Those clips are synthetic
+tagged media. The three older partial and mixed clips stay re-tagged SDR
+footage. The real PQ master excerpt stays out of git. Its test skips unless
+`HDR_FIXTURES_DIR` is set, and a set directory that is missing a required
+file fails instead of skipping. `tests/fixtures/real/README.md` records the
+tuples, the lavfi commands, and the stream-copy command for the master.
+
+Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_hdr_color_matrix.py tests/test_ffmpeg_cc.py tests/test_ffmpeg_encode_timeout.py` — 275 passed, 1 skipped, 1 warning in 23.46s at 2026-12-03T20:38:59Z (HEAD 157db60, dirty). The skip is the unset PQ master opt-in. `git diff --check` passed. CI defines no Python formatter or lint step. No dependency changes. Full suite not run.
+
