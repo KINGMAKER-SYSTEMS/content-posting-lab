@@ -63,6 +63,25 @@ def fake_bot(monkeypatch):
 # ── status ──────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("update", [
+    {"enabled": False},
+    {"enabled": True, "forward_time": "23:59", "timezone": "UTC"},
+    {"forward_time": "00:00"}, {"timezone": "America/New_York"},
+    {"forward_time": "9am"}, {"forward_time": "9:00"},
+    {"forward_time": "24:00"}, {"forward_time": "12:60"},
+    {"timezone": ""}, {"timezone": "Not/A_Zone"}, {"timezone": "/etc/passwd"},
+])
+def test_retired_schedule_update_does_not_write(sync_client, update):
+    with tg.mutate_config() as config:
+        config["schedule"] = {
+            "enabled": True, "forward_time": "09:01", "timezone": "UTC",
+        }
+    before = tg.CONFIG_PATH.read_bytes()
+    response = sync_client.put("/api/telegram/schedule", json=update)
+    assert response.status_code in (404, 405)
+    assert tg.CONFIG_PATH.read_bytes() == before
+
+
 def test_status_reports_unconfigured_bot(sync_client):
     r = sync_client.get("/api/telegram/status")
     assert r.status_code == 200
