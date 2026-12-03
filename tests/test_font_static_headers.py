@@ -1,7 +1,8 @@
-"""Font responses retain their MIME type, exact-byte validator and cache policy."""
+"""Font preview and font response contracts."""
 import hashlib
 import mimetypes
 import os
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 from starlette.applications import Starlette
@@ -115,3 +116,12 @@ def test_real_app_fonts_mount_is_the_font_server():
     mounts = {r.path: r.app for r in app_module.app.routes if isinstance(r, Mount)}
     assert isinstance(mounts["/fonts"], app_module.FontStaticFiles)
     assert isinstance(mounts["/fonts"], app_module.SafeStaticFiles), "keeps the NUL-byte 404"
+
+
+def test_real_app_serves_font_preview_from_docs():
+    client = TestClient(app_module.app)
+    response = client.get("/font-preview")
+    preview = Path(__file__).resolve().parents[1] / "docs" / "font_preview.html"
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert response.content == preview.read_bytes()

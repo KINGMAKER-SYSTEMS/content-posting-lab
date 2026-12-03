@@ -2431,3 +2431,25 @@ is logged for that episode, the same ALERT path the other lab alerts use.
 `/api/health` does not. A stuck line does not fail readiness.
 
 Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_local_worker_status.py tests/test_local_worker.py tests/test_local_render_order.py tests/test_local_worker_api_key.py` — 59 passed, 1 warning in 6.07s at 2026-12-03T15:25:53Z. `git diff --check` passed. CI defines no Python formatter or lint step. No dependency changes. Full suite not run.
+time: [10:41] [03-12-26]
+agent: codex (codex)
+worktree: factory/525-cleanup-move-old-review-reports-f9f518
+run: content-posting-lab-525-f9f518 attempt 1
+type: [cleanup] Issue #525
+
+Removed the obsolete review report, PenPal/Twin scratch reports, and
+unreferenced visual-admission evidence. The checkout app serves the relocated
+[font preview](docs/font_preview.html) at `/font-preview`. The render tests and
+visual-admission review reference the retained clip and HTTP receipt under
+`docs/visual-admission-evidence/`. Both moved evidence files match their
+original Git blobs.
+
+```sh
+/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q \
+  tests/test_font_static_headers.py::test_real_app_serves_font_preview_from_docs \
+  tests/test_post_render.py::test_page_frame_letterboxes_the_centred_band_in_plain_black \
+  tests/test_post_render.py::test_absent_and_vertical_frame_render_identical_final_bytes
+```
+
+Six tests passed. `git diff --check` passed. The CI workflow has no formatter or
+lint step for the changed files.

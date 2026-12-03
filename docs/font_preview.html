@@ -57,11 +57,12 @@ const F=[
 ];
 const st=document.createElement('style');
 const g=document.getElementById('g');
+const fontDir = location.protocol === 'file:' ? '../fonts' : 'fonts';
 let css='';
 for(const f of F){
   const n=f.replace('.ttf','');
   const fam='p-'+n;
-  css+=`@font-face{font-family:'${fam}';src:url('fonts/${f}')format('truetype');}`;
+  css+=`@font-face{font-family:'${fam}';src:url('${fontDir}/${f}')format('truetype');}`;
   g.innerHTML+=`<div class="card"><div class="card-header">${n}</div><div class="preview"><span style="font-family:'${fam}',sans-serif" data-p>${document.getElementById('tx').value}</span></div></div>`;
 }
 st.textContent=css;

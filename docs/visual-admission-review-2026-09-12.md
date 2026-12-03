@@ -57,12 +57,15 @@ The bounded decoder/OCR/model failures never become clean decisions.
 
 ## Evidence and limits
 
-`artifacts/visual-admission-evidence/worker-lab-http-e2e.json` records the real
-Worker adapter → HTTP Lab → native OCR → Worker admission test. The clean 5s
-fixture produced the sole mock bank write; a one-frame text fixture was refused.
-GLM and the bucket are explicitly fixture doubles in that test.
+The clean 5s fixture produced the sole mock bank write, and the Worker refused the
+one-frame text fixture. The real Worker adapter → HTTP Lab → native OCR → Worker
+admission test used fixture doubles for GLM and the bucket. See the
+[HTTP test receipt](visual-admission-evidence/worker-lab-http-e2e.json).
 
-The 9s native benchmark and separate live calls retain unavailable evidence;
+The prepared-post letterbox tests use the
+[7-second portrait clip](visual-admission-evidence/portrait-7s.mp4).
+
+The 9s native benchmark and separate live calls returned unavailable results.
 Z.AI repeatedly returned HTTP 429/provider 1305 temporary overload. One earlier
 single-image clean call succeeded. There is no proven live positive/negative
 GLM pair, so paid generation must remain disabled pending a successful live

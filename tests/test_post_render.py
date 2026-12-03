@@ -344,7 +344,7 @@ def test_caption_only_change_reuses_source_video_treatment():
 
 # Page frame: a delivery-only letterbox on the same 1080x1920 canvas.
 # A real committed 1080x1920 H.264 portrait clip, not a synthetic pattern.
-REAL_PORTRAIT = Path(__file__).parents[1] / "artifacts/visual-admission-evidence/portrait-7s.mp4"
+REAL_PORTRAIT = Path(__file__).parents[1] / "docs/visual-admission-evidence/portrait-7s.mp4"
 FRAME_BANDS = {"16:9": 608, "1:1": 1080, "3:4": 1440, "4:3": 810}
 
 
