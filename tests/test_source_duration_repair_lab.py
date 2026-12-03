@@ -143,10 +143,11 @@ def test_t1_repaired_v1_job_full_envelope_and_digest(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 # T2 — legacy parity (flag off and flag on/no-field), same-run exact bytes
 # --------------------------------------------------------------------------- #
-def _legacy_golden(tmp_path):
-    """Render a legacy request for same-run receipt and artifact comparisons."""
-    src = tmp_path / "legacy-source.mp4"
-    _make_source(src)
+def _legacy_golden(tmp_path, src=None):
+    """Render a source through the real legacy job/receipt path."""
+    if src is None:
+        src = tmp_path / "legacy-source.mp4"
+        _make_source(src)
     src_sha = sha256(src.read_bytes())
     request = v1_request(source_sha=src_sha)
     body = _submission(request)
@@ -158,26 +159,36 @@ def _legacy_golden(tmp_path):
 
 
 def test_t2_legacy_parity_flag_off_and_on_no_field(tmp_path, monkeypatch):
-    # Threaded x264 with VBV rate control is not bit-exact across separate
-    # encodes under CI load. Pin only this byte-parity test's final encoder to
-    # one thread; keep the real graph, delivery preset, and receipt checks.
-    # Production threading and all other render tests remain unchanged.
-    run = v1._run
+    # Compare the feature flag, not independent source generation or FFmpeg's
+    # auto-threaded filter/codec scheduling on a loaded CI runner. Keep the real
+    # encoder, decode, QA and exact receipt-byte assertions; constrain threads
+    # only in this test, without changing production delivery arguments.
+    src = tmp_path / "legacy-source.mp4"
+    _make_source(src)
+    real_run = v1._run
     encodes = []
 
-    def single_thread_encode(args, tools, *, output_file=None, **kwargs):
+    def deterministic_run(args, tools, *, output_file=None, **kwargs):
         if output_file is not None and output_file.name == "final.mp4":
-            args = list(args)
             assert args[args.index("-c:v") + 1] == "libx264"
-            args[args.index("-threads") + 1] = "1"
             encodes.append(args)
-        return run(args, tools, output_file=output_file, **kwargs)
+        if Path(args[0]).name == "ffmpeg":
+            args = list(args)
+            # Existing output thread settings take precedence, so replace them
+            # as well as setting the input/default codec and filter threads.
+            for index, arg in enumerate(args[:-1]):
+                if arg == "-threads":
+                    args[index + 1] = "1"
+            args[1:1] = ["-threads", "1", "-filter_threads", "1",
+                         "-filter_complex_threads", "1"]
+            args[-1:-1] = ["-threads", "1"]
+        return real_run(args, tools, output_file=output_file, **kwargs)
 
-    monkeypatch.setattr(v1, "_run", single_thread_encode)
+    monkeypatch.setattr(v1, "_run", deterministic_run)
     monkeypatch.delenv(ENV, raising=False)
-    off, off_bytes = _legacy_golden(tmp_path / "off")
+    off, off_bytes = _legacy_golden(tmp_path / "off", src)
     monkeypatch.setenv(ENV, "on")
-    on, on_bytes = _legacy_golden(tmp_path / "on")
+    on, on_bytes = _legacy_golden(tmp_path / "on", src)
     assert len(encodes) == 2
     assert on == off
     assert on_bytes == off_bytes
