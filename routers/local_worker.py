@@ -40,6 +40,13 @@ def _spool_dir() -> Path:
     return path
 
 
+@router.get("/status")
+async def status(x_worker_key: str | None = Header(default=None)):
+    """The same numbers the wake line logs: live/cap, queued, oldest, last wake."""
+    _require_worker_key(x_worker_key)
+    return queue.public_status()
+
+
 @router.post("/claim")
 async def claim(wait: float = 0.0, busy: bool = False, x_worker_key: str | None = Header(default=None)):
     """Long-poll for the next job. ``{"job": null}`` means nothing is waiting.
@@ -47,14 +54,16 @@ async def claim(wait: float = 0.0, busy: bool = False, x_worker_key: str | None 
     ``busy=true`` is a check-in from a worker whose ComfyUI server is rendering
     something else: it stays online but takes no job, so new jobs go to their
     hosted twin (providers/backend_order.py) instead of waiting behind it.
+    Each request logs one queue status line. The wait loop does not log again.
     """
     _require_worker_key(x_worker_key)
     if busy:
-        queue.touch(busy=True)
+        queue.note_wake(busy=True)
         return {"job": None}
+    queue.note_wake(busy=False)
     deadline = time.monotonic() + max(0.0, min(wait, _MAX_CLAIM_WAIT_SECONDS))
     while True:
-        job = queue.claim()
+        job = queue.next_job()
         if job is not None or time.monotonic() >= deadline:
             return {"job": job}
         await asyncio.sleep(0.5)

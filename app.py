@@ -50,6 +50,8 @@ from routers.upload import router as upload_router
 from routers.video import router as video_router
 from routers.local_worker import router as local_worker_router
 from routers.agent_renders import router as agent_render_router
+from services.local_worker_queue import public_status as local_worker_status
+from services.local_worker_queue import worker_key as local_worker_key
 from services.post_render import source_duration_repair_enabled
 from scraper.frame_extractor import profile_listing_available
 from services.json_store import JsonStoreUnavailable
@@ -440,8 +442,16 @@ async def health_check():
 async def ready_check():
     """Readiness is separate from liveness: /api/health always answers 200 when
     the process is up, but /api/ready fails non-2xx when a configured worker
-    lane did not start or has no live worker."""
+    lane did not start or has no live worker.
+
+    When ``LOCAL_WORKER_KEY`` is set, the body includes the local-worker queue
+    numbers (the same ones the wake line logs). A stuck hand-off queue is
+    reported here and paged from the wake; it does not by itself fail readiness,
+    because dropping the process would drop the in-memory line.
+    """
     ready, detail = await post_render_readiness()
+    if local_worker_key():
+        detail = {**detail, "local_worker": local_worker_status()}
     if not ready:
         return JSONResponse(status_code=503, content={"status": "unavailable", **detail})
     return {"status": "ok", **detail}

@@ -17,19 +17,30 @@ is built for.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import secrets
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from services import local_render_order
+
+log = logging.getLogger("content_lab.local_worker_queue")
 
 # A worker polls every few seconds while idle and heartbeats while rendering.
 # Silence this long means nobody is there to take or finish the job.
 WORKER_STALE_SECONDS = 180.0
 _WAIT_SLICE_SECONDS = 2.0
+# One status line per claim or busy check-in. Cap is one render: the worker
+# beside ComfyUI runs one job at a time.
+QUEUE_NAME = "local-worker"
+CAP = 1
+# Free worker (online, not busy, not rendering) with a job older than this:
+# the line says STUCK and one ALERT is logged for that episode.
+STUCK_AFTER_SECONDS = 15 * 60
 # Entry states that mean the job was stopped (e.g. swept as stuck). Such a job
 # is never handed to a worker, and its owner never writes it back to life
 # (Lab #426; same set as providers.comfyui.STOPPED_STATUSES).
@@ -66,11 +77,15 @@ _last_seen: float | None = None
 _loaded_model: str | None = None  # model of the most recently claimed job
 # The worker said its ComfyUI server is rendering someone else's job.
 _busy = False
+# Wall-clock label of the last claim or busy check-in, for the status line.
+_last_wake_label: str | None = None
+# One STUCK page per episode. Cleared on the next wake that is not stuck.
+_stuck_alerted = False
 
 
 def reset() -> None:
     """Drop all state (tests)."""
-    global _last_seen, _loaded_model, _busy
+    global _last_seen, _loaded_model, _busy, _last_wake_label, _stuck_alerted
     for job in _jobs.values():
         if not job.future.done():
             job.future.cancel()
@@ -79,6 +94,8 @@ def reset() -> None:
     _last_seen = None
     _loaded_model = None
     _busy = False
+    _last_wake_label = None
+    _stuck_alerted = False
 
 
 def worker_key() -> str:
@@ -108,6 +125,113 @@ def worker_ready(max_queue: int) -> tuple[bool, str]:
     return True, "ok"
 
 
+def _waiting() -> list[Job]:
+    """Jobs a claim would still hand out, in arrival order."""
+    return [
+        job for job_id in _pending
+        if (job := _jobs.get(job_id)) is not None and not job.future.done() and not job.stopped()
+    ]
+
+
+def _rendering(now: float) -> list[Job]:
+    """Jobs whose claim is still alive. An expired claim is not a live render."""
+    return [
+        job for job in _jobs.values()
+        if not job.future.done() and not job.stopped()
+        and job.claimed_at is not None and _claim_alive(job, now)
+    ]
+
+
+def _worker_free(now: float, rendering: list[Job]) -> bool:
+    """Online, not marked busy, and not holding the one render slot."""
+    online = _last_seen is not None and now - _last_seen < WORKER_STALE_SECONDS
+    return online and not _busy and len(rendering) < CAP
+
+
+def format_age(seconds: int | None) -> str:
+    if seconds is None:
+        return "none"
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
+    return f"{seconds // 86400}d{seconds % 86400 // 3600:02d}h"
+
+
+def _status_line(snap: dict) -> str:
+    line = (
+        f"{QUEUE_NAME} {snap['live']}/{snap['cap']}, queued {snap['queued']}, "
+        f"oldest pending {format_age(snap['oldest_pending_seconds'])}, "
+        f"last wake {snap['last_wake'] or 'unknown'}"
+    )
+    return line + ", STUCK" if snap["stuck"] else line
+
+
+def status() -> dict:
+    """Current queue numbers. Does not log and does not page."""
+    now = time.monotonic()
+    waiting = _waiting()
+    rendering = _rendering(now)
+    oldest = None
+    if waiting:
+        oldest = max(0, int(now - min(job.created for job in waiting)))
+    stuck = bool(
+        _worker_free(now, rendering)
+        and oldest is not None
+        and oldest > STUCK_AFTER_SECONDS
+    )
+    snap = {
+        "live": len(rendering),
+        "cap": CAP,
+        "queued": len(waiting),
+        "oldest_pending_seconds": oldest,
+        "last_wake": _last_wake_label,
+        "stuck": stuck,
+    }
+    snap["line"] = _status_line(snap)
+    return snap
+
+
+def public_status() -> dict:
+    """The numbers a route may return. Same fields the status line is built from."""
+    snap = status()
+    return {
+        "live": snap["live"],
+        "cap": snap["cap"],
+        "queued": snap["queued"],
+        "oldest_pending_seconds": snap["oldest_pending_seconds"],
+        "last_wake": snap["last_wake"],
+        "stuck": snap["stuck"],
+        "line": snap["line"],
+    }
+
+
+def _deliver_stuck_alert(line: str) -> None:
+    """Page once. ``ALERT`` is the lab's Slack/Telegram path: the same prefix
+    ``ALERT backend-order`` and ``ALERT pool-supplied-pages`` use, which those
+    drains forward. No second send until a wake is not stuck.
+    """
+    log.error("ALERT local-worker: %s", line)
+
+
+def note_wake(busy: bool = False) -> dict:
+    """Record one claim or busy check-in, log the one status line, and page if stuck."""
+    global _last_wake_label, _stuck_alerted
+    touch(busy=busy)
+    _last_wake_label = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    snap = status()
+    log.info("%s", snap["line"])
+    if snap["stuck"]:
+        if not _stuck_alerted:
+            _stuck_alerted = True
+            _deliver_stuck_alert(snap["line"])
+    else:
+        _stuck_alerted = False
+    return snap
+
+
 def enqueue(payload: dict, entry: dict | None = None) -> Job:
     job = Job(
         id=uuid.uuid4().hex,
@@ -122,7 +246,18 @@ def enqueue(payload: dict, entry: dict | None = None) -> Job:
 
 
 def claim() -> dict | None:
-    """Give the next job in batch order to the calling worker, or None."""
+    """Give the next job in batch order to the calling worker, or None.
+
+    Logs the one status line for this claim. The HTTP long-poll logs once per
+    request and then calls ``next_job`` for each slice, so a 25s poll does not
+    print a line every half second.
+    """
+    note_wake(busy=False)
+    return next_job()
+
+
+def next_job() -> dict | None:
+    """Hand off the next job without logging. See ``claim``."""
     global _loaded_model
     touch()
     # Drop hand-offs whose owner already gave up (timed out or cancelled) and
