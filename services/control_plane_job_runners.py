@@ -406,7 +406,8 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                         break
                     if not _job_matches_current_master_pages(job):
                         raise RuntimeError("master_pages_strategy_changed")
-                    retry_prompt, retry_variant = moderation_retry.variant_prompt(base_prompt, attempt)
+                    retry_prompt, retry_variant = moderation_retry.variant_prompt(
+                        base_prompt, attempt, recipe.family_name)
                     reserved = await asyncio.to_thread(
                         _reserve_moderation_retry, job_id, call_index, attempts, {
                             "attempt": attempt,
@@ -423,7 +424,8 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                     if not reserved:
                         terminal = moderation_retry.BUDGET_EXHAUSTED
                         break
-                prompt, prompt_variant = moderation_retry.variant_prompt(base_prompt, attempt)
+                prompt, prompt_variant = moderation_retry.variant_prompt(
+                    base_prompt, attempt, recipe.family_name)
                 used_prompt_hash = prompt_sha256(prompt)
                 rows = attempts.setdefault(call_key, [])
                 if attempt == len(rows):
@@ -432,7 +434,18 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                                  "at": datetime.now(timezone.utc).isoformat()})
                 row = rows[attempt]
                 if row.get("promptHash") != used_prompt_hash or row.get("promptVariant") != prompt_variant:
-                    raise RuntimeError("prompt_plan_authority_mismatch")
+                    # A row reserved before its family was marked people-free
+                    # keeps that reconstruction under the same variant id, so
+                    # its paid prediction can still be polled. A hash that
+                    # matches neither reconstruction is still a mismatch.
+                    for older, older_variant in moderation_retry.attempt_prompts(
+                            base_prompt, attempt, recipe.family_name)[1:]:
+                        digest = prompt_sha256(older)
+                        if row.get("promptHash") == digest and row.get("promptVariant") == older_variant:
+                            prompt, prompt_variant, used_prompt_hash = older, older_variant, digest
+                            break
+                    else:
+                        raise RuntimeError("prompt_plan_authority_mismatch")
                 provider_job_id = f"{job_id}-g{call_index:02d}" + (f"-r{attempt}" if attempt else "")
                 provider_jobs = {
                     provider_job_id: {

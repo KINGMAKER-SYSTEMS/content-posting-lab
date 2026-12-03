@@ -1,10 +1,5 @@
 # Tests that fail on a clean checkout of main (CI gate: only NEW failures fail the build).
 # Regenerate with: python tools/ci_gate.py --write-baseline
-tests/test_dossier_ingredients.py::test_selected_version_ignores_an_unselected_model_option
-tests/test_generation_moderation_retry.py::test_every_real_catalog_prompt_gets_person_wording_only_if_its_family_depicts_people[christmas_pov.v1.json-christmas-pov]
-tests/test_generation_moderation_retry.py::test_the_people_family_list_covers_the_whole_catalog
-# Fails on the GitHub runner (symlink retarget check behaves differently there).
-tests/test_upload_api.py::test_provider_receives_staged_original_bytes_not_retargeted_symlink
 # Flaky prefixes (wall-clock sensitive on a shared runner): never gated either way.
 tests/test_capability_job_snapshot_perf.py*
 tests/test_post_render.py::test_class_guard_nothing_missing_from_the_video_passes_and_a_real_render_is_never_not_drawn*

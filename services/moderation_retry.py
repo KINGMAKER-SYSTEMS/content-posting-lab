@@ -39,7 +39,9 @@ NOT_E005_NOT_RETRIED = "moderation_not_e005_not_retried"
 # "featureless" / "no clothing detail" wording of embracing bodies.
 #
 # "Depicts people" is decided from the prompt text itself, because the
-# catalog has no structured subject flag: a family's free-text fixed_subject
+# catalog JSON has no structured subject flag (the few families whose person
+# terms are only the camera or an exclusion are named in PEOPLE_FREE_FAMILIES
+# below): a family's free-text fixed_subject
 # carries its own negations ("no visible occupants"), and the people-free
 # families state "no people" in guards or motion that the prompt appends. So a
 # person term counts only when no negation precedes it within the same clause.
@@ -137,21 +139,69 @@ def attempt_cost_usd(model: str, duration_seconds: int | float | None = None, *,
     )
 
 
-def variant_prompt(base_prompt: str, attempt: int) -> tuple[str, str | None]:
-    """Return the prompt for ``attempt`` (0 is the plan's) and its variant id."""
+# Catalog families whose prompts name a person only as the camera ("shot from an
+# adult's eye level", "view from a person standing on a terrace") or as a thing
+# to leave out ("no camera interface, visible people, ..."). Nobody is in frame,
+# so their retries never get person wording. The text rule above cannot tell
+# those mentions from a visible person (word rules tried on PR #538 kept hiding
+# real people: "look from a woman standing in the foreground", "walking past
+# carolers", "no actors, real people"), so the family says it instead. Add a
+# family here only when every one of its composed prompts shows nobody; the
+# catalog test in tests/test_generation_moderation_retry.py checks each one.
+PEOPLE_FREE_FAMILIES: frozenset[str] = frozenset({"christmas-pov"})
+
+
+def _variant_text(base_prompt: str, attempt: int, *, people: bool) -> tuple[str, str | None]:
     if type(attempt) is not int or not 0 <= attempt <= len(PROMPT_VARIANTS):
         raise ValueError("moderation_retry_attempt_invalid")
     if attempt == 0:
         return base_prompt, None
     variant_id, replacements, suffix, person_clause = PROMPT_VARIANTS[attempt - 1]
     prompt = base_prompt
-    if depicts_people(base_prompt):
+    if people:
         for old, new in replacements:
             prompt = prompt.replace(old, new)
         suffix = f"{suffix} {person_clause}"
     prompt = prompt.rstrip()
     separator = " " if prompt.endswith((".", "!", "?")) else ". "
     return prompt + separator + suffix, variant_id
+
+
+def variant_prompt(base_prompt: str, attempt: int, family: str | None = None) -> tuple[str, str | None]:
+    """Return the prompt for a new ``attempt`` (0 is the plan's) and its variant id.
+
+    ``family`` is the catalog family the prompt was composed from. A family in
+    ``PEOPLE_FREE_FAMILIES`` never gets person wording; any other prompt gets it
+    when ``depicts_people`` reads a person in the text.
+    """
+    people = family not in PEOPLE_FREE_FAMILIES and depicts_people(base_prompt)
+    return _variant_text(base_prompt, attempt, people=people)
+
+
+def variant_prompt_reserved(base_prompt: str, attempt: int) -> tuple[str, str | None]:
+    """The reconstruction a retry got before its family was marked people-free.
+
+    The ``family-safe.v2`` / ``backlit-shapes.v2`` ids did not change when a
+    family joined ``PEOPLE_FREE_FAMILIES``. A paid retry reserved before that
+    hashed this text, and it has to be polled with it, or its prediction
+    input hash no longer matches.
+    """
+    return _variant_text(base_prompt, attempt, people=depicts_people(base_prompt))
+
+
+def attempt_prompts(
+    base_prompt: str, attempt: int, family: str | None = None,
+) -> tuple[tuple[str, str | None], ...]:
+    """Reconstructions resume may send, the current one first.
+
+    A new attempt uses only the first. A persisted row uses the first one whose
+    hash it already stored.
+    """
+    current = variant_prompt(base_prompt, attempt, family)
+    reserved = variant_prompt_reserved(base_prompt, attempt)
+    if reserved == current:
+        return (current,)
+    return (current, reserved)
 
 
 def daily_budget() -> int:

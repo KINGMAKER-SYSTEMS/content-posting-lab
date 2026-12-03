@@ -302,6 +302,150 @@ async def test_restart_after_retry_resumes_its_own_prediction_and_verifies_varia
     assert completed.get("providerFailures", []) == []
 
 
+# Christmas POV lines: "adult" / "people" name the camera or an exclusion, and
+# nobody is in frame. The text rule still reads a person, so the family flag
+# (moderation_retry.PEOPLE_FREE_FAMILIES) removes the person wording.
+# The curly apostrophe is the one in recipes/generation/christmas_pov.v1.json.
+VANTAGE_PROMPT = (
+    "One unbroken portrait shot from an adult\u2019s eye level, already walking down a lit street."
+)
+EXCLUSION_PROMPT = (
+    "Full-frame view with no camera interface, visible people, railing across the view, "
+    "drone flight, zoom, cut, text, logo or watermark."
+)
+FLUX_CREATE = ("POST", "/v1/models/black-forest-labs/flux-2-pro/predictions")
+CHRISTMAS = "christmas-pov"
+
+
+def pin_prompt_plan_to(monkeypatch, job_id, prompt):
+    """Make this job's composed prompt the given text without touching the catalog."""
+    import services.control_plane_job_runners as runners
+    real = runners.compose_prompt_combination
+
+    def compose(recipe, combination_id, _prompt=prompt):
+        _ignored, slots = real(recipe, combination_id)
+        return _prompt, slots
+
+    monkeypatch.setattr(runners, "compose_prompt_combination", compose)
+    plan = copy.deepcopy(cp._load_jobs()["jobs"][job_id]["promptPlan"])
+    digest = cp.prompt_sha256(prompt)
+    for item in plan:
+        item["promptHash"] = digest
+    cp._update_job(job_id, promptPlan=plan)
+
+
+def mark_people_free(monkeypatch, job_id):
+    """List this job's catalog family as people-free, the way christmas-pov is."""
+    family = cp._load_jobs()["jobs"][job_id]["family"]
+    assert family and family not in moderation_retry.PEOPLE_FREE_FAMILIES
+    monkeypatch.setattr(
+        moderation_retry, "PEOPLE_FREE_FAMILIES",
+        moderation_retry.PEOPLE_FREE_FAMILIES | {family},
+    )
+    return family
+
+
+@pytest.mark.asyncio
+async def test_a_paid_retry_reserved_before_its_family_was_people_free_is_polled_with_its_prompt(
+        lab, monkeypatch):
+    # The retry was paid while the family still got person wording. Replacement
+    # must poll that prediction, not rebuild a different prompt under the same
+    # family-safe.v2 id.
+    job_id, _, _ = queue_silhouettes(lab, monkeypatch, 1)
+    pin_prompt_plan_to(monkeypatch, job_id, VANTAGE_PROMPT)
+    calls = install_journal_provider(monkeypatch, interrupt_poll="p2", refuse="p1")
+    with pytest.raises(asyncio.CancelledError):
+        await cp._run_dossier_generation(job_id)
+    paused = cp._get_job_or_404(job_id)
+    family = mark_people_free(monkeypatch, job_id)
+    reserved, variant = moderation_retry.variant_prompt_reserved(VANTAGE_PROMPT, 1)
+    corrected, corrected_variant = moderation_retry.variant_prompt(VANTAGE_PROMPT, 1, family)
+    assert variant == corrected_variant == "family-safe.v2"
+    assert reserved != corrected and "clothed" in reserved and "clothed" not in corrected
+    assert paused["providerCheckpoints"]["0:1"]["predictionId"] == "p2"
+    assert paused["generationAttempts"]["0"][1]["promptHash"] == cp.prompt_sha256(reserved)
+    monkeypatch.setattr(cp, "_GENERATION_RUNTIME_ID", "replacement-runtime")
+    await cp._run_dossier_generation(job_id)
+    completed = cp._get_job_or_404(job_id)
+    assert completed["status"] == "completed", completed.get("error")
+    assert completed["clips"][0]["promptHash"] == cp.prompt_sha256(reserved)
+    assert completed["clips"][0]["promptVariant"] == "family-safe.v2"
+    assert completed["generationAttempts"]["0"][1]["promptHash"] == cp.prompt_sha256(reserved)
+    assert [c for c in calls if c[0] == "POST"] == [FLUX_CREATE, FLUX_CREATE]
+    assert calls.count(("GET", "/v1/predictions/p2")) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_people_free_retry_reserved_after_the_flag_still_resumes(lab, monkeypatch):
+    job_id, _, _ = queue_silhouettes(lab, monkeypatch, 1)
+    pin_prompt_plan_to(monkeypatch, job_id, VANTAGE_PROMPT)
+    family = mark_people_free(monkeypatch, job_id)
+    calls = install_journal_provider(monkeypatch, interrupt_poll="p2", refuse="p1")
+    with pytest.raises(asyncio.CancelledError):
+        await cp._run_dossier_generation(job_id)
+    corrected, _ = moderation_retry.variant_prompt(VANTAGE_PROMPT, 1, family)
+    assert "clothed" not in corrected
+    paused = cp._get_job_or_404(job_id)
+    assert paused["generationAttempts"]["0"][1]["promptHash"] == cp.prompt_sha256(corrected)
+    monkeypatch.setattr(cp, "_GENERATION_RUNTIME_ID", "replacement-runtime")
+    await cp._run_dossier_generation(job_id)
+    completed = cp._get_job_or_404(job_id)
+    assert completed["status"] == "completed", completed.get("error")
+    assert completed["clips"][0]["promptHash"] == cp.prompt_sha256(corrected)
+    assert [c for c in calls if c[0] == "POST"] == [FLUX_CREATE, FLUX_CREATE]
+    assert calls.count(("GET", "/v1/predictions/p2")) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_new_retry_in_a_people_free_family_omits_the_person_clause(lab, monkeypatch):
+    job_id, _, _ = queue_silhouettes(lab, monkeypatch, 1)
+    pin_prompt_plan_to(monkeypatch, job_id, VANTAGE_PROMPT)
+    family = mark_people_free(monkeypatch, job_id)
+    calls = []
+    install_provider(monkeypatch, [MODERATION, "done"], calls)
+    await cp._run_dossier_generation(job_id)
+    corrected, variant = moderation_retry.variant_prompt(VANTAGE_PROMPT, 1, family)
+    reserved, _ = moderation_retry.variant_prompt_reserved(VANTAGE_PROMPT, 1)
+    assert [call["prompt"] for call in calls] == [VANTAGE_PROMPT, corrected]
+    assert variant == "family-safe.v2" and corrected != reserved and "clothed" not in corrected
+    stored = cp._load_jobs()["jobs"][job_id]
+    assert stored["status"] == "completed"
+    assert stored["clips"][0]["promptHash"] == cp.prompt_sha256(corrected)
+
+
+@pytest.mark.asyncio
+async def test_a_retry_outside_a_people_free_family_keeps_the_person_clause(lab, monkeypatch):
+    # Same text, family not listed: the text rule reads "adult" as a person.
+    job_id, _, _ = queue_silhouettes(lab, monkeypatch, 1)
+    pin_prompt_plan_to(monkeypatch, job_id, VANTAGE_PROMPT)
+    calls = []
+    install_provider(monkeypatch, [MODERATION, "done"], calls)
+    await cp._run_dossier_generation(job_id)
+    retry, _ = moderation_retry.variant_prompt_reserved(VANTAGE_PROMPT, 1)
+    assert "clothed" in retry
+    assert [call["prompt"] for call in calls] == [VANTAGE_PROMPT, retry]
+
+
+@pytest.mark.asyncio
+async def test_a_persisted_retry_whose_hash_matches_neither_reconstruction_is_not_polled(
+        lab, monkeypatch):
+    job_id, _, _ = queue_silhouettes(lab, monkeypatch, 1)
+    pin_prompt_plan_to(monkeypatch, job_id, VANTAGE_PROMPT)
+    calls = install_journal_provider(monkeypatch, interrupt_poll="p2", refuse="p1")
+    with pytest.raises(asyncio.CancelledError):
+        await cp._run_dossier_generation(job_id)
+    attempts = copy.deepcopy(cp._get_job_or_404(job_id)["generationAttempts"])
+    attempts["0"][1]["promptHash"] = "ab" * 32
+    cp._update_job(job_id, generationAttempts=attempts)
+    mark_people_free(monkeypatch, job_id)
+    before = list(calls)
+    await cp._run_dossier_generation(job_id)
+    failed = cp._get_job_or_404(job_id)
+    assert failed["status"] == "failed"
+    assert failed["error"] == "prompt_plan_authority_mismatch"
+    assert calls == before
+
+
 @pytest.mark.asyncio
 async def test_tampered_variant_hash_is_rejected_on_restart(lab, monkeypatch):
     job_id, _, _ = queue_silhouettes(lab, monkeypatch, 2)
@@ -623,6 +767,11 @@ PEOPLE_FREE_FAMILIES = {
     ("prompt_modules.v1.json", "boat"),
     ("prompt_modules.v1.json", "coffee"),
     ("boat_minimax.v1.json", "boat"),
+    # christmas_pov.v1.json "christmas-pov": every scene is a first-person walk
+    # or a view "from an adult's eye level" / "from a person standing on a
+    # terrace" through Christmas streets and villages; the scenes that mention
+    # people at all list "visible people" among the things to exclude.
+    ("christmas_pov.v1.json", "christmas-pov"),
 }
 PERSON_WORDING = ("clothed", "every person", "Everyone", "adult with no body detail")
 
@@ -647,8 +796,17 @@ def catalog_prompts(file_name, family_name):
 def test_the_people_family_list_covers_the_whole_catalog():
     families = catalog_families()
     assert not PEOPLE_FAMILIES & PEOPLE_FREE_FAMILIES
-    assert set(families) == PEOPLE_FAMILIES | PEOPLE_FREE_FAMILIES and len(families) == 8, \
+    assert set(families) == PEOPLE_FAMILIES | PEOPLE_FREE_FAMILIES and len(families) == 9, \
         "a new catalog family must be classified here as people or people-free"
+
+
+def test_every_listed_people_free_family_is_a_people_free_catalog_family():
+    listed = moderation_retry.PEOPLE_FREE_FAMILIES
+    assert listed, "christmas-pov needs the flag"
+    for family in listed:
+        homes = [key for key in catalog_families() if key[1] == family]
+        assert homes and set(homes) <= PEOPLE_FREE_FAMILIES, family
+        assert not any(key[1] == family for key in PEOPLE_FAMILIES), family
 
 
 @pytest.mark.parametrize("file_name, family_name", catalog_families())
@@ -659,7 +817,7 @@ def test_every_real_catalog_prompt_gets_person_wording_only_if_its_family_depict
     assert prompts
     for prompt in prompts:
         for k in range(1, moderation_retry.RETRIES_PER_CALL + 1):
-            variant = moderation_retry.variant_prompt(prompt, k)[0]
+            variant = moderation_retry.variant_prompt(prompt, k, family_name)[0]
             has_person_wording = any(text in variant[len(prompt) - 2:] for text in PERSON_WORDING)
             assert has_person_wording is depicts_people, (family_name, k, prompt[-160:], variant[-200:])
             if not depicts_people:
@@ -777,3 +935,114 @@ def test_a_clause_break_ends_a_negation():
     # Without the clause split, "No" is within three words of "adults".
     assert moderation_retry.depicts_people("No cars; adults walk at dusk.") is True
     assert "clothed" in moderation_retry.variant_prompt("No cars; adults walk at dusk.", 1)[0]
+
+
+@pytest.mark.parametrize("prompt", [
+    VANTAGE_PROMPT,
+    EXCLUSION_PROMPT,
+    "Look slightly downhill from a fixed human eye level. A village below.",
+    "One unbroken portrait view from a person standing on a snowy hillside terrace above a village.",
+    "Keep the frame clean: no camera motion, zoom, edits, interface, titles, logos, or visible people.",
+    "A clean full-frame image, no drone motion, zoom, edits, interface, titles, logos, or visible people.",
+])
+def test_a_people_free_family_never_gets_person_wording(prompt):
+    # The text rule still reads a person; only the family flag removes the wording.
+    assert moderation_retry.depicts_people(prompt) is True
+    assert "clothed" in moderation_retry.variant_prompt(prompt, 1)[0]
+    for k in (1, 2):
+        text, _ = moderation_retry.variant_prompt(prompt, k, CHRISTMAS)
+        assert not any(word in text[len(prompt) - 2:] for word in PERSON_WORDING), (k, text)
+        assert text.startswith(prompt.rstrip(". ")), "no replacement touched a people-free prompt"
+
+
+@pytest.mark.parametrize("prompt", [VANTAGE_PROMPT, EXCLUSION_PROMPT])
+def test_a_reserved_retry_keeps_the_person_wording_the_family_flag_removes(prompt):
+    current = [moderation_retry.variant_prompt(prompt, k, CHRISTMAS) for k in (1, 2)]
+    reserved = [moderation_retry.variant_prompt_reserved(prompt, k) for k in (1, 2)]
+    assert [variant for _, variant in current] == ["family-safe.v2", "backlit-shapes.v2"]
+    assert [variant for _, variant in reserved] == ["family-safe.v2", "backlit-shapes.v2"]
+    assert moderation_retry.attempt_prompts(prompt, 1, CHRISTMAS) == (current[0], reserved[0])
+    assert moderation_retry.attempt_prompts(prompt, 1) == (reserved[0],)
+    assert all("clothed" not in text for text, _ in current)
+    assert all("clothed" in text for text, _ in reserved)
+    with pytest.raises(ValueError):
+        moderation_retry.variant_prompt_reserved(prompt, 3)
+
+
+@pytest.mark.parametrize("prompt", [
+    "No cars; adults walk at dusk.",
+    "Two adults as pure black featureless full-body silhouettes, no clothing detail.",
+    "No visible occupants, a couple embracing by the truck.",
+])
+@pytest.mark.parametrize("family", [None, "silhouette", "truck"])
+def test_a_family_outside_the_flag_reconstructs_one_prompt(prompt, family):
+    assert moderation_retry.depicts_people(prompt) is True
+    assert [moderation_retry.variant_prompt(prompt, k, family) for k in range(3)] == [
+        moderation_retry.variant_prompt_reserved(prompt, k) for k in range(3)
+    ]
+    assert moderation_retry.attempt_prompts(prompt, 1, family) == (
+        moderation_retry.variant_prompt(prompt, 1, family),)
+
+
+# Apart from a negation before it, the text rule never treats a person term as
+# nobody. Camera positions,
+# looks that start on someone, exclusion-looking lists and people the term list
+# does not name all keep their person wording; a family whose prompts only
+# name the camera or an exclusion is listed in PEOPLE_FREE_FAMILIES instead.
+@pytest.mark.parametrize("prompt", [
+    "A man walks away from a woman standing at the gate.",
+    "A woman at eye level with the camera smiles.",
+    "From a person standing on the pier, a couple walks past.",
+    "Close-up of a woman's eyes.",
+    "A boy's eyes widen as he opens the gift.",
+    "Over a man's shoulder, the harbour.",
+    "A scene from a woman lying in a hospital bed.",
+    "Footage from a man walking through the market.",
+    "Rack focus from the face. Then look from a woman standing in the foreground "
+    "to the skyline. Keep her in frame.",
+    "Look from a woman standing at the window.",
+    "Looking from a man seated at the bar to the door.",
+    "A slow view from a woman standing in the foreground to the skyline.",
+    "Shot from a man standing at the bar. He raises his glass.",
+    "Shot from a woman's perspective, her hands visible holding a mug.",
+    "Framed from a woman's point of view: the harbour at dusk.",
+    "Shot from a person standing in front of the camera, waving.",
+    "Framed from an adult kneeling by the tree, unwrapping a gift.",
+    "Shot from an adult's eye level, walking hand in hand with a friend through the market.",
+    "Shot from a person standing at the market stall as the vendor smiles.",
+    "Shot from an adult's eye level, walking past carolers singing.",
+    "A shopper crosses the square. Shot from the person's eye level.",
+    "View from a person standing on a balcony above a crowded Christmas market.",
+    "Shot from an adult's eye level, a pedestrian crosses the square.",
+    "She walks ahead in a red coat. Shot from an adult's eye level.",
+    "Shot from an adult's eye level, a chef plates dessert.",
+    "Shot from an adult's eye level, your gloved hands wrap around a mug of cocoa.",
+])
+def test_the_text_rule_keeps_every_person_it_names(prompt):
+    assert moderation_retry.depicts_people(prompt) is True
+    retry, variant = moderation_retry.variant_prompt(prompt, 1)
+    assert variant == "family-safe.v2" and "clothed" in retry
+    assert moderation_retry.attempt_prompts(prompt, 1) == ((retry, variant),)
+
+
+@pytest.mark.parametrize("prompt", [
+    "No visible occupants, a couple embracing by the truck.",
+    "No cars, the people cross slowly.",
+    "No cars, a long line of people waiting outside the bakery at dawn.",
+    "No cars, people cross the street at dusk.",
+    "Quiet street, no cars, no shops open, people asleep in doorways.",
+    "No crowds, smiling people stroll past.",
+    "No phones, lovers or friends embrace by the river.",
+    "No umbrellas, couples or families hurry home.",
+    "No cars, people, dogs and bikes fill the street.",
+    "No actors, real people.",
+    "No cars, just people.",
+    "No props, happy couples.",
+    "No signage, kids, dogs, couples.",
+    "No cars, visible people, while a vendor waves from the stall.",
+    "No text, visible people.",
+    "No masks, visible people, smiling faces, warm light.",
+    "Clear night: no haze, warm storefronts, visible people.",
+])
+def test_a_person_after_an_exclusion_list_still_counts(prompt):
+    assert moderation_retry.depicts_people(prompt) is True

@@ -47,6 +47,17 @@ async def test_expired_import_waits_for_late_completion_before_reusing_root(lab,
             finally: finished.set()
         return persist(target, attempt, **fields)
     monkeypatch.setattr(cp, '_update_source_import_attempt', gated)
+    # The status read runs in a worker thread. Releasing the persistence thread
+    # before that read has happened lets the completion land first, so status
+    # sees a finished job and never needs the join this test is about (seen on
+    # a loaded 2-vCPU runner). Release only once status has called the cancel
+    # that does the join.
+    joining = asyncio.Event()
+    cancel = cp._cancel_page_source_import
+    async def observed_cancel(*args, **kwargs):
+        joining.set()
+        return await cancel(*args, **kwargs)
+    monkeypatch.setattr(cp, '_cancel_page_source_import', observed_cancel)
     task = asyncio.create_task(cp._run_page_source_import(job_id))
     cp._source_import_tasks[job_id] = task
     try:
@@ -55,7 +66,7 @@ async def test_expired_import_waits_for_late_completion_before_reusing_root(lab,
         store['jobs'][job_id]['createdAt'] = (datetime.now(timezone.utc) - timedelta(seconds=cp.SOURCE_IMPORT_ACTIVE_DEADLINE_SECONDS + 1)).isoformat()
         cp.atomic_save(cp._jobs_path(), store)
         status_task = asyncio.create_task(cp.job_status(job_id, x_rt_page_id=PAGE_ID, authorization=f'Bearer {TOKEN}'))
-        await asyncio.sleep(0)
+        await asyncio.wait_for(joining.wait(), 5)
         assert not status_task.done(), 'status must join the persistence thread before retry'
         release.set()
         status = await status_task

@@ -42,7 +42,12 @@ from services.json_store import atomic_save
 NUM_PAGES = 250
 JOBS_PER_PAGE = 20
 NUM_JOBS = NUM_PAGES * JOBS_PER_PAGE  # 5,000
-READER_THREADS = 64
+# >= 8 is the C5 floor (module docstring). 64 reproduces multi-page
+# automation-lane contention on a dev box with cores to spare; on a 2-vCPU CI
+# runner 64 paced readers starve the writer thread of the GIL (10 writes in
+# 4 s measured on main, run 47174609389) and the scenario precondition below
+# fires before any latency guarantee is even exercised. Scale with the host.
+READER_THREADS = max(8, min(64, 8 * (os.cpu_count() or 1)))
 LOAD_DURATION_SECONDS = 4.0
 
 REPORT_PATH = Path(os.environ.get("LAB_PERF_REPORT_PATH", "/tmp/lab_capsnap_perf_report.json"))

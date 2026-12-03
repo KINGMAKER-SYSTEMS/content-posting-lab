@@ -2586,3 +2586,31 @@ the committed silent fixture. No conflict markers remain. No production
 behavior, dependency, or workflow change.
 
 Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_agent_guide_docs.py tests/test_finished_clips.py::test_the_opt_in_marker_is_registered tests/test_finished_clips.py::test_the_custody_command_is_documented tests/test_slot_source_regeneration.py::test_the_opt_in_marker_is_registered tests/test_slot_source_regeneration.py::test_the_captured_parent_command_is_documented tests/test_qa_gate_real_bodies.py::test_the_opt_in_marker_is_registered tests/test_qa_gate_real_bodies.py::test_the_real_body_command_is_documented tests/test_hdr_color_matrix.py::test_the_pq_master_command_is_documented tests/test_no_production_host_guard.py::test_non_python_files_name_production_urls_only_when_allowlisted` — 11 passed, 1 warning in 0.24s at 2026-12-03T21:49:48Z (HEAD 5e090b16baea7e624f4acf48ac9e9d882d9b0629, dirty). `git diff --check` on AGENTS.md and pytest.ini passed. CI defines no formatter or lint step for these files. Full suite not run.
+time: [17:55 EST] [03-12-26]
+agent: claude (opus-5.5)
+worktree: fix/lab-main-red-tests
+type: [bug-fix] the six red tests on main; people-free catalog families named in code
+run: content-posting-lab-538 (replaces this PR's earlier entries, which described word rules it no longer has)
+
+Two code bugs and four test bugs made six tests red on main. Code: the
+moderation people check read "shot from an adult's eye level" and "no ...,
+visible people" in the Christmas POV prompts as a visible person, so that
+people-free family got person wording on retries; and dossier ingredients
+raised KeyError for an unknown provider. Tests: the upload test asserted one of
+two real refusal messages that depends on file identity; the snapshot perf test
+ran 64 reader threads on a 2-vCPU runner; the late-retry test released before
+the join it checks; the catalog family list missed christmas-pov. Their four
+entries leave tests/ci-known-failures.txt.
+
+The first fix taught the text rule two "nobody in frame" exceptions (camera
+vantage, exclusion list). Four cold reviews kept finding visible people those
+word rules hid ("look from a woman standing in the foreground", "walking past
+carolers", "no actors, real people"). So the text rule is back to main's, and
+`moderation_retry.PEOPLE_FREE_FAMILIES` (christmas-pov) names the families
+whose retries never get person wording; the runner passes the recipe family.
+A test checks each listed family against the catalog. A retry already reserved
+with person wording keeps that prompt on resume, so its paid prediction is
+still polled; a hash matching neither prompt is still
+prompt_plan_authority_mismatch.
+
+Verification: `pytest -q tests/test_generation_moderation_retry.py` on the Studio, red before and green after (counts in the PR). Full suite: tools/ci_gate.py on the Studio, see the PR.
