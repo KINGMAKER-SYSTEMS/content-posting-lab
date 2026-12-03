@@ -2364,3 +2364,32 @@ Verification: `python3.13 -m pytest -q tests/test_telegram_schedule.py tests/tes
 and `git diff --check` passed; no conflict markers remain. CI defines no Python
 formatter or lint step. No dependencies changed. Full suite not run. No staging,
 commit, branch switch, push, PR edits, merge or workflow changes.
+
+_________________________________________________________________________________
+
+## 2026-12-03 — Factory #527 Control Plane router split
+
+agent: codex (codex) on studio
+worktree: factory/527-backend-split-routers-control-pl-6b5c42
+run: content-posting-lab-527-6b5c42 attempt 1
+
+Moved jobs, artifacts, roster and format discovery, source intake, and
+maintenance into five routers under the existing Control Plane prefix. Shared
+job storage, inventory, media helpers, and render runners now have separate
+service modules. The original module retains supply discovery, source-cut
+planning and execution, the paid submission gate, and a live import surface
+for existing callers and tests.
+
+Compared the mounted OpenAPI document with HEAD and verified all 16 operations,
+including route order. Compilation and whitespace checks passed. CI defines no
+Python formatter or lint step.
+
+Verification commands and results
+
+```sh
+/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q --tb=short tests/test_control_plane_capability_auth.py tests/test_control_plane_roster.py tests/test_control_plane_jobs.py tests/test_control_plane_key_lookup.py tests/test_control_plane_source_imports.py tests/test_control_plane_source_execution.py tests/test_control_plane_dossier_execution.py tests/test_control_plane_slideshow_execution.py tests/test_media_retention_remedy.py tests/test_production_image_imports.py tests/test_source_cut_path_census.py tests/test_generation_budget.py tests/test_generation_budget_outbound_census.py tests/test_pool_bootstrap_capabilities.py tests/test_visual_admission.py tests/test_no_silent_zero_plan.py
+# 528 passed, 88 subtests passed, 1 warning
+
+/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q --tb=short tests/test_{capability_job_snapshot,capability_job_snapshot_cache_key,job_store_compaction,media_retention_killswitch,generation_restart_recovery,slideshow_runner_ownership,truck_recovery_runner_ownership,source_runtime_startup,source_runtime_overlap,visual_admission_sweep_failures,source_byte_facts,job_token_rotation,control_plane_external_pages}.py
+# 293 passed, 1 warning
+```
