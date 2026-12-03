@@ -3,10 +3,13 @@ Project management utilities for content-posting-lab.
 Handles project CRUD operations, path utilities, and filesystem-safe name validation.
 """
 
+import logging
 import re
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+
+log = logging.getLogger(__name__)
 
 # Base directory and projects root
 BASE_DIR = Path(__file__).parent
@@ -188,12 +191,22 @@ def list_projects() -> list[dict]:
     if not PROJECTS_DIR.exists():
         return []
 
-    projects = []
-    for project_dir in sorted(PROJECTS_DIR.iterdir()):
-        if not project_dir.is_dir() or is_reserved_volume_dir(project_dir.name):
-            continue
+    try:
+        entries = sorted(PROJECTS_DIR.iterdir())
+    except OSError as error:
+        # A wedged disk (EINTR, EIO, a timed-out mount) must not stop the Lab.
+        log.warning("projects root unreadable, listing none: %s", error)
+        return []
 
-        projects.append(_project_info(project_dir))
+    projects = []
+    for project_dir in entries:
+        try:
+            if not project_dir.is_dir() or is_reserved_volume_dir(project_dir.name):
+                continue
+            projects.append(_project_info(project_dir))
+        except OSError as error:
+            # One unreadable project (a stuck bind mount) is skipped, never fatal.
+            log.warning("project %s unreadable, skipped: %s", project_dir.name, error)
 
     projects.sort(key=lambda p: p["name"].lower())
     projects.sort(key=lambda p: p["_last_activity_ts"], reverse=True)
@@ -348,8 +361,12 @@ def ensure_default_project() -> Path:
                 return PROJECTS_DIR / "quick-test"
         return PROJECTS_DIR / projects[0]["name"]
 
-    # No projects exist, create quick-test
-    return create_project("quick-test")
+    # No readable project: create quick-test. If quick-test is already there
+    # (its siblings could not be read), reuse it instead of failing startup.
+    try:
+        return create_project("quick-test")
+    except FileExistsError:
+        return PROJECTS_DIR / "quick-test"
 
 
 if __name__ == "__main__":
