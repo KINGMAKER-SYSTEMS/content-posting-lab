@@ -156,6 +156,7 @@ def test_snapshot_carries_the_ontology_and_only_the_ontology(client):
     assert len(body["projectionHash"]) == 71
 
     [page] = body["pages"]
+    assert set(page) == set(cp.ROSTER_SNAPSHOT_FIELDS)
     assert page["pageId"] == "acct:truck-tok-daily"
     assert page["handle"] == "truck.tok.daily"
     assert page["group"] == "WARNER"
@@ -173,6 +174,14 @@ def test_snapshot_carries_the_ontology_and_only_the_ontology(client):
     leaked = json.dumps(page)
     for secret in ("hunter2", "truck@example.com", "secret@example.com", "email_alias", "password"):
         assert secret not in leaked
+
+
+def test_snapshot_filters_fields_through_allowlist(monkeypatch):
+    monkeypatch.setattr(cp, "ROSTER_SNAPSHOT_FIELDS", ("pageId", "handle"))
+    assert cp._snapshot_page(dict(NOTION_ROW, integration_id="acct:truck-tok-daily")) == {
+        "pageId": "acct:truck-tok-daily",
+        "handle": NOTION_ROW["name"].strip().lower(),
+    }
 
 
 def test_handle_crosses_lowercase_whatever_the_notion_title_casing(client):

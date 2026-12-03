@@ -828,9 +828,10 @@ def test_overflow_hosted_restores_the_old_spill(tmp_path, monkeypatch):
     assert backend_order.config()["local"]["overflow"] == "hosted"
 
 
-def test_unknown_overflow_fails_closed(tmp_path, monkeypatch):
+@pytest.mark.parametrize("overflow", ["sometimes", [], {}])
+def test_unknown_overflow_fails_closed(tmp_path, monkeypatch, overflow):
     order = json.loads(backend_order.DEFAULT_PATH.read_text())
-    order["local"]["overflow"] = "sometimes"
+    order["local"]["overflow"] = overflow
     path = tmp_path / "order.json"
     path.write_text(json.dumps(order))
     monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", str(path))

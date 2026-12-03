@@ -1218,7 +1218,7 @@ def _snapshot_page(page: dict[str, Any]) -> dict[str, Any] | None:
         # A row with no stable identity cannot be reconciled to anything —
         # including it would give the plane a page it can never address.
         return None
-    return {
+    snapshot = {
         "pageId": page_id,
         "handle": handle,
         "group": page.get("group") or None,
@@ -1249,6 +1249,8 @@ def _snapshot_page(page: dict[str, Any]) -> dict[str, Any] | None:
         # Notion sync. The plane needs to know whose ontology a row speaks.
         "source": page.get("source") or None,
     }
+
+    return {key: value for key, value in snapshot.items() if key in ROSTER_SNAPSHOT_FIELDS}
 
 
 def _roster_projection() -> tuple[dict[str, Any], bool]:
@@ -1456,7 +1458,7 @@ import secrets as _secrets
 from fastapi import Body, Request
 from fastapi.responses import FileResponse
 
-from services.json_store import atomic_load, atomic_save
+from services.json_store import JsonStoreUnavailable, atomic_save, load_mapping
 from services.generation_recovery import PredictionCheckpoint, runner_lock, store_lock as lock_for
 from services import job_store_compaction as compaction
 from services import archived_media_retention
@@ -1464,7 +1466,6 @@ from services import generated_media_retention
 
 JOBS_STORE_NAME = "control_plane_jobs.json"
 JOB_ID_PREFIX = "cpl-"
-VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".m4v"}
 MAX_JOB_QUANTITY = 100
 MAX_JOB_BODY_BYTES = 16_384
 MAX_GENERATION_JOB_BODY_BYTES = 512_000
@@ -1566,11 +1567,11 @@ def _jobs_writer_exit() -> None:
 def _load_jobs() -> dict[str, Any]:
     _jobs_writer_enter()
     try:
-        data = atomic_load(_jobs_path(), default=None)
+        data = load_mapping(_jobs_path(), missing=_empty_jobs)
     finally:
         _jobs_writer_exit()
-    if not isinstance(data, dict) or "jobs" not in data:
-        return _empty_jobs()
+    if "jobs" not in data:
+        raise JsonStoreUnavailable("job store has invalid contents")
     return data
 
 
@@ -2421,23 +2422,6 @@ def _reject_prompt_fields(value: Any, path: str = "job") -> None:
             _reject_prompt_fields(item, f"{path}[{index}]")
 
 
-def _scan_library(project: str) -> list[str]:
-    """Every clip in the recipe's library, as sorted project-relative paths.
-
-    Sorted so selection is deterministic: the same library state always
-    yields the same picks for the same served-set, which is what makes a
-    retried job idempotent in practice, not just in key.
-    """
-    video_dir = PROJECTS_DIR / project / "videos"
-    if not video_dir.is_dir():
-        return []
-    out: list[str] = []
-    for path in video_dir.rglob("*"):
-        if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS:
-            out.append(str(path.relative_to(video_dir)))
-    return sorted(out)
-
-
 def _source_dna_unavailable_slots(
     store: dict[str, Any], source_recipe: Any, recipe_version: str,
 ) -> set[str]:
@@ -3031,27 +3015,6 @@ def _dossier_source_recipe(publication: dict[str, Any] | None, refusal_reasons: 
         base_recipe_lookup=_registered_recipe,
         refusal_reasons=refusal_reasons,
     )
-
-
-def _clip_manifest(project: str, rel_path: str) -> dict[str, Any] | None:
-    root = (PROJECTS_DIR / project / "videos").resolve()
-    full = (root / rel_path).resolve()
-    if root not in full.parents:
-        return None
-    try:
-        size = full.stat().st_size
-    except OSError:
-        return None
-    if size <= 0:
-        # A zero-byte clip is not inventory; handing it out would plant a
-        # corrupt asset in the page's bucket.
-        return None
-    return {
-        "path": rel_path,
-        "name": Path(rel_path).name,
-        "sha256": _sha256(full),
-        "bytes": size,
-    }
 
 
 def _generation_root_path() -> Path:

@@ -1,6 +1,8 @@
 """Lost-ACK lookup binds the original immutable request without paid work."""
 
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -182,6 +184,42 @@ def test_corrupt_store_fails_closed(lookup):
     response = post(client, headers, body)
     assert response.status_code == 503
     assert response.json()["detail"] == "job store temporarily unavailable"
+
+
+@pytest.mark.parametrize("contents", [b"{not-json", b"[]", b'{}'])
+def test_create_job_refuses_invalid_store_without_overwriting(lookup, monkeypatch, contents):
+    client, headers, body, _, path, _ = lookup
+    path.write_bytes(contents)
+    monkeypatch.setattr(cp, "_current_master_pages_intent", lambda *_: (body["masterPages"], body["masterPagesHash"]))
+    monkeypatch.setattr(cp, "load_registered_recipe_binding", lambda *_: (PAGE, {"engine": "ai_video"}))
+    monkeypatch.setattr(cp, "publication_matches_master_pages", lambda *_: True)
+    monkeypatch.setattr(cp, "resolve_generation_recipe", lambda *_: SimpleNamespace(planned_provider_calls=lambda _: 1))
+
+    response = client.post("/api/control-plane/v1/jobs", headers=headers, json=body)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "durable state is unavailable"
+    assert path.read_bytes() == contents
+
+
+def test_job_store_read_error_fails_closed(lookup, monkeypatch):
+    _, _, _, _, path, persist = lookup
+    original = persist()
+    read_text = Path.read_text
+
+    def fail_jobs_read(self, *args, **kwargs):
+        if self == path:
+            raise OSError("simulated I/O failure")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_jobs_read)
+    with pytest.raises(cp.JsonStoreUnavailable):
+        cp._load_jobs()
+    assert path.read_bytes() == original
+
+
+def test_missing_job_store_starts_empty(lookup):
+    assert cp._load_jobs() == cp._empty_jobs()
 
 
 def test_malformed_mapping_fails_closed(lookup):

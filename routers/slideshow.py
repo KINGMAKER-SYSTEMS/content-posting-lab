@@ -41,6 +41,11 @@ VALID_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 VALID_AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".ogg"}
 VALID_VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv"}
 
+_MAX_IMAGE_UPLOAD_BYTES = 25 * 1024 * 1024
+_MAX_AUDIO_UPLOAD_BYTES = 50 * 1024 * 1024
+_MAX_IMAGE_FILES = 20
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+
 _UNSAFE_SLUG_RE = re.compile(r"[^a-zA-Z0-9_\-]")
 
 
@@ -52,46 +57,68 @@ def safe_slug(name: str) -> str:
 # ── Image management ────────────────────────────────────────────────────
 
 
+async def _save_upload(file: UploadFile, target: Path, max_bytes: int) -> None:
+    """Copy an upload in bounded chunks and remove an incomplete file."""
+    created = False
+    try:
+        with target.open("xb") as output:
+            created = True
+            total = 0
+            while chunk := await file.read(_UPLOAD_CHUNK_BYTES):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise HTTPException(status_code=413, detail="Upload too large")
+                await asyncio.to_thread(output.write, chunk)
+    except BaseException:
+        if created:
+            safe_unlink(target)
+        raise
+
+
 @router.post("/upload")
 async def upload_images(
     project: str = Form(...),
     files: list[UploadFile] = File(...),
 ):
+    if len(files) > _MAX_IMAGE_FILES:
+        raise HTTPException(status_code=413, detail="Too many image files")
+
     images_dir = get_project_slideshow_images_dir(project)
     saved = 0
     results = []
+    staged = []
+    try:
+        # Validate every upload before publishing any cropped images.
+        for f in files:
+            if not f.filename:
+                continue
+            ext = Path(f.filename).suffix.lower()
+            if ext not in VALID_EXTENSIONS:
+                continue
+            safe_name = f"{uuid.uuid4().hex[:12]}{ext}"
+            raw_path = images_dir / f"raw_{safe_name}"
+            await _save_upload(f, raw_path, _MAX_IMAGE_UPLOAD_BYTES)
+            staged.append((f.filename, safe_name, raw_path))
 
-    for f in files:
-        if not f.filename:
-            continue
-        ext = Path(f.filename).suffix.lower()
-        if ext not in VALID_EXTENSIONS:
-            continue
-
-        # Save raw then crop
-        safe_name = f"{uuid.uuid4().hex[:12]}{ext}"
-        raw_path = images_dir / f"raw_{safe_name}"
-        cropped_path = images_dir / safe_name
-
-        content = await f.read()
-        raw_path.write_bytes(content)
-
-        try:
-            crop_to_916(raw_path, cropped_path)
+        for original_name, safe_name, raw_path in staged:
+            cropped_path = images_dir / safe_name
+            try:
+                await asyncio.to_thread(crop_to_916, raw_path, cropped_path)
+                saved += 1
+                results.append({
+                    "name": safe_name,
+                    "original_name": original_name,
+                })
+            except Exception as e:
+                safe_unlink(cropped_path)
+                results.append({
+                    "name": None,
+                    "original_name": original_name,
+                    "error": str(e),
+                })
+    finally:
+        for _, _, raw_path in staged:
             safe_unlink(raw_path)
-            saved += 1
-            results.append({
-                "name": safe_name,
-                "original_name": f.filename,
-            })
-        except Exception as e:
-            safe_unlink(raw_path)
-            safe_unlink(cropped_path)
-            results.append({
-                "name": None,
-                "original_name": f.filename,
-                "error": str(e),
-            })
 
     return {"saved": saved, "results": results}
 
@@ -328,8 +355,7 @@ async def upload_audio(
     safe_name = f"{uuid.uuid4().hex[:12]}{ext}"
     target = audio_dir / safe_name
 
-    content = await file.read()
-    target.write_bytes(content)
+    await _save_upload(file, target, _MAX_AUDIO_UPLOAD_BYTES)
 
     return {
         "name": safe_name,

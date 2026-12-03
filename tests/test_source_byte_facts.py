@@ -7,6 +7,7 @@ from services import visual_admission as v
 from services.source_treatment import source_treatment_receipt
 from tests.master_pages_fixtures import master_pages
 from PIL import Image
+from services.json_store import atomic_load
 PAGE='acct:g1-fixture'; JOB='cpl-0123456789abcdef'
 LAB_ORIGIN='https://risingtides-content-lab-production.up.railway.app'
 MASTER,MASTER_HASH=master_pages(PAGE,handle='g1.fixture',vault_url='https://shipstream.risingtidesviral.com/vault/g1.fixture')
@@ -175,9 +176,9 @@ def req(client,page=PAGE,auth=True):
 def test_normal_serializer_and_durable_raw_report(endpoint):
     client,cp,store,_=endpoint;response=req(client);assert response.status_code==200,response.text
     wire=response.json()['artifacts'][0]['sourceByteFacts'];assert wire['status']=='MEASURED' and wire['audio']['audioStreams']==0
-    saved=cp.atomic_load(store)['jobs'][JOB];assert saved['sourceByteFacts']['0']==wire
+    saved=atomic_load(store)['jobs'][JOB];assert saved['sourceByteFacts']['0']==wire
     assert hashlib.sha256(saved['sourceByteFactsEvidence']['0']['probeJson'].encode()).hexdigest()==wire['audio']['probeSha256']
-    wire['native']['sound']='FORGED';assert cp.atomic_load(store)['jobs'][JOB]['sourceByteFacts']['0']['native']['sound']=='NOT_ASSESSED'
+    wire['native']['sound']='FORGED';assert atomic_load(store)['jobs'][JOB]['sourceByteFacts']['0']['native']['sound']=='NOT_ASSESSED'
 
 @pytest.mark.parametrize('fault',['auth','page','off','empty','recipe'])
 def test_auth_and_offscope_preserve_exact_store(endpoint,monkeypatch,fault):
@@ -191,9 +192,9 @@ def test_auth_and_offscope_preserve_exact_store(endpoint,monkeypatch,fault):
     if response.status_code==200:assert 'sourceByteFacts' not in response.json()['artifacts'][0]
 
 def test_cached_visual_arrival_does_not_reprobe_or_restamp(endpoint,monkeypatch):
-    client,cp,store,_=endpoint;data=cp.atomic_load(store);cache=data['jobs'][JOB].pop('visualAdmission');cp.atomic_save(store,data)
+    client,cp,store,_=endpoint;data=atomic_load(store);cache=data['jobs'][JOB].pop('visualAdmission');cp.atomic_save(store,data)
     first=req(client).json()['artifacts'][0]['sourceByteFacts'];assert first['status']=='UNKNOWN' and first['audio']['audioStreams']==0
-    data=cp.atomic_load(store);data['jobs'][JOB]['visualAdmission']=cache;cp.atomic_save(store,data)
+    data=atomic_load(store);data['jobs'][JOB]['visualAdmission']=cache;cp.atomic_save(store,data)
     monkeypatch.setattr(f,'_probe',lambda *_:pytest.fail('valid byte facts must be reused'))
     second=req(client).json()['artifacts'][0]['sourceByteFacts'];assert second['status']=='MEASURED'
     assert second['audio']==first['audio'] and second['custody']==first['custody'] and second['measuredAt']==first['measuredAt']
@@ -212,14 +213,14 @@ def test_three_artifacts_progress_one_actual_probe_each_normal_poll(endpoint,med
         response=req(client);assert response.status_code==200,response.text
         body=response.json();items=body['artifacts'];assert len(calls)==n
         assert sum(a['sourceByteFacts']['status']=='MEASURED' for a in items)==n
-        assert cp.atomic_load(store)['jobs'][JOB]['sourceByteFactsCursor']==n%3
+        assert atomic_load(store)['jobs'][JOB]['sourceByteFactsCursor']==n%3
         if export:
             root=Path(export);root.mkdir(parents=True,exist_ok=True)
             (root/f'normal-poll-{n}.json').write_text(json.dumps({'response':body,'authority':'SYNTHETIC CACHED VISUAL FIXTURES; actual normal authenticated Lab serializer and real owned MP4 probes; no Worker automatic-consumption or production/public/native proof'},indent=2))
     assert len({a['sha256'] for a in items})==3
     if export:
         root=Path(export);media_root=root/'normal-media';media_root.mkdir(exist_ok=True)
-        stored=cp.atomic_load(store)['jobs'][JOB];url_files=[]
+        stored=atomic_load(store)['jobs'][JOB];url_files=[]
         for i,artifact in enumerate(items):
             clip=stored['clips'][i]
             for kind,url,relative,ext in [('video',artifact['url'],clip['path'],'mp4'),('thumbnail',artifact['thumbnail']['url'],clip['thumbnail']['path'],'jpg')]:
@@ -251,14 +252,14 @@ def test_busy_owned_probe_does_not_overwrite_or_advance_cursor(endpoint):
 def test_context_change_during_probe_cannot_commit_old_facts(endpoint,monkeypatch):
     client,cp,store,_=endpoint;real=f._probe
     def changed(path):
-        result=real(path);data=cp.atomic_load(store);data['jobs'][JOB]['policyHash']='sha256:'+'f'*64;cp.atomic_save(store,data);return result
+        result=real(path);data=atomic_load(store);data['jobs'][JOB]['policyHash']='sha256:'+'f'*64;cp.atomic_save(store,data);return result
     monkeypatch.setattr(f,'_probe',changed);r=req(client);assert r.status_code==200
     assert 'sourceByteFacts' not in r.json()['artifacts'][0]
-    saved=cp.atomic_load(store)['jobs'][JOB];assert saved['policyHash']=='sha256:'+'f'*64 and 'sourceByteFacts' not in saved
+    saved=atomic_load(store)['jobs'][JOB];assert saved['policyHash']=='sha256:'+'f'*64 and 'sourceByteFacts' not in saved
 
 def test_missing_private_measurement_is_remeasured_not_trusted(endpoint,monkeypatch):
     client,cp,store,_=endpoint;first=req(client);assert first.status_code==200
-    data=cp.atomic_load(store);data['jobs'][JOB].pop('sourceByteFactsEvidence');cp.atomic_save(store,data)
+    data=atomic_load(store);data['jobs'][JOB].pop('sourceByteFactsEvidence');cp.atomic_save(store,data)
     real=f._probe;calls=[]
     def counted(path):calls.append(path);return real(path)
     monkeypatch.setattr(f,'_probe',counted);second=req(client)
@@ -280,14 +281,14 @@ def test_cached_audio_summary_cannot_disagree_with_genuine_raw_probe(media,tmp_p
 def test_older_poll_cannot_overwrite_newer_facts_cursor(endpoint,monkeypatch):
     client,cp,store,_=endpoint;real=f._probe
     def concurrent_commit(path):
-        result=real(path);data=cp.atomic_load(store);job=data['jobs'][JOB]
+        result=real(path);data=atomic_load(store);job=data['jobs'][JOB]
         job['sourceByteFacts']={'0':{'newer':'owned concurrent result'}}
         job['sourceByteFactsEvidence']={'0':{'newer':'owned concurrent evidence'}}
         job['sourceByteFactsCursor']=7;cp.atomic_save(store,data)
         return result
     monkeypatch.setattr(f,'_probe',concurrent_commit)
     response=req(client);assert response.status_code==200
-    current=cp.atomic_load(store)['jobs'][JOB]
+    current=atomic_load(store)['jobs'][JOB]
     assert current['sourceByteFacts']=={'0':{'newer':'owned concurrent result'}}
     assert current['sourceByteFactsEvidence']=={'0':{'newer':'owned concurrent evidence'}}
     assert current['sourceByteFactsCursor']==7
@@ -300,7 +301,7 @@ def test_cohort_inventory_error_returns_normal_artifacts_without_qualification(e
         def broken(*a,**k):raise OSError('test-owned unavailable store')
         monkeypatch.setattr(cp,'_save_jobs',broken)
     else:
-        data=cp.atomic_load(store);data['jobs'][JOB]['artifactRoot']=17 if fault=='root_type' else '\x00'
+        data=atomic_load(store);data['jobs'][JOB]['artifactRoot']=17 if fault=='root_type' else '\x00'
         cp.atomic_save(store,data)
     before=store.read_bytes();response=req(client)
     assert response.status_code==200,response.text
@@ -310,7 +311,7 @@ def test_cohort_inventory_error_returns_normal_artifacts_without_qualification(e
 
 @pytest.mark.parametrize('root',[None,''])
 def test_missing_artifact_root_never_probes_cwd_or_commits(endpoint,monkeypatch,root):
-    client,cp,store,_=endpoint;data=cp.atomic_load(store);data['jobs'][JOB]['artifactRoot']=root;cp.atomic_save(store,data)
+    client,cp,store,_=endpoint;data=atomic_load(store);data['jobs'][JOB]['artifactRoot']=root;cp.atomic_save(store,data)
     before=store.read_bytes();monkeypatch.setattr(f,'_probe',lambda *_:pytest.fail('missing artifactRoot must not probe'))
     response=req(client);assert response.status_code==200
     assert 'sourceByteFacts' not in response.json()['artifacts'][0]

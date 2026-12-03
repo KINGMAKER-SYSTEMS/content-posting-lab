@@ -141,10 +141,10 @@ def test_t1_repaired_v1_job_full_envelope_and_digest(tmp_path, monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# T2 — legacy parity (flag off and flag on/no-field), golden bytes committed
+# T2 — legacy parity (flag off and flag on/no-field), same-run exact bytes
 # --------------------------------------------------------------------------- #
 def _legacy_golden(tmp_path):
-    """Deterministic legacy render whose receipt bytes are the committed golden."""
+    """Render a legacy request for same-run receipt and artifact comparisons."""
     src = tmp_path / "legacy-source.mp4"
     _make_source(src)
     src_sha = sha256(src.read_bytes())
@@ -158,10 +158,27 @@ def _legacy_golden(tmp_path):
 
 
 def test_t2_legacy_parity_flag_off_and_on_no_field(tmp_path, monkeypatch):
+    # Threaded x264 with VBV rate control is not bit-exact across separate
+    # encodes under CI load. Pin only this byte-parity test's final encoder to
+    # one thread; keep the real graph, delivery preset, and receipt checks.
+    # Production threading and all other render tests remain unchanged.
+    run = v1._run
+    encodes = []
+
+    def single_thread_encode(args, tools, *, output_file=None, **kwargs):
+        if output_file is not None and output_file.name == "final.mp4":
+            args = list(args)
+            assert args[args.index("-c:v") + 1] == "libx264"
+            args[args.index("-threads") + 1] = "1"
+            encodes.append(args)
+        return run(args, tools, output_file=output_file, **kwargs)
+
+    monkeypatch.setattr(v1, "_run", single_thread_encode)
     monkeypatch.delenv(ENV, raising=False)
     off, off_bytes = _legacy_golden(tmp_path / "off")
     monkeypatch.setenv(ENV, "on")
     on, on_bytes = _legacy_golden(tmp_path / "on")
+    assert len(encodes) == 2
     assert on == off
     assert on_bytes == off_bytes
     # legacy receipt carries no repair binding and no capability echo
