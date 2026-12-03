@@ -1934,6 +1934,7 @@ Verification: `pytest -q tests/test_feed_snapshot_eligibility.py tests/test_scra
 — 70 passed. The failing test passed 20 consecutive isolated runs.
 `pytest -q tests/test_static_path_confinement.py` — 12 passed.
 `git diff --check` — passed. Full offline suite not rerun locally.
+_________________________________________________________________________________
 time:      [19:24] [12-02-26]
 agent:     [claude] [opus 5.5]
 worktree:  chore/remove-abn
