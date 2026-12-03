@@ -440,3 +440,23 @@ def test_machine_refresh_requires_lane_and_notion_configuration(client, monkeypa
         },
     )
     assert response.status_code == 503
+
+
+def test_machine_refresh_rejects_non_ascii_and_bare_credentials(client, monkeypatch):
+    url = "/api/control-plane/v1/roster/refresh"
+    lane = b"content-bucket-control-plane"
+    # HTTP headers are bytes on the wire; the ASGI server decodes them as Latin-1.
+    response = client.post(url, headers=[
+        (b"x-rt-lane", lane),
+        (b"authorization", b"Bearer \xc3\xa9"),
+    ])
+    assert response.status_code == 401
+    assert client.post(url, headers={
+        "X-RT-Lane": lane.decode(),
+        "Authorization": ROSTER_TOKEN,
+    }).status_code == 401
+    monkeypatch.delenv("CONTROL_PLANE_TOKEN")
+    assert client.post(url, headers={
+        "X-RT-Lane": lane.decode(),
+        "Authorization": f"Bearer {ROSTER_TOKEN}",
+    }).status_code == 503

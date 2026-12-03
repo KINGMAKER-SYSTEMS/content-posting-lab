@@ -468,6 +468,9 @@
 
 ## Local Contracts
 
+- Control-plane roster refresh requires the shared Bearer credential. Job
+  download and thumbnail routes require the per-job token; compare UTF-8 bytes
+  so non-ASCII invalid credentials are refused without an exception.
 - Scrambler feed writers share one permanent local lock and publish the verified
   manifest before its data files. Readers verify bounded exact bytes against that
   manifest before selecting clips and refuse incomplete refreshes, including

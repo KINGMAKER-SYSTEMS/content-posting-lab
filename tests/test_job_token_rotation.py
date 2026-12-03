@@ -10,7 +10,8 @@ import time
 from pathlib import Path
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 import routers.control_plane as cp
 from scripts.rotate_job_download_token import main
@@ -54,6 +55,16 @@ def store(tmp_path: Path, monkeypatch):
 
 def _read(path: Path):
     return json.loads(path.read_text())
+
+
+@pytest.mark.parametrize("artifact", ["download", "thumbnail"])
+def test_signed_artifact_rejects_non_ascii_token(store, artifact):
+    app = FastAPI()
+    app.include_router(cp.router, prefix="/api/control-plane")
+    with TestClient(app) as client:
+        url = f"/api/control-plane/v1/jobs/{TARGET}/{artifact}/0"
+        assert client.get(url, params={"token": "é"}).status_code == 403
+        assert client.get(url, params={"token": OLD_TOKEN}).status_code == 200
 
 
 def test_dry_run_and_apply_change_only_selected_token_without_secret_output(store, capsys):
