@@ -140,3 +140,76 @@ async def test_daily_batch_routes_assignments_through_sounds_bot(isolated_config
     assert sent["topic_id"] == 555
     assert "Page One" in sent["text"]
     assert "Hot Track" in sent["text"]
+
+
+@pytest.mark.parametrize(
+    "instant, timezone, expected_date, expected_hour",
+    [
+        ("2026-12-02T01:00:00+00:00", None, "December 01, 2026", 20),
+        ("2026-07-02T00:30:00+00:00", "America/New_York", "July 01, 2026", 20),
+        ("2026-12-02T01:00:00+00:00", "Asia/Tokyo", "December 02, 2026", 10),
+        ("2026-12-02T05:00:00+00:00", "America/New_York", "December 02, 2026", 0),
+    ],
+)
+async def test_message_dates_follow_schedule_timezone(
+    isolated_config, monkeypatch, instant, timezone, expected_date, expected_hour
+):
+    """Preview, scheduled summaries/assignments and both manual forwards agree."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from routers import telegram as tg_router
+
+    fixed_utc = datetime.fromisoformat(instant)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            # Simulate a UTC container if a caller forgets to request a timezone.
+            if tz is None:
+                return fixed_utc.replace(tzinfo=None)
+            return fixed_utc.astimezone(tz)
+
+    monkeypatch.setattr(tg_service, "datetime", FrozenDateTime)
+    monkeypatch.setattr(telegram_bot, "datetime", FrozenDateTime)
+    if timezone is None:
+        # Exercise the missing-timezone fallback, not just the seeded default.
+        with tg_service.mutate_config() as config:
+            config["schedule"] = {"enabled": False}
+    else:
+        tg_service.set_schedule(timezone=timezone)
+
+    with tg_service.mutate_config() as config:
+        config["posters"] = {}
+
+    now = tg_service.schedule_now()
+    assert now.tzinfo == ZoneInfo(timezone or "America/New_York")
+    assert now.hour == expected_hour
+    assert now.strftime("%B %d, %Y") == expected_date
+
+    _seed_poster_with_playlist(monkeypatch)
+    tg_service.set_staging_group(chat_id=-100555, name="Staging")
+    sounds_bot = _RecordingSoundsBot()
+    monkeypatch.setattr(telegram_bot, "_bot", _NoopMainBot())
+    monkeypatch.setattr(telegram_bot, "_sounds_bot", sounds_bot)
+    monkeypatch.setattr(telegram_bot, "list_all_pages", lambda: [])
+
+    sent_texts = []
+
+    async def record_text(**kwargs):
+        sent_texts.append(kwargs["text"])
+
+    monkeypatch.setattr(telegram_bot, "send_text_to_topic", record_text)
+    preview = tg_service.build_poster_message("seffra", {})
+    assert expected_date in preview["text"]
+
+    result = await telegram_bot.run_daily_batch()
+    assert result["posters_notified"] == 1
+    assert result["sound_assignments_sent"] == 1
+    assert expected_date in sounds_bot.sent[0]["text"]
+    assert expected_date in sent_texts[0]
+
+    await tg_router.forward_sounds_to_poster("seffra")
+    await tg_router.forward_sounds_to_all_posters()
+    assert len(sent_texts) == 3
+    assert all(expected_date in text for text in sent_texts)

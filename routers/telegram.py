@@ -34,6 +34,7 @@ from services.telegram import (
     get_poster,
     get_poster_for_page,
     get_schedule,
+    schedule_now,
     get_staging_group,
     list_posters,
     list_sounds,
@@ -1553,9 +1554,7 @@ async def forward_sounds_to_poster(poster_id: str):
     if not sounds:
         return {"ok": True, "sent": 0, "message": "No active sounds to send"}
 
-    from datetime import datetime
-
-    today = datetime.now().strftime("%B %d, %Y")
+    today = schedule_now().strftime("%B %d, %Y")
     msg_parts = [f"\U0001f3b5 Active Sounds \u2014 {today}", ""]
     for sound in sounds:
         label = sound.get("label", sound.get("name", "Sound"))
@@ -1588,9 +1587,7 @@ async def forward_sounds_to_all_posters():
     if not sounds:
         return {"ok": True, "sent_to": 0, "sound_count": 0, "errors": []}
 
-    from datetime import datetime
-
-    today = datetime.now().strftime("%B %d, %Y")
+    today = schedule_now().strftime("%B %d, %Y")
     msg_parts = [f"\U0001f3b5 Active Sounds \u2014 {today}", ""]
     for sound in sounds:
         label = sound.get("label", sound.get("name", "Sound"))

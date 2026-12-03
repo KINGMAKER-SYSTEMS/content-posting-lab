@@ -40,6 +40,7 @@ from services.telegram import (
     get_poster,
     list_sounds,
     get_schedule,
+    schedule_now,
     set_last_run,
     set_poster_sounds_topic,
     build_poster_message,
@@ -1098,7 +1099,7 @@ async def run_daily_batch() -> dict:
     total_forwarded = 0
     posters_notified = 0
     sound_assignments_sent = 0
-    today = datetime.now().strftime("%B %d, %Y")
+    today = schedule_now().strftime("%B %d, %Y")
 
     for poster in posters:
         poster_id = poster.get("id") or poster.get("poster_id")
