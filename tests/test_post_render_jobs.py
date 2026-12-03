@@ -668,6 +668,32 @@ def test_worker_attested_vault_pool_clip_on_an_unlisted_page_queues_and_renders(
     assert not source_visual_matches(request, allow_pool_supplied_without_provenance=True)
 
 
+def test_runner_pool_kwargs_are_accepted_by_both_renderers_and_open_the_timed_gate():
+    """The runner dispatches by request schema (render_prepared_post). Both
+    renderers must take the exact kwargs it passes for an attested pool clip,
+    or a timed (lyric) slot on a pool page fails render_failed for good."""
+    import inspect
+    from services import post_render_timed as timed
+    from tests.test_post_render_timed import request as timed_request
+
+    payload = vault_pool_submission(page_id="acct:never-listed-pool-page", account="pool.account",
+                                    slot_id="slot:kwargs").model_dump(by_alias=True)
+    origin = jobs.VaultPoolOrigin.model_validate(_pool_origin(payload))
+    runner_kwargs = {"clock_ms": lambda: 0, "allow_pool_supplied_without_provenance": True, "source_origin": origin}
+    for renderer in (jobs.render_post, timed.render_timed_post):
+        inspect.signature(renderer).bind(Path("source.mp4"), Path("out"), None, **runner_kwargs)
+    timed_req = timed_request()
+    timed_payload = timed_req.model_dump(by_alias=True)
+    timed_payload.update(page_id="acct:never-listed-pool-page", source_visual_treatment_json=None,
+                         source_visual_treatment_sha256=None)
+    timed_req = type(timed_req).model_validate(timed_payload)
+    timed_origin = jobs.VaultPoolOrigin(kind="vault_pool", source_sha256=timed_req.source_sha256,
+                                        r2_key=f"videos/{timed_req.source_sha256}.mp4")
+    assert source_visual_matches(timed_req, allow_pool_supplied_without_provenance=True, source_origin=timed_origin)
+    assert not source_visual_matches(timed_req, allow_pool_supplied_without_provenance=True)
+    assert not source_visual_matches(timed_req, allow_pool_supplied_without_provenance=True, source_origin=origin)
+
+
 def test_attested_pool_clip_hashes_the_bytes_it_names(tmp_path):
     """The attestation names a sha; the fetcher still refuses bytes that do not hash to it."""
     worker = service(tmp_path, renderer=lambda *_a, **_k: pytest.fail("must not render unverified bytes"),

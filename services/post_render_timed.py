@@ -42,6 +42,7 @@ from services.post_render import (
     PostRenderRequest,
     RenderTools,
     RenderedPost,
+    VaultPoolOrigin,
     _caption_delivery,
     _file_hash,
     _frame_band_height,
@@ -281,7 +282,8 @@ def _verify_edge_phrase_frames(final: Path, pngs: list[Path], phrases: list[dict
 def render_timed_post(source_path: Path, output_directory: Path, request: TimedPostRenderRequest, *,
                       font_dir: Path | None = None, tools: RenderTools = RenderTools(),
                       clock_ms: Callable[[], int] = lambda: time.time_ns() // 1_000_000,
-                      allow_pool_supplied_without_provenance: bool = False) -> RenderedPost:
+                      allow_pool_supplied_without_provenance: bool = False,
+                      source_origin: VaultPoolOrigin | None = None) -> RenderedPost:
     """Render one timed-lyric prepared artifact; create a new output directory or leave none on failure.
 
     The source must already be upright, silent, 1080x1920 video with the exact
@@ -293,7 +295,8 @@ def render_timed_post(source_path: Path, output_directory: Path, request: TimedP
     """
     request = TimedPostRenderRequest.model_validate(request.model_dump(by_alias=True))
     if not source_visual_matches(
-            request, allow_pool_supplied_without_provenance=allow_pool_supplied_without_provenance):
+            request, allow_pool_supplied_without_provenance=allow_pool_supplied_without_provenance,
+            source_origin=source_origin):
         raise PostRenderError("regeneration_required", "source treatment provenance is unknown or differs from the requested treatment")
     if request.created_at_ms > clock_ms():
         raise PostRenderError("request_future_dated", "render request is future-dated")

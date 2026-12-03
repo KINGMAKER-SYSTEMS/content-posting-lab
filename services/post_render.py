@@ -102,10 +102,14 @@ class VaultPoolOrigin(BaseModel):
 
 
 def pool_origin_attests(origin: VaultPoolOrigin | None, request: "PostRenderRequest") -> bool:
-    """True only when the attestation names exactly this request's bytes.
+    """True only when the attestation names exactly this request's source.
 
-    The sha is the one the fetcher verifies on the downloaded source, and the
-    key is the only one the Worker's source door serves (videos/<sha>.mp4).
+    The attestation itself is the authenticated Worker's per-asset decision
+    (sourceKind vault_pool, no producer history, shared pool clip gate). This
+    check binds it to this request: the sha is the one the fetcher verifies on
+    the downloaded bytes, and the key is the only one the Worker's source door
+    serves (videos/<sha>.mp4), so a stale or copied attestation cannot be
+    attached to another clip.
     """
     return (isinstance(origin, VaultPoolOrigin) and origin.kind == "vault_pool"
             and origin.source_sha256 == request.source_sha256
