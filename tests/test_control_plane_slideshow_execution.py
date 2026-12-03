@@ -196,7 +196,7 @@ def lab(monkeypatch, tmp_path):
     )
     bind_current_intent(monkeypatch, cp, intent, revision)
     started = []
-    monkeypatch.setattr(cp, "_start_syzygy_slideshow", started.append)
+    monkeypatch.setattr(cp, "_start_syzygy_slideshow", lambda job_id, *_attempt: started.append(job_id))
 
     async def fake_thumbnail(job_root, video, index):
         target = job_root / "thumbnails" / f"{index:04d}.jpg"

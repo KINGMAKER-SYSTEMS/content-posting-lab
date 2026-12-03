@@ -236,15 +236,23 @@ async def _cached_source_master(page_id: str, master: Any, job_id: str) -> Path:
     target = cache_root / f"{master.sha256}.mp4"
     lock = _source_cache_locks.setdefault(master.sha256, asyncio.Lock())
     async with lock:
-        pinned = _source_dna_active_master_hashes() | source_dna_master_hashes() | {master.sha256}
+        def _pins_and_cache_hit() -> tuple[set[str], bool]:
+            # Decodes the whole job store and stats the cache: off the loop.
+            pins = (_source_dna_active_master_hashes()
+                    | source_dna_master_hashes() | {master.sha256})
+            hit = target.is_file() and target.stat().st_size == master.bytes
+            return pins, hit
+
+        pinned, size_matches = await asyncio.to_thread(_pins_and_cache_hit)
         if (
-            target.is_file()
-            and target.stat().st_size == master.bytes
+            size_matches
             and await asyncio.to_thread(_sha256, target) == master.sha256
         ):
-            _evict_source_dna_cache(cache_root, pinned)
+            await asyncio.to_thread(_evict_source_dna_cache, cache_root, pinned)
             return target
-        _evict_source_dna_cache(cache_root, pinned, reserve_bytes=master.bytes)
+        await asyncio.to_thread(
+            _evict_source_dna_cache, cache_root, pinned, reserve_bytes=master.bytes,
+        )
         partial = cache_root / f".{master.sha256}.{job_id}.part"
         partial.unlink(missing_ok=True)
         url = (

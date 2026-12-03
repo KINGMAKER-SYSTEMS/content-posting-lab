@@ -273,7 +273,9 @@ async def test_late_completion_wins_before_foreign_expiry_write(lab, monkeypatch
         nonlocal calls
         result = real_get(target)
         calls += 1
-        if calls == 2:
+        # job_status reads its row from the read-only snapshot, so the
+        # expiry's locked re-read is the first full-store read.
+        if calls == 1:
             read.set()
             if not release.wait(10):
                 raise RuntimeError('test barrier timed out')

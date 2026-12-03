@@ -13,6 +13,7 @@ MED-3   page ids match the roster integration_id exactly.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -423,7 +424,13 @@ async def test_feed_parse_is_off_loop_before_the_lock_and_once_per_job(lab, monk
     real_load, real_lock = so.load_originality_index, cp.lock_for
 
     def counting_load(*args, **kwargs):
-        events.append(("load", threading.get_ident()))
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_loop = False
+        else:
+            on_loop = True
+        events.append(("load", on_loop))
         return real_load(*args, **kwargs)
 
     def recording_lock(path, *args, **kwargs):
@@ -439,9 +446,7 @@ async def test_feed_parse_is_off_loop_before_the_lock_and_once_per_job(lab, monk
     kinds = [kind for kind, _ in events]
     assert "load" in kinds and "jobs_lock" in kinds
     assert kinds.index("load") < kinds.index("jobs_lock")
-    load_thread = dict(events)["load"]
-    lock_thread = next(ident for kind, ident in events if kind == "jobs_lock")
-    assert load_thread != lock_thread           # parsed in a worker thread
+    assert dict(events)["load"] is False        # parsed in a worker thread
     job_id = response.json()["jobId"]
     _wire_executor(monkeypatch, tmp_path, [job_id])
     await cp._run_dossier_source(job_id)

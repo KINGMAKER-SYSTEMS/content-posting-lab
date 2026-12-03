@@ -102,6 +102,7 @@ from services.control_plane_job_store import (
     _exception_failure_reason,
     _GENERATION_RUNTIME_ID,
     _get_job_or_404,
+    _get_job_or_404_async,
     _guarded_job_runner,
     _jobs_path,
     _JobsDecodeFailed,
@@ -1128,11 +1129,11 @@ _scrambler_page_gates = weakref.WeakValueDictionary()
 
 async def _run_dossier_source(job_id: str) -> None:
     """Hold the source job claim until its reserved cuts are terminal."""
-    _get_job_or_404(job_id)  # Validate before deriving a lock filename.
+    await _get_job_or_404_async(job_id)  # Validate before deriving a lock filename.
     with runner_lock(_jobs_path(), job_id) as acquired:
         if not acquired:
             return
-        job = _get_job_or_404(job_id)
+        job = await _get_job_or_404_async(job_id)
         if job.get("status") not in GENERATION_ACTIVE_STATUSES:
             return
         await _run_owned_dossier_source(job_id)
@@ -1165,7 +1166,7 @@ async def _scrambler_source_cleanup(job_id: str, job: dict):
 
 async def _run_owned_dossier_source(job_id: str) -> None:
     """Hold acquired page ownership through execution AND settled cleanup."""
-    job = _get_job_or_404(job_id)
+    job = await _get_job_or_404_async(job_id)
     scramble = any(isinstance(cut, dict) and isinstance(cut.get("scrambler"), dict)
                    for cut in job.get("sourceCuts", ()) or ())
     if not scramble:
@@ -1197,7 +1198,7 @@ async def _run_owned_dossier_source(job_id: str) -> None:
 
 async def _run_dossier_source_inner(job_id: str) -> None:
     """Cut unique windows from one page's immutable source DNA."""
-    job = _get_job_or_404(job_id)
+    job = await _get_job_or_404_async(job_id)
     if not _job_matches_current_master_pages(job):
         await _settle_source_update(
             job_id,

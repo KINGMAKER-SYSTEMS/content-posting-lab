@@ -40,6 +40,7 @@ from services.control_plane_job_store import (
     _exception_failure_reason,
     _GENERATION_RUNTIME_ID,
     _get_job_or_404,
+    _get_job_or_404_async,
     _has_source_import_claim,
     _idempotency_job_id,
     _jobs_path,
@@ -248,12 +249,12 @@ _IMPORT_ATTEMPT_UNSET = object()
 
 
 async def _run_page_source_import(job_id: str, expected_attempt: Any = _IMPORT_ATTEMPT_UNSET) -> None:
-    job = _get_job_or_404(job_id)
+    job = await _get_job_or_404_async(job_id)
     attempt_id = job.get("sourceImportAttemptId") if expected_attempt is _IMPORT_ATTEMPT_UNSET else expected_attempt
     with runner_lock(_jobs_path(), job_id) as acquired:
         if not acquired:
             return
-        job = _get_job_or_404(job_id)
+        job = await _get_job_or_404_async(job_id)
         if (job.get("status") not in GENERATION_ACTIVE_STATUSES
                 or job.get("sourceImportAttemptId") != attempt_id
                 or job.get("runtimeId") != _GENERATION_RUNTIME_ID):
@@ -262,7 +263,7 @@ async def _run_page_source_import(job_id: str, expected_attempt: Any = _IMPORT_A
 
 
 async def _run_owned_page_source_import(job_id: str, attempt_id: str | None) -> None:
-    job = _get_job_or_404(job_id)
+    job = await _get_job_or_404_async(job_id)
     if not _job_matches_current_master_pages(job):
         await _settle_source_import_update(
             job_id, attempt_id,
@@ -383,7 +384,7 @@ async def _cancel_page_source_import(job_id: str, expected_attempt: str | None =
     task = _source_import_tasks.get(job_id)
     if task is None:
         return False
-    if (_get_job_or_404(job_id).get("sourceImportAttemptId") != expected_attempt
+    if ((await _get_job_or_404_async(job_id)).get("sourceImportAttemptId") != expected_attempt
             or getattr(task, "_source_import_attempt_id", expected_attempt) != expected_attempt):
         return False
     cancel_requested = task.cancel("source_import_runtime_restarted") if not task.done() else False

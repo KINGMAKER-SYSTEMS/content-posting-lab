@@ -644,6 +644,16 @@ and verification commands; read the relevant one before changing a service.
   The zero-plan explanation uses the same eligible photo set as planning:
   fewer eligible photos than the template requires reports a library shortage;
   enough eligible photos held by reservations reports generic exhaustion.
+- `async def` Control Plane job paths (`routers/control_plane*.py`,
+  `services/control_plane_job_*.py`) never decode or lock the job
+  store on the event loop. `job_status` reads from the shared snapshot
+  (`_get_job_snapshot_or_404`, read-only rows) in a worker thread; runners use
+  `_get_job_or_404_async`; the `_create_job_impl` locked transaction runs in a
+  worker thread, with only the `_start_*` task launches back on the loop.
+  The transaction returns the saved slideshow/truck-recovery attempt id and
+  the launch passes it to the starter, so the launch never reads the store.
+  `_settle_transaction_then_launch` settles that thread even when the request
+  is cancelled, launches the persisted job's runner, then re-raises the cancel.
 - Job-store mutations initialize only a missing store. Unreadable or invalid
   existing JSON, including a missing `jobs` key, fails closed with 503 and is
   never replaced with an empty history.

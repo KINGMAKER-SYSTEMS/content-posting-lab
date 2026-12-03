@@ -710,6 +710,30 @@ def _get_job_or_404(job_id: str) -> dict[str, Any]:
     return job
 
 
+async def _get_job_or_404_async(job_id: str) -> dict[str, Any]:
+    """`_get_job_or_404` with the store decode off the event loop."""
+    return await asyncio.to_thread(_get_job_or_404, job_id)
+
+
+def _get_job_snapshot_or_404(job_id: str) -> dict[str, Any]:
+    """Read-only job row served from the shared decoded-snapshot cache.
+
+    The caller must not mutate the returned row. An unchanged store file costs
+    one stat(); a changed one is decoded once for all concurrent readers.
+    """
+    if not re.match(rf"^{JOB_ID_PREFIX}[0-9a-f]{{16}}$", job_id or ""):
+        raise HTTPException(status_code=404, detail="job not found")
+    try:
+        job = _read_jobs_snapshot_object().data["jobs"].get(job_id)
+    except _JobsDecodeFailed as error:
+        raise HTTPException(
+            status_code=503, detail="job store temporarily unavailable",
+        ) from error
+    if job is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    return job
+
+
 # Defense-in-depth mirror of the plane's assertNoFreeFormPrompt: no field
 # anywhere in the job body may look like prompt text. Recipe authoring
 # stays in the Lab; the plane picks recipes, never words.
