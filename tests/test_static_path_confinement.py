@@ -15,6 +15,7 @@ normalises ``..`` client-side, uvicorn does not, so only a raw scope proves
 what production receives.
 """
 import asyncio
+import importlib.util
 from urllib.parse import unquote
 
 import pytest
@@ -184,10 +185,38 @@ def test_spa_fallback_404_when_frontend_not_built(tmp_path, monkeypatch):
     assert TestClient(test_app).get("/anything").status_code == 404
 
 
-def test_real_app_catch_all_uses_confined_handler():
-    catch_alls = [r for r in app_module.app.routes if getattr(r, "path", None) == "/{full_path:path}"]
-    for route in catch_alls:  # registered only when frontend/dist exists at import
-        assert route.endpoint is app_module.serve_frontend
+def test_real_app_catch_all_uses_confined_handler(tmp_path, monkeypatch):
+    # Execute app.py in a fresh module, not a reload of the shared app imported
+    # by conftest. The real registration must run with a built frontend even
+    # on a clean checkout, without adding a route on the test's behalf.
+    spec = importlib.util.spec_from_file_location("app_with_frontend", app_module.__file__)
+    built_app_module = importlib.util.module_from_spec(spec)
+    dist = tmp_path / "frontend" / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_bytes(INDEX)
+    (dist / "assets" / "index-abc123.js").write_bytes(ASSET)
+    secret = tmp_path / "secret.txt"
+    secret.write_bytes(SENTINEL)
+    monkeypatch.chdir(tmp_path)
+    spec.loader.exec_module(built_app_module)
+
+    catch_alls = [
+        r for r in built_app_module.app.routes
+        if getattr(r, "path", None) == "/{full_path:path}"
+    ]
+    assert catch_alls, "The built frontend must register the SPA catch-all"
+    for route in catch_alls:
+        assert route.endpoint is built_app_module.serve_frontend
+
+    # No lifespan: this registration check must not start background services.
+    assert _asgi_get(built_app_module.app, "/pages/some-page") == (200, INDEX)
+    assert _asgi_get(built_app_module.app, "/assets/index-abc123.js") == (200, ASSET)
+    for payload in _spa_payloads(secret):
+        status, body = _asgi_get(built_app_module.app, payload)
+        assert SENTINEL not in body, payload
+        assert status in (200, 404), payload
+        if status == 200:
+            assert body == INDEX, payload
 
 
 # ------------------------------------------------------------ /projects mount
@@ -321,5 +350,5 @@ def test_other_static_mounts_404_on_nul(tmp_path):
 
 def test_real_app_static_mounts_are_nul_safe():
     mounts = {r.path: r.app for r in app_module.app.routes if isinstance(r, Mount)}
-    for path in ("/fonts", "/agenticnews-assets", "/projects", "/output", "/caption-output", "/burn-output"):
+    for path in ("/fonts", "/projects", "/output", "/caption-output", "/burn-output"):
         assert isinstance(mounts[path], app_module.SafeStaticFiles), path

@@ -42,7 +42,6 @@ SENTINELS = {
 # path -> why it is not called here (it never returns a body that ends).
 STREAMING: dict[str, str] = {
     "/api/debug/stream": "SSE of debug_logger entries (request lines, no bodies); never ends",
-    "/api/agenticnews/stream": "SSE news feed unrelated to the roster; never ends",
 }
 
 DEADLINE_S = 30

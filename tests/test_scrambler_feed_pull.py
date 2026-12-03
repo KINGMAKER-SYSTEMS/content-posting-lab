@@ -377,7 +377,7 @@ def test_concurrent_read_during_replace_never_sees_bad_pair(tmp_path, monkeypatc
     that case is re-checked below and is not what this test pins.
 
     The writer holds the SAFE intermediate state open (origins already NEW,
-    usage still OLD) and a reader hammers the pair. A transient stall of the
+    usage still OLD) until a reader observes that pair. A transient stall of the
     reader across a full pull is re-checked (read origins again) so it cannot
     false-positive; a real ordering bug leaves the bad pair persistent for the
     whole hold and is caught.
@@ -397,24 +397,28 @@ def test_concurrent_read_during_replace_never_sees_bad_pair(tmp_path, monkeypatc
         if str(src).endswith(".tmp") and Path(dst).name == "usage.jsonl":
             # origins.json was already replaced; hold disk at (NEW, OLD).
             usage_replace.set()
-            release.wait(5)
+            release.wait(30)
         return real_replace(src, dst)
 
     monkeypatch.setattr(sfp.os, "replace", blocking_replace)
 
     stop = threading.Event()
     bad: list[str] = []
+    saw_intermediate = threading.Event()
     saw_new_usage = threading.Event()
 
     def reader():
         while not stop.is_set():
             try:
-                origins = set(json.loads((dest / "origins.json").read_bytes()).keys())
+                origins_bytes = (dest / "origins.json").read_bytes()
+                origins = set(json.loads(origins_bytes).keys())
                 usage = (dest / "usage.jsonl").read_bytes()
             except (FileNotFoundError, ValueError):
                 continue
             if usage == gen_b["usage.jsonl"]:
                 saw_new_usage.set()
+            if origins_bytes == gen_b["origins.json"] and usage == gen_a["usage.jsonl"]:
+                saw_intermediate.set()
             missing = []
             for line in usage.split(b"\n"):
                 line = line.strip()
@@ -443,10 +447,12 @@ def test_concurrent_read_during_replace_never_sees_bad_pair(tmp_path, monkeypatc
         pull_thread = threading.Thread(target=lambda: pull_once(_make_fetch(gen_b), dest))
         pull_thread.start()
         assert usage_replace.wait(5), "writer never reached the usage replace"
-        time.sleep(0.2)  # reader hammers the held (NEW, OLD) window
+        assert saw_intermediate.wait(15), "reader never observed the held intermediate state"
         release.set()
         pull_thread.join()
-        assert saw_new_usage.is_set(), "reader never observed the new full usage file"
+        # Writer completion does not mean the reader has been scheduled since
+        # the final rename. Wait for its observation before stopping the reader.
+        assert saw_new_usage.wait(5), "reader never observed the new full usage file"
     finally:
         release.set()
         stop.set()

@@ -2,7 +2,7 @@
 
 Regression guard for the slideshow router: raw images are removed on
 successful crop, and both raw + partial cropped files are removed when
-crop_to_916 raises (mirrors the clipper/agenticnews safe_unlink precedent).
+crop_to_916 raises (mirrors the clipper safe_unlink precedent).
 """
 
 import pytest
@@ -13,8 +13,11 @@ class _FakeUpload:
         self.filename = filename
         self._content = content
 
-    async def read(self) -> bytes:
-        return self._content
+    async def read(self, size: int = -1) -> bytes:
+        if size < 0:
+            size = len(self._content)
+        content, self._content = self._content[:size], self._content[size:]
+        return content
 
 
 @pytest.mark.asyncio
