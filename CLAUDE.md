@@ -155,7 +155,10 @@ Control Plane modules share one prefix.
 
 | File | Prefix | Purpose |
 |---|---|---|
-| `control_plane.py`, `finished_clips.py`, `post_renders.py` | `/api/control-plane` | Jobs, finished clips and prepared renders |
+| `control_plane.py` | `/api/control-plane` | Control Plane router assembly, supply capabilities and source-cut execution |
+| `control_plane_jobs.py`, `control_plane_artifacts.py` | `/api/control-plane` | Job submission, reservations, receipts, status, artifact downloads and visual admission |
+| `control_plane_roster.py`, `control_plane_source_imports.py`, `control_plane_maintenance.py` | `/api/control-plane` | Roster and formats, source intake and cut records, and retention |
+| `finished_clips.py`, `post_renders.py` | `/api/control-plane` | Finished clips and prepared renders |
 | `control_plane_dossier.py`, `control_plane_recipes.py`, `control_plane_external_pages.py`, `control_plane_source_libraries.py` | `/api/control-plane` | Dossier, recipes, external pages and source libraries |
 | `video.py`, `local_worker.py` | `/api/video`, `/api/local-worker` | Generation and local worker hand-off |
 | `agent_renders.py` | `/api/agent` | Agent-scoped local ComfyUI renders (`X-Agent-Token`) |
