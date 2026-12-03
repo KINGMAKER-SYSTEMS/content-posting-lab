@@ -146,5 +146,44 @@ def test_capabilities_refuse_with_503_on_unknown_history(job_path, value):
 
 
 def test_capabilities_answer_when_nothing_is_archived(job_path):
+    # No archiveIndex key at all: nothing has ever been archived, so the
+    # answer is the normal capability response, not a 503. Assert the exact
+    # shape so a wrong or empty-body regression cannot pass silently.
     atomic_save(job_path, {"jobs": {}, "byIdempotency": {}})
-    cp.capabilities(x_rt_page_id="acct:page", x_page_id=None)
+    response = cp.capabilities(x_rt_page_id="acct:page", x_page_id=None)
+    assert response == {"schema": cp.RESPONSE_SCHEMA, "capabilities": []}
+
+
+def test_capabilities_answer_with_rows_when_nothing_is_archived(
+    job_path, monkeypatch,
+):
+    # The same never-archived store must still carry a real capability row
+    # through (the bootstrap discovery entry), not collapse to an empty list:
+    # a page intent matching a commissioned profile answers that row.
+    atomic_save(job_path, {"jobs": {}, "byIdempotency": {}})
+    monkeypatch.setattr(cp, "_current_intent_for_capabilities",
+                        lambda _: ({"contentNiche": "Coffee",
+                                    "contentEngine": "slideshow"}, "hash"))
+    monkeypatch.setattr(
+        cp, "load_engine_registry",
+        lambda: ({
+            "clean-slideshow": SimpleNamespace(
+                format_slug="clean-slideshow",
+                content_niche="Coffee",
+                content_engine="slideshow",
+                execution_status="commissioned",
+                format_contract_version="a" * 64,
+                max_quantity=5,
+            ),
+        }, "registry"),
+    )
+    response = cp.capabilities(x_rt_page_id="acct:page", x_page_id=None)
+    assert response == {
+        "schema": cp.RESPONSE_SCHEMA,
+        "capabilities": [{
+            "recipeId": "clean-slideshow:master",
+            "engine": "slideshow",
+            "recipeVersion": "a" * 64,
+            "maxQuantity": 5,
+        }],
+    }

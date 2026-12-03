@@ -79,7 +79,15 @@
   whose ComfyUI is rendering someone else's job (or whose load is over
   `LOCAL_WORKER_MAX_LOAD`) checks in with `claim?busy=true` and takes nothing;
   an unclaimed hand-off gives up after `local.claim_timeout_s`. A down, busy or
-  failed local engine falls to the next entry; a request shape the local engine
+  failed local engine falls to the next entry, except that a job which asked
+  for a local engine waits in that engine's line when it is only busy
+  (`local.overflow: wait`, the default; clips are rendered ahead of need, so a
+  full Studio queue never buys paid renders) and gets no claim timeout; only
+  `local.overflow: hosted` lets it overflow to paid. With `local.paid_fallback: false`
+  (Studio only) a chain naming a local engine never reaches its paid entry: the
+  job is served locally, waits in line, or fails when the Studio is down or the
+  render fails. Providers with no local twin (Hailuo, FLUX stills, P-Video,
+  Grok) are unaffected. A request shape the local engine
   refuses (`ValueError`) skips it quietly. A chain holds at most one paid
   provider, after every local one, and a paid failure ends the job as before, so
   one job makes at most one paid request plus that provider's own retries. A
@@ -128,17 +136,6 @@
   verified and atomically published after download. Listing reports complete
   only when both clean frames exist, and the browser retains a job after a
   refused DELETE instead of claiming removal.
-
-- `tools/seekable-html-video/render_seekable.cjs` owns seekable HTML-to-MP4 frame capture.
-  An explicit `--frames-dir` may be an existing empty, real directory or a
-  missing path, which is created; populated or symlink paths are refused.
-  Caller-selected contents are never recursively removed. Writes check the
-  selected directory identity and create frame paths exclusively. Cleanup
-  checks directory identity before its pass and unlinks only tracked frame paths
-  whose file identity still matches. These checks guard ordinary replacement
-  and preexisting-file accidents, not hostile concurrent same-account actors.
-  Recursive cleanup is limited to the renderer's unique managed temporary
-  directory.
 
 - `services/source_byte_facts.py` reuses cached audio and visual facts only
   after the current regular artifact matches its bound SHA-256 and byte size;
@@ -353,14 +350,13 @@
   `error`/`errorClass`/`errorDetail` fields with `daily_budget reset=<UTC Z>`;
   retained paid outputs and consumer reset-aware scheduling require their own
   artifact/admission evidence. No top-level status reset field is added.
-  Raw WAN2.5's unchanged 5s/default-720p request reserves $0.50. LaMa reserves
-  a conservative $0.405 for its pinned T4 public version at $0.000225/second
-  and Replicate's documented default 30-minute server maximum. Local polling
+  LaMa reserves a conservative $0.405 for its pinned T4 public version at
+  $0.000225/second and Replicate's documented default 30-minute server maximum. Local polling
   does not cancel server work; the reservation is retained in full, not an
   invoice-exact cost. Reverify hardware/rate/default-timeout assumptions when
   these external contracts change. Provider headers and creative inputs stay
   unchanged.
-  Raw ABN Flux/WAN and recreate LaMa creates reserve a distinct submission id
+  Raw recreate LaMa creates reserve a distinct submission id
   before every POST, including identical inputs. Only resuming a known provider
   operation may reuse a debit; prompt text, image bytes and output names are not
   provider identities.
@@ -464,8 +460,6 @@
 - The canonical repository root `events.md` is the single append-only
   chronological ledger. Linked worktrees append there and name their branch/ref
   in a `worktree:` field. Preserve historical `events/` entries unchanged.
-- `SCHEMA.md` describes the current Editor Bay timeline, edit-command, ABN import,
-  and render-cache contracts; `services/editor_timeline.py` and `routers/agenticnews.py` own the implementation.
 
 ## Local Contracts
 
@@ -494,6 +488,12 @@
   Missing artifacts and absent/null optional thumbnails remain supported. Keep
   missing-list legacy behavior, current newest/old probe fairness and backoff,
   job/probe caps, private checkpoints and active recovery masters protected.
+  The `CONTENT_LAB_MEDIA_RETENTION=off` kill switch is checked by every entry
+  point, not just the scheduler tick: the watcher remedy route
+  `POST /api/control-plane/v1/media-retention/remedy` still revives dead
+  compaction/retention threads but skips its forced floor pass and answers
+  `paused: true` with no `summary`, so the Lab adds no Control Plane D1 reads
+  and deletes nothing while the operator holds the switch off.
 - Advertised origin recipes describe the active render lane's actual loop draw:
   Scrambler uses `split_swap`, Layer B uses `loop_swap`. Preserve default-off
   origin advertising, nonloop null metadata and existing treatment receipts.
@@ -576,9 +576,6 @@
   failure reopens admission. The pause is inferred from saved job rows only:
   no schema or stored breaker state, and it never cancels running jobs.
 
-- `services/abn_factory.py` kinetic-template parameters remain inert JSON inside
-  the HTML script. Escape HTML script delimiters while preserving decoded values.
-
 - Caption word count is diagnostic only; never reject or rewrite a caption for exceeding a word-count threshold.
 
 - The `/api/` key middleware (`app.py` `_AUTH_SKIP`) exempts only `/api/health`
@@ -607,6 +604,10 @@
 - `routers/upload.py` passes the legacy cookie-login account to its static
   Python subprocess runner as an argv value. Request values must never be
   interpolated into executable source; the exact account argument is preserved.
+  One process-local task owns each account's login from launch through child
+  reap; concurrent starts for that account return 409. Child output goes to
+  DEVNULL and the exit code is logged. A disconnected request does not cancel
+  the owner. This limit does not coordinate separate server processes.
 - TikTok upload and cookie-login admission refuse Railway before queue writes
   or login subprocess creation:
   a mounted JSON file alone cannot coordinate worker claims or reconcile an
@@ -693,7 +694,10 @@
   `control_plane_recipes`, `agenticnews_assets`, `lost+found`, and any name
   starting with `_`). `sanitize_project_name` refuses them, project listings
   skip them, and `/send` never serves from them. Put new private volume roots
-  under a leading-underscore name.
+  under a leading-underscore name. `agenticnews_assets` (plus the volume-root
+  `agenticnews.db` / `abn_memory.json`) is leftover data from the retired
+  AgenticBuilderNews (ABN) pipeline, removed from the code on 2026-12-02; it
+  stays reserved and unserved until the volume data is deleted.
 - Format-contract HTTP reads use a separate two-permit thread limiter, not the
   shared synchronous endpoint pool. Preserve per-request registry validation,
   authentication, current-file visibility and fail-closed errors; disk reads
@@ -950,7 +954,8 @@
   hashes, byte counts, and media facts. An input already matching that exact
   refillable contract is retained byte-for-byte without another encode.
   Source-import artifact URLs use only the
-  configured `CONTENT_LAB_PUBLIC_ORIGIN`; the separate
+  configured `CONTENT_LAB_PUBLIC_ORIGIN`, which must be a bare HTTPS origin
+  before intake can create or restart a job; the separate
   `CONTENT_LAB_CONTROL_PLANE_ORIGIN` remains the authority for reading page-vault
   media from Control Plane. Source imports try public downloads first; only an
   exact YouTube host's authentication refusal may use a private copy of the
@@ -1297,11 +1302,6 @@
   the public health response.
 
 
-- Run `node --test tools/seekable-html-video/frame_directory.test.cjs` for caller-directory preservation, exclusive writes, directory replacement, cleanup ownership, and managed temporary-directory cleanup.
-
-- Run `pytest -q tests/test_abn_factory_atomic_text.py tests/test_abn_factory.py -k 'atomic_write_text or kinetic'`
-  for atomic scratch writes, inert script parameters and exact JSON round trips.
-
 - Run `pytest -q tests/test_generation_budget_request_boundaries.py` for queued
   UTC rollover, current-day refusal and each bounded HTTP-create retry debit.
 
@@ -1310,7 +1310,7 @@
   migration/audit, corruption/loss refusal, and preserved partial paid outputs
   within the existing status schema.
 
-- Run `pytest -q tests/test_generation_budget_raw_submissions.py tests/test_replicate_text_removal.py tests/test_abn_factory.py`
+- Run `pytest -q tests/test_generation_budget_raw_submissions.py tests/test_replicate_text_removal.py`
   for repeated raw creates, actual ledger totals, exhausted caps and the explicit
   zero-budget stop without paid requests.
 
@@ -1336,10 +1336,10 @@
   HDR encode cases need only ffmpeg/ffprobe; real-master cases additionally
   use the optional `HDR_FIXTURES_DIR` fixture directory.
 
-- Run `pytest -q tests/test_upload_login_account_data.py tests/test_upload_api.py tests/test_upload_locking.py tests/test_upload_cookies.py`
-  for literal account transport, injected expressions, login failure responses
-  and existing upload/cookie behavior without launching a browser. Spawned-process
-  races cover competing claims and cancellation before the winning claim is saved.
+- Run `pytest -q tests/test_upload_login_account_data.py tests/test_upload_login_lifecycle.py tests/test_upload_api.py tests/test_upload_locking.py tests/test_upload_cookies.py`
+  for literal account transport, login subprocess ownership and existing
+  upload/cookie behavior without launching a browser. Spawned-process races
+  cover competing claims and cancellation before the winning claim is saved.
 
 - Run `pytest -q tests/test_visual_admission.py` for observed boat-frame OCR
   noise, short readable text, rotated single-frame text, complete coverage,
@@ -1408,9 +1408,6 @@
   Run `pytest -q tests/test_burn_quality_gate.py` for legacy and
   typed overlay placement gates. Run the control-plane recipe, generation, and
   source-execution test files together when changing a Dossier recipe schema.
-- Run `node --test tools/gh-capture/target_policy.test.cjs` for GitHub URL,
-  browser-request, duration, missing-parent creation and output-path confinement
-  rules.
 
 ## Child devlog Index
 

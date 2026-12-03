@@ -83,3 +83,61 @@ print('packaged backend imports succeeded')
     else:
         assert result.returncode == 0, result.stderr
         assert "packaged backend imports succeeded" in result.stdout
+
+
+# Every module app.py's lifespan() imports lazily, inside the function body,
+# where `python -c "import app"` (the Docker build smoke test) cannot reach it.
+# Each one must import cleanly in the staged image, or a named directory is
+# missing from the Dockerfile's COPY list and part of startup dies silently at
+# deploy time behind an except/except-warning.
+_LIFESPAN_LAZY_MODULES = [
+    "scraper.frame_extractor",
+    "routers.control_plane",
+    "services.source_runtime_reconciliation",
+    "services.telegram",
+    "telegram_bot",
+    "services.scrambler_feed_pull",
+    "services.scrambler_preflight",
+]
+
+
+def test_packaged_image_imports_every_lifespan_lazy_module(tmp_path):
+    """Staged-image smoke test: import every module the lifespan imports lazily.
+
+    `import app` alone cannot see a lazy lifespan import that is missing from
+    the image; this test fails on such an image by importing each one directly.
+    """
+    image = tmp_path / "image"
+    image.mkdir()
+    stage_backend_files(image)
+    script = """
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(root))
+sys.path.extend(json.loads(sys.argv[2]))
+def no_network(event, args):
+    if event in {'socket.connect', 'socket.getaddrinfo'}:
+        raise RuntimeError('network is forbidden in the packaging smoke test')
+sys.addaudithook(no_network)
+import importlib
+modules = json.loads(sys.argv[3])
+loaded = []
+for name in modules:
+    module = importlib.import_module(name)
+    assert pathlib.Path(module.__file__).resolve().is_relative_to(root), (
+        f"lifespan module {name} resolved outside the staged image: {module.__file__}")
+    loaded.append(name)
+print('lifespan lazy imports succeeded:', ', '.join(loaded))
+"""
+    dependencies = [path for path in sys.path
+                    if Path(path).name in {"site-packages", "dist-packages"}]
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", script, str(image),
+         json.dumps(dependencies), json.dumps(_LIFESPAN_LAZY_MODULES)],
+        cwd=image,
+        env={"PATH": os.environ.get("PATH", ""), "PYTHON_DOTENV_DISABLED": "1",
+             "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "lifespan lazy imports succeeded" in result.stdout

@@ -1918,3 +1918,98 @@ Python 3.13: 8646 passed, 26 skipped, 4 failed; the same 4 fail on main
 `test_generation_moderation_retry` christmas-pov cases, one
 `test_offline_guard` case). Local branch only: not pushed, no PR, no deployment.
 _________________________________________________________________________________
+
+## 2026-12-02 — Factory #478 CI retry: synchronize feed reader observation
+
+agent: ocean-codex (Ocean openai-codex/gpt-6.1-sol)
+worktree: factory/478-abn-competitor-intel-is-never-re-2c937d
+
+The new CI failure in `test_concurrent_read_during_replace_never_sees_bad_pair`
+checked the reader event immediately after joining the writer, before the reader
+necessarily ran after the final rename. Use the existing event's bounded wait
+before reader shutdown; retain the full-file and pair-integrity assertions.
+No production code, CI gates or known-failure allowances changed.
+
+Verification: `pytest -q tests/test_feed_snapshot_eligibility.py tests/test_scrambler_feed_pull.py tests/test_scrambler_feed_pull_producer.py tests/test_scrambler_feed_sync.py tests/test_abn_factory_competitors.py tests/test_abn_competitors.py`
+— 70 passed. The failing test passed 20 consecutive isolated runs.
+`pytest -q tests/test_static_path_confinement.py` — 12 passed.
+`git diff --check` — passed. Full offline suite not rerun locally.
+_________________________________________________________________________________
+time:      [19:24] [12-02-26]
+agent:     [claude] [opus 5.5]
+worktree:  chore/remove-abn
+type:      [refactor]
+area:      [backend]
+
+Removed the AgenticBuilderNews (ABN) YouTube pipeline from the Lab entirely, at john's request. Gone:
+the /api/agenticnews router; services agenticnews, abn_assets, abn_capture, abn_competitors,
+abn_experts, abn_factory, abn_memory and abn_youtube; the Editor Bay / OpenShot stack (editor_render,
+editor_timeline, openshot_bridge) and its SCHEMA.md; the factory startup gate, the
+/agenticnews-assets mount and the /workspace, /factory and /abn-editor pages in app.py; yt-pipeline/;
+tools/gh-capture and tools/seekable-html-video; scripts/migrate_abn_assets.py and the post-checkout
+hook (plus its installer) that only guarded openshot_bridge.py; the frontend EditorBay page, its
+/editor/ route and its CSS; the ABN_TTS env block, the Dockerfile ABN import check, the Flux/WAN raw
+pricing only ABN used, and the ABN sections of CLAUDE.md and AGENTS.md. About 30 ABN-only test
+files went with it, and the shared tests that stubbed ABN (conftest, startup, fsutil, production
+image, outbound-census, raw-submission budget, static mounts, 404 contract) were trimmed. Nothing
+outside ABN imported any of it. Kept on purpose: agenticnews_assets stays a reserved volume dir and
+the volume-root agenticnews.db / abn_memory.json stay unserved, because that data is still on the
+production volume; deleting it is a separate operator call. Verification: python -c "import app"
+clean; tsc -b clean; vitest 10/10 files, 38 tests (with NODE_OPTIONS=--no-experimental-webstorage
+under local Node 26; CI uses Node 20). tools/ci_gate.py under xdist -n 8: 7386 passed, 14 skipped,
+9 failed. Rerun serially, 4 still fail and the same 4 fail on main 61f904ff (offline_guard
+teardown, dossier_ingredients unselected model, two generation_moderation_retry christmas-pov
+cases); the other 5 are load-timing tests that pass alone.
+_________________________________________________________________________________
+
+## 2026-12-02 — Factory #474 conflict resolution after ABN retirement
+
+agent: ocean-codex (Ocean openai-codex/gpt-6.1-sol)
+worktree: factory/474-youtube-publish-always-reports-v-a917f0
+
+Resolved the modify/delete conflicts in `routers/agenticnews.py` and
+`tests/test_abn_youtube.py` by retaining main's intentional ABN removal (#519).
+The PR's asset-URL-to-disk-path fix has no remaining publisher to apply to;
+restoring these files would resurrect an orphan router and tests importing
+removed services. Added focused retirement coverage for publish-package GET
+and publish POST, with and without a built frontend. No publishing performed.
+
+Verification: `python3 -m pytest -q tests/test_api404_retired_paths.py` —
+21 passed. Full suite not run, per factory instructions.
+
+_________________________________________________________________________________
+
+## 2026-12-02 — Factory #473 conflict resolution after ABN retirement
+
+agent: ocean-codex (Ocean openai-codex/gpt-6.1-sol)
+worktree: factory/473-abn-auto-publish-calls-its-own-s-b736a8
+
+Resolved modify/delete conflicts in `routers/agenticnews.py`,
+`services/abn_factory.py`, and `tests/test_abn_youtube.py` by preserving
+main's intentional ABN retirement (#519). Removed the incoming orphan
+`services/abn_publishing.py` helper as well: its direct async publishing
+operation has no remaining factory or publisher, and its dependencies were
+retired. This supersedes the blocking self-HTTP-call fix without restoring
+the deleted pipeline. Added focused regression coverage that the three
+publication modules remain absent; existing retired publish-endpoint checks
+continue to cover built and unbuilt frontend states. No publishing performed.
+
+Verification: `python3 -m pytest -q tests/test_api404_retired_paths.py` —
+24 passed, 1 warning. Full suite not run, per factory instructions.
+
+## 2026-12-03 — Factory #473 / PR #495 CI attempt 3: atomic test handshakes
+
+agent: ocean-codex
+worktree: factory/473-abn-auto-publish-calls-its-own-s-b736a8
+
+Fixed the new CI failure in the owned-import parent-death regression. Both
+fixture subprocesses now write their PID to a sibling pending file and rename
+it into place, so the reader's existence handshake cannot observe an empty or
+partial PID. Kept exact-birth process observations and cleanup assertions intact;
+no production process behavior, CI configuration, or ABN retirement changed.
+
+Verification:
+- `python3 -m pytest -q tests/test_owned_import_process.py tests/test_api404_retired_paths.py` — 50 passed.
+- `for run in 1 2 3 4 5; do python3 -m pytest -q tests/test_owned_import_process.py::test_parent_death_closes_private_pipe_and_stops_supervisor_descendants || exit; done` — all five passed.
+- `python3 -m pytest -q tests/test_owned_import_process.py tests/test_api404_retired_paths.py tests/test_capability_job_snapshot_perf.py::test_capabilities_p95_p99_under_concurrent_writes tests/test_generation_moderation_retry.py::test_the_people_family_list_covers_the_whole_catalog 'tests/test_generation_moderation_retry.py::test_every_real_catalog_prompt_gets_person_wording_only_if_its_family_depicts_people[christmas_pov.v1.json-christmas-pov]' tests/test_dossier_ingredients.py::test_selected_version_ignores_an_unselected_model_option tests/test_upload_api.py::test_provider_receives_staged_original_bytes_not_retargeted_symlink` — 52 passed, 3 failed. All three failures are already listed in tests/ci-known-failures.txt (Christmas catalog classification/person wording and unused-provider lookup); left unrelated baseline defects unchanged. Performance and upload failures did not reproduce.
+- `git diff --check` — passed. Full suite not run, per factory instructions.

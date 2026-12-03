@@ -18,6 +18,8 @@ CAPTION_EXTENSIONS = {".csv"}
 # that is never a project: these directories, and any operator-chosen private
 # root named with a leading underscore (e.g. CONTENT_LAB_POST_RENDER_ROOT=
 # /app/projects/_post_render). A project name must never resolve to one.
+# agenticnews_assets is leftover data from the retired AgenticBuilderNews
+# pipeline that still sits on the production volume.
 RESERVED_VOLUME_DIRS = frozenset(
     {
         "_post_render",

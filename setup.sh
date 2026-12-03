@@ -16,9 +16,16 @@
 #   1. Creates a Python virtual environment (venv/)
 #   2. Installs Python dependencies from requirements.txt
 #   3. Installs system dependencies (ffmpeg, tesseract) via Homebrew
-#   4. Creates .env with your API keys
-#   5. Creates the output directories the servers expect
-#   6. Verifies everything is ready to go
+#   4. Installs frontend dependencies (frontend/ — npm ci)
+#   5. Creates .env with your API keys
+#   6. Creates the output directories the app expects
+#   7. Verifies everything is ready to go
+#
+# The app is ONE FastAPI process started with `python app.py`
+# (port 8000, API + frontend). server.py and caption_server.py
+# no longer exist; burn_server.py is a legacy reference file
+# (the posting Mac's port-8002 Burn runtime), not something a
+# local contributor needs to run.
 # ───────────────────────────────────────────────────────────
 
 set -euo pipefail
@@ -41,8 +48,7 @@ header(){ echo -e "\n${BOLD}── $1 ──${NC}"; }
 # If ANY key env var is set, we skip the interactive prompts
 NONINTERACTIVE=false
 if [[ -n "${OPENAI_API_KEY:-}" ]] || [[ -n "${XAI_API_KEY:-}" ]] || \
-   [[ -n "${REPLICATE_API_TOKEN:-}" ]] || [[ -n "${FAL_KEY:-}" ]] || \
-   [[ -n "${LUMA_API_KEY:-}" ]] || [[ -n "${LATE_API_KEY:-}" ]]; then
+   [[ -n "${REPLICATE_API_TOKEN:-}" ]]; then
     NONINTERACTIVE=true
     info "Non-interactive mode: API keys detected from environment."
 fi
@@ -54,8 +60,8 @@ if [[ ! -f "requirements.txt" ]]; then
     exit 1
 fi
 
-if [[ ! -f "burn_server.py" ]]; then
-    fail "burn_server.py not found. Are you in the content-posting-lab directory?"
+if [[ ! -f "app.py" ]]; then
+    fail "app.py not found. Are you in the content-posting-lab directory?"
     exit 1
 fi
 
@@ -101,7 +107,7 @@ fi
 if command -v ffmpeg &> /dev/null; then
     ok "ffmpeg already installed ($(ffmpeg -version 2>&1 | head -1 | awk '{print $3}'))"
 else
-    info "Installing ffmpeg (required by all 3 servers)..."
+    info "Installing ffmpeg (required by the app)..."
     brew install ffmpeg
     ok "ffmpeg installed"
 fi
@@ -114,11 +120,11 @@ else
     exit 1
 fi
 
-# tesseract (optional — OCR fallback for server 2)
+# tesseract (optional — OCR for caption/vision admission)
 if command -v tesseract &> /dev/null; then
     ok "tesseract already installed"
 else
-    info "Installing tesseract (optional OCR fallback for caption server)..."
+    info "Installing tesseract (optional OCR fallback)..."
     brew install tesseract
     ok "tesseract installed"
 fi
@@ -130,7 +136,30 @@ else
     warn "yt-dlp not found on PATH. It was installed via pip but may need venv activation."
 fi
 
-# ── 4. .env file ──────────────────────────────────────────
+# ── 4. Frontend dependencies ───────────────────────────────
+
+header "Frontend Dependencies"
+
+if [[ ! -d "frontend" ]]; then
+    fail "frontend/ not found. Run this script from the project root."
+    exit 1
+fi
+
+if ! command -v node &> /dev/null || ! command -v npm &> /dev/null; then
+    warn "node/npm not found — skipping frontend install."
+    info "Install Node.js (https://nodejs.org), then run: cd frontend && npm ci"
+else
+    ok "node $(node --version) / npm $(npm --version)"
+    info "Installing frontend dependencies..."
+    if [[ -f "frontend/package-lock.json" ]]; then
+        (cd frontend && npm ci --no-fund --no-audit)
+    else
+        (cd frontend && npm install --no-fund --no-audit)
+    fi
+    ok "Frontend packages installed"
+fi
+
+# ── 5. .env file ──────────────────────────────────────────
 
 header "API Keys (.env)"
 
@@ -139,16 +168,12 @@ write_env_file() {
     local openai_key="${1:-}"
     local xai_key="${2:-}"
     local replicate_key="${3:-}"
-    local fal_key="${4:-}"
-    local luma_key="${5:-}"
-    local late_org="${6:-}"
-    local late_key="${7:-}"
 
     cat > .env << 'ENVHEADER'
 # ── Required ──────────────────────────────────────────────
 
-# OpenAI — used for GPT-4o vision caption extraction (server 2)
-# AND for Sora 2 video generation (server 1). You need this one.
+# OpenAI — caption/vision admission and Sora 2 video generation.
+# You need this one.
 ENVHEADER
 
     if [[ -n "$openai_key" ]]; then
@@ -159,7 +184,7 @@ ENVHEADER
 
     cat >> .env << 'ENVMID'
 
-# ── Video Generation Providers (server 1) ─────────────────
+# ── Video Generation Providers ────────────────────────────
 # Only providers with keys configured will show up in the UI.
 
 # xAI Grok Imagine Video
@@ -179,39 +204,13 @@ ENVMID
         echo "# REPLICATE_API_TOKEN=" >> .env
     fi
 
-    echo "" >> .env
-    echo "# FAL.ai (gives you Wan 2.5, Kling 2.5, Ovi)" >> .env
-    if [[ -n "$fal_key" ]]; then
-        echo "FAL_KEY=$fal_key" >> .env
-    else
-        echo "# FAL_KEY=" >> .env
-    fi
+    cat >> .env << 'ENVFOOT'
 
-    echo "" >> .env
-    echo "# Luma Dream Machine (Ray 2)" >> .env
-    if [[ -n "$luma_key" ]]; then
-        echo "LUMA_API_KEY=$luma_key" >> .env
-    else
-        echo "# LUMA_API_KEY=" >> .env
-    fi
-
-    cat >> .env << 'ENVPOST'
-
-# ── Posting / Distribution ──────────────────────────────────
-
-# Late.dev — TikTok posting API (https://docs.getlate.dev)
-ENVPOST
-
-    if [[ -n "$late_org" ]]; then
-        echo "LATE_ORG_ID=$late_org" >> .env
-    else
-        echo "# LATE_ORG_ID=" >> .env
-    fi
-    if [[ -n "$late_key" ]]; then
-        echo "LATE_API_KEY=$late_key" >> .env
-    else
-        echo "# LATE_API_KEY=" >> .env
-    fi
+# ── Optional integrations (add later as needed) ───────────
+# Full list in CLAUDE.md: TELEGRAM_BOT_TOKEN, NOTION_API_KEY,
+# NOTION_CAMPAIGNS_DB, NOTION_PAGES_DB, CAMPAIGN_HUB_URL,
+# POSTIZ_API_KEY, R2_*, GOOGLE_OAUTH_*, CLOUDFLARE_*...
+ENVFOOT
 }
 
 if [[ -f ".env" ]]; then
@@ -222,20 +221,13 @@ elif [[ "$NONINTERACTIVE" == true ]]; then
     write_env_file \
         "${OPENAI_API_KEY:-}" \
         "${XAI_API_KEY:-}" \
-        "${REPLICATE_API_TOKEN:-}" \
-        "${FAL_KEY:-}" \
-        "${LUMA_API_KEY:-}" \
-        "${LATE_ORG_ID:-}" \
-        "${LATE_API_KEY:-}"
+        "${REPLICATE_API_TOKEN:-}"
     ok ".env file created from environment variables"
 
     # Report what was set
     [[ -n "${OPENAI_API_KEY:-}" ]]       && ok "OpenAI key configured"       || info "OpenAI key not provided"
     [[ -n "${XAI_API_KEY:-}" ]]          && ok "xAI key configured"          || info "xAI key not provided"
     [[ -n "${REPLICATE_API_TOKEN:-}" ]]  && ok "Replicate key configured"    || info "Replicate key not provided"
-    [[ -n "${FAL_KEY:-}" ]]              && ok "FAL key configured"          || info "FAL key not provided"
-    [[ -n "${LUMA_API_KEY:-}" ]]         && ok "Luma key configured"         || info "Luma key not provided"
-    [[ -n "${LATE_API_KEY:-}" ]]         && ok "Late.dev key configured"     || info "Late.dev key not provided"
 else
     # Interactive: prompt for each key
     echo ""
@@ -246,27 +238,17 @@ else
     read -rp "$(echo -e "${CYAN}OpenAI API Key${NC} (sk-proj-...): ")" INPUT_OPENAI
     read -rp "$(echo -e "${CYAN}xAI API Key${NC} (xai-...): ")" INPUT_XAI
     read -rp "$(echo -e "${CYAN}Replicate API Token${NC} (r8_...): ")" INPUT_REPLICATE
-    read -rp "$(echo -e "${CYAN}FAL Key${NC}: ")" INPUT_FAL
-    read -rp "$(echo -e "${CYAN}Luma API Key${NC}: ")" INPUT_LUMA
-    echo ""
-    info "Late.dev — TikTok posting API (https://docs.getlate.dev)"
-    read -rp "$(echo -e "${CYAN}Late.dev Org ID${NC}: ")" INPUT_LATE_ORG
-    read -rp "$(echo -e "${CYAN}Late.dev API Key${NC} (sk_...): ")" INPUT_LATE_KEY
 
     write_env_file \
         "${INPUT_OPENAI:-}" \
         "${INPUT_XAI:-}" \
-        "${INPUT_REPLICATE:-}" \
-        "${INPUT_FAL:-}" \
-        "${INPUT_LUMA:-}" \
-        "${INPUT_LATE_ORG:-}" \
-        "${INPUT_LATE_KEY:-}"
+        "${INPUT_REPLICATE:-}"
 
     echo ""
     ok ".env file created"
 fi
 
-# ── 5. Output directories ─────────────────────────────────
+# ── 6. Output directories ─────────────────────────────────
 
 header "Output Directories"
 
@@ -279,11 +261,19 @@ for dir in output caption_output burn_output video-output; do
     fi
 done
 
-# ── 6. Verification ───────────────────────────────────────
+# ── 7. Verification ───────────────────────────────────────
 
 header "Verification"
 
 ERRORS=0
+
+# Check the app entrypoint
+if [[ -f "app.py" ]]; then
+    ok "app.py present (start the app with: python app.py)"
+else
+    fail "app.py missing — this is the app entrypoint"
+    ERRORS=$((ERRORS + 1))
+fi
 
 # Check Python imports
 if python -c "import fastapi, uvicorn, httpx, PIL, openai, dotenv" 2>/dev/null; then
@@ -309,6 +299,13 @@ else
     ERRORS=$((ERRORS + 1))
 fi
 
+# Check frontend dependencies
+if [[ -d "frontend/node_modules" ]]; then
+    ok "Frontend dependencies installed"
+else
+    warn "frontend/node_modules missing — frontend dev/build won't work yet"
+fi
+
 # Check .env has at least one real key
 if grep -q "^[A-Z].*_KEY=.\|^[A-Z].*_TOKEN=." .env 2>/dev/null; then
     ok ".env has at least one API key configured"
@@ -328,13 +325,15 @@ else
 fi
 
 echo ""
-echo -e "${BOLD}To start the servers:${NC}"
+echo -e "${BOLD}To start the app:${NC}"
 echo ""
 echo -e "  ${CYAN}source venv/bin/activate${NC}      # activate the virtual environment"
 echo ""
-echo -e "  ${CYAN}python server.py${NC}              # localhost:8000 — video generation"
-echo -e "  ${CYAN}python caption_server.py${NC}      # localhost:8001 — caption scraping"
-echo -e "  ${CYAN}python burn_server.py${NC}         # localhost:8002 — caption burning"
+echo -e "  ${CYAN}python app.py${NC}                 # localhost:8000 — API + frontend, one process"
 echo ""
-echo -e "  Each server needs its own terminal tab."
+echo -e "  Frontend dev mode (hot reload), in a second terminal:"
+echo -e "    ${CYAN}cd frontend && npm run dev${NC}   # localhost:5173 (proxies /api to :8000)"
+echo ""
+echo -e "  python app.py serves the built frontend from frontend/dist/ when present"
+echo -e "  (build it with: ${CYAN}cd frontend && npm run build${NC})."
 echo ""
