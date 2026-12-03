@@ -3786,6 +3786,17 @@ async def run_factory_loop():
         try:
             await _PAUSE.wait()
             _cycles += 1
+            # Refresh outside narration/packaging; their playbook reads stay cache-only.
+            # refresh() owns the 12-hour TTL, and scraping must not block the event loop.
+            try:
+                from services import abn_competitors
+                intel = await asyncio.to_thread(abn_competitors.refresh)
+                if not intel.get("videos"):
+                    BUS.emit("research-agent", "competitor.empty",
+                             "competitor intel refresh returned zero titles — using static playbook")
+            except Exception as ex:
+                BUS.emit("research-agent", "competitor.error",
+                         f"competitor intel refresh failed (non-fatal): {ex}")
             if _cycles % 3 == 0:  # self-maintain the board every few cycles
                 await _gc_segments()
             # AUTO-PUBLISH: once YouTube creds exist, the system publishes approved episodes itself

@@ -446,7 +446,9 @@ def test_concurrent_read_during_replace_never_sees_bad_pair(tmp_path, monkeypatc
         time.sleep(0.2)  # reader hammers the held (NEW, OLD) window
         release.set()
         pull_thread.join()
-        assert saw_new_usage.is_set(), "reader never observed the new full usage file"
+        # Writer completion does not mean the reader has been scheduled since
+        # the final rename. Wait for its observation before stopping the reader.
+        assert saw_new_usage.wait(5), "reader never observed the new full usage file"
     finally:
         release.set()
         stop.set()
