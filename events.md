@@ -2045,3 +2045,13 @@ conflict stages remains in the resolved ledger.
 
 Verification: `python3 -m pytest -q tests/test_no_production_host_guard.py::test_non_python_files_name_production_urls_only_when_allowlisted`
 — 1 passed, 1 warning. Full suite not run, per factory instructions.
+time:      [20:04] [02-12-26]
+agent:     [codex] [codex]
+worktree:  [factory/477-under-floor-abn-episodes-are-set-7a6042]
+type:      [bug report]
+area:      [testing]
+
+Made the Scrambler feed replacement concurrency test wait for the reader to
+observe both the held intermediate pair and the completed replacement. This
+removes a reader scheduling race without changing the feed publication contract.
+_________________________________________________________________________________
