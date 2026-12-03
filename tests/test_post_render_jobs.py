@@ -12,7 +12,8 @@ from pydantic import ValidationError
 
 from routers import post_renders as routes
 from services import post_render_jobs as jobs
-from services.post_render import PostRenderRequest, sha256
+from services.post_render import PostRenderRequest, sha256, source_visual_matches
+from services.pool_supplied_pages import is_pool_supplied
 from tests.test_post_render import NOW, actual_source, request as render_request
 
 
@@ -617,6 +618,103 @@ def test_vault_pool_finished_clip_without_receipt_queues_and_renders(tmp_path, f
     assert worker.status(accepted["id"])["state"] == "succeeded"
     assert rendered == [(b"vault-pool-finished-clip", page_id,
                          {"clock_ms": worker.clock_ms, "allow_pool_supplied_without_provenance": True})]
+
+
+def _pool_origin(payload):
+    sha = payload["request"]["source_sha256"]
+    return {"kind": "vault_pool", "source_sha256": sha, "r2_key": f"videos/{sha}.mp4"}
+
+
+def vault_pool_attested_submission(*, page_id, account, slot_id):
+    """The Worker pool contract since 2026-12-03 (F-POOL-ORIGIN-1203): a finished
+    clip, no producer receipt, and the Worker's per-asset ``source_origin``."""
+    payload = vault_pool_submission(page_id=page_id, account=account, slot_id=slot_id).model_dump(by_alias=True)
+    payload["source_origin"] = _pool_origin(payload)
+    return jobs.RenderJobSubmission.model_validate(payload)
+
+
+UNLISTED_POOL_PAGES = ("acct:never-listed-pool-page", "page-a", "acct:chemically-lit2")
+
+
+@pytest.mark.parametrize("page_id", UNLISTED_POOL_PAGES)
+def test_worker_attested_vault_pool_clip_on_an_unlisted_page_queues_and_renders(tmp_path, page_id):
+    """Miles 11-29 -> 12-03, Johnny 11-19, Burnt Mill 11-20, BTL 11-24: a page
+    that starts taking pool clips must never again wait for a human to add it
+    to recipes/pool-supplied-pages.v1.json. The Worker's attestation is enough."""
+    assert not is_pool_supplied(page_id)
+    rendered = []
+    def renderer(source, output, request, **kwargs):
+        rendered.append((source.read_bytes(), request, kwargs))
+        fake_render(source, output, request, **kwargs)
+
+    worker = service(tmp_path, renderer=renderer,
+                     fetcher=lambda _request, path: path.write_bytes(b"vault-pool-finished-clip"))
+    accepted = worker.enqueue(
+        vault_pool_attested_submission(page_id=page_id, account="pool.account", slot_id="slot:attested-" + page_id),
+        "attested-" + sha256(page_id.encode())[:16],
+    )
+    assert accepted["state"] == "queued"
+    assert accepted["error_code"] is None
+    assert worker.run_one()
+    assert worker.status(accepted["id"])["state"] == "succeeded"
+    (source_bytes, request, kwargs), = rendered
+    assert source_bytes == b"vault-pool-finished-clip"
+    assert kwargs["allow_pool_supplied_without_provenance"] is True
+    origin = kwargs["source_origin"]
+    assert origin.model_dump() == _pool_origin({"request": {"source_sha256": request.source_sha256}})
+    # The real renderer gate re-checks the same authority itself: with the
+    # attestation it opens for this unlisted page; without it, it stays shut.
+    assert source_visual_matches(request, allow_pool_supplied_without_provenance=True, source_origin=origin)
+    assert not source_visual_matches(request, allow_pool_supplied_without_provenance=True)
+
+
+def test_attested_pool_clip_hashes_the_bytes_it_names(tmp_path):
+    """The attestation names a sha; the fetcher still refuses bytes that do not hash to it."""
+    worker = service(tmp_path, renderer=lambda *_a, **_k: pytest.fail("must not render unverified bytes"),
+                     fetcher=lambda request, path: (_ for _ in ()).throw(jobs.RenderJobError("source_sha256_mismatch")))
+    accepted = worker.enqueue(
+        vault_pool_attested_submission(page_id="acct:never-listed-pool-page", account="pool.account", slot_id="slot:wrong-bytes"),
+        "attested-wrong-bytes")
+    assert accepted["state"] == "queued"
+    assert worker.run_one()
+    status = worker.status(accepted["id"])
+    assert status["state"] in {"queued", "failed"}
+    assert status["error_code"] == "source_sha256_mismatch"
+
+
+@pytest.mark.parametrize("change", ["kind", "sha", "r2_key", "with_receipt", "extra_field"])
+def test_source_origin_must_bind_to_the_exact_request(change):
+    payload = vault_pool_submission(page_id="acct:never-listed-pool-page", account="pool.account",
+                                    slot_id="slot:origin-binding").model_dump(by_alias=True)
+    payload["source_origin"] = _pool_origin(payload)
+    if change == "kind":
+        payload["source_origin"]["kind"] = "content_lab"
+    elif change == "sha":
+        payload["source_origin"]["source_sha256"] = "0" * 64
+    elif change == "r2_key":
+        payload["source_origin"]["r2_key"] = "videos/" + "0" * 64 + ".mp4"
+    elif change == "with_receipt":
+        receipted = submission(slot_id="slot:origin-binding").model_dump(by_alias=True)
+        payload = {**receipted, "source_origin": _pool_origin(receipted)}
+    else:
+        payload["source_origin"]["bucket"] = "content"
+    with pytest.raises(ValidationError):
+        jobs.RenderJobSubmission.model_validate(payload)
+
+
+def test_submissions_without_source_origin_hash_exactly_as_before_the_field_existed(tmp_path):
+    """Adding the optional field must not change any stored request_hash: a key
+    replayed across the deploy returns its job instead of idempotency_conflict."""
+    before = vault_pool_submission(page_id="acct:chemically-lit", account="chemically.lit", slot_id="slot:hash-stable")
+    legacy_payload = before.model_dump(by_alias=True)
+    legacy_payload.pop("source_origin")
+    assert "source_origin" not in jobs.submission_json(before)
+    assert json.loads(jobs.submission_json(before)) == json.loads(json.dumps(legacy_payload))
+    worker = service(tmp_path)
+    first = worker.enqueue(jobs.RenderJobSubmission.model_validate(legacy_payload), "hash-stable-key")
+    replay = worker.enqueue(jobs.RenderJobSubmission.model_validate({**legacy_payload, "source_origin": None}), "hash-stable-key")
+    assert replay["id"] == first["id"]
+    assert replay["state"] == "queued"
 
 
 def test_non_pool_or_lookalike_without_provenance_stays_regeneration_needed(tmp_path):

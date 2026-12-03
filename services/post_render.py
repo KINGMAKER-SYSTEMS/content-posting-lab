@@ -81,6 +81,37 @@ Hash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Identity = Annotated[str, Field(min_length=1, max_length=512)]
 
 
+class VaultPoolOrigin(BaseModel):
+    """The Worker's per-asset attestation that a receipt-less source is a finished vault-pool clip.
+
+    A pool clip never had a producer (Lab) receipt to send. Before 2026-12-03
+    the only way such a clip could cross the no-receipt gate was its page being
+    on the hand-kept ``recipes/pool-supplied-pages.v1.json`` list; every page
+    that switched to pool supply without that edit (Johnny's four pages 11-19,
+    Burnt Mill 11-20, BTL 11-24, Miles 11-29 to 12-03) lost every post until a
+    human added it. The Worker already proves the clip is a finished pool clip
+    per asset (sourceKind vault_pool, content-addressed r2 key, text scan, no
+    producer history) before it sends; this field carries that proof so the
+    decision is made once, on the asset, by code. The list stays as the second
+    path for older Workers.
+    """
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    kind: Literal["vault_pool"]
+    source_sha256: Hash
+    r2_key: str = Field(min_length=1, max_length=200)
+
+
+def pool_origin_attests(origin: VaultPoolOrigin | None, request: "PostRenderRequest") -> bool:
+    """True only when the attestation names exactly this request's bytes.
+
+    The sha is the one the fetcher verifies on the downloaded source, and the
+    key is the only one the Worker's source door serves (videos/<sha>.mp4).
+    """
+    return (isinstance(origin, VaultPoolOrigin) and origin.kind == "vault_pool"
+            and origin.source_sha256 == request.source_sha256
+            and origin.r2_key == f"videos/{request.source_sha256}.mp4")
+
+
 class PostRenderError(ValueError):
     """Stable failure reason; the caller decides whether a job may retry."""
 
@@ -897,16 +928,19 @@ def _check_caption_ink(output_directory: Path, qa_path: Path, qa_at_ms: int, ove
 
 
 def source_visual_matches(request: PostRenderRequest, *,
-                          allow_pool_supplied_without_provenance: bool = False) -> bool:
+                          allow_pool_supplied_without_provenance: bool = False,
+                          source_origin: VaultPoolOrigin | None = None) -> bool:
     """Return whether the source has the requested visual treatment.
 
     Pool clips are already-finished source media and deliberately have no
     producer receipt.  The durable job runner is the only caller allowed to
-    opt into that exception after it has checked both the submission and the
-    closed pool-page list.
+    opt into that exception after it has checked the submission, and this
+    gate re-checks the authority itself: the page is on the closed pool-page
+    list, or the Worker's ``source_origin`` attests this exact clip.
     """
     if request.source_visual_treatment_json is None:
-        return allow_pool_supplied_without_provenance and is_pool_supplied(request.page_id)
+        return allow_pool_supplied_without_provenance and (
+            is_pool_supplied(request.page_id) or pool_origin_attests(source_origin, request))
     actual = normalized_visual_treatment(json.loads(request.source_visual_treatment_json))
     desired = normalized_visual_treatment(json.loads(request.render_treatment_json))
     return actual == desired
@@ -917,6 +951,7 @@ def _render_post_single(source_path: Path, output_directory: Path, request: Post
                 clock_ms: Callable[[], int] = lambda: time.time_ns() // 1_000_000,
                 burned_fallback: bool = False,
                 allow_pool_supplied_without_provenance: bool = False,
+                source_origin: VaultPoolOrigin | None = None,
                 pair_timing: PairTiming | None = None) -> RenderedPost:
     """Render one prepared artifact; create a new output directory or leave none on failure.
 
@@ -932,7 +967,8 @@ def _render_post_single(source_path: Path, output_directory: Path, request: Post
     """
     request = PostRenderRequest.model_validate(request.model_dump(by_alias=True))
     if not source_visual_matches(
-            request, allow_pool_supplied_without_provenance=allow_pool_supplied_without_provenance):
+            request, allow_pool_supplied_without_provenance=allow_pool_supplied_without_provenance,
+            source_origin=source_origin):
         raise PostRenderError("regeneration_required", "source treatment provenance is unknown or differs from the requested treatment")
     if request.created_at_ms > clock_ms():
         raise PostRenderError("request_future_dated", "render request is future-dated")
@@ -1076,7 +1112,8 @@ def _render_post_single(source_path: Path, output_directory: Path, request: Post
 def render_post(source_path: Path, output_directory: Path, request: PostRenderRequest, *,
                 font_dir: Path | None = None, tools: RenderTools = RenderTools(),
                 clock_ms: Callable[[], int] = lambda: time.time_ns() // 1_000_000,
-                allow_pool_supplied_without_provenance: bool = False) -> RenderedPost:
+                allow_pool_supplied_without_provenance: bool = False,
+                source_origin: VaultPoolOrigin | None = None) -> RenderedPost:
     """Publish both clean and captioned assets with job-level verification for an in-app slot.
 
     Both variants use the identical source, caption and requested treatment.
@@ -1093,7 +1130,7 @@ def render_post(source_path: Path, output_directory: Path, request: PostRenderRe
     result = _render_post_single(source_path, output_directory, request,
                                  font_dir=font_dir, tools=tools, clock_ms=clock_ms,
                                  allow_pool_supplied_without_provenance=allow_pool_supplied_without_provenance,
-                                 pair_timing=pair_timing)
+                                 source_origin=source_origin, pair_timing=pair_timing)
     if _caption_delivery(request) != CAPTION_DELIVERY_IN_APP:
         return result
     try:
@@ -1102,7 +1139,7 @@ def render_post(source_path: Path, output_directory: Path, request: PostRenderRe
                                           font_dir=font_dir, tools=tools, clock_ms=clock_ms,
                                           burned_fallback=True,
                                           allow_pool_supplied_without_provenance=allow_pool_supplied_without_provenance,
-                                          pair_timing=pair_timing)
+                                          source_origin=source_origin, pair_timing=pair_timing)
         except (CaptionRenderError, PostRenderError) as error:
             if error.code not in IN_APP_FALLBACK_CLEAN_ONLY_CODES:
                 raise
