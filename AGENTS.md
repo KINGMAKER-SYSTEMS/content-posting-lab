@@ -1547,6 +1547,18 @@ and verification commands; read the relevant one before changing a service.
   typed overlay placement gates. Run the control-plane recipe, generation, and
   source-execution test files together when changing a Dossier recipe schema.
 
+- The lead's 11-18 hand-reviewed QA bodies stay outside this repo. Compare
+  them with the `qa_gate_real_bodies` marker and the `lead_body_rows` fixture
+  in `tests/test_qa_gate_real_bodies.py`:
+  `QA_GATE_REAL_BODIES_TSV=/path/to/lead-bodies.tsv pytest -q -m qa_gate_real_bodies tests/test_qa_gate_real_bodies.py`
+  When `QA_GATE_REAL_BODIES_TSV` is set, a missing TSV, a TSV with no data
+  rows, or a missing referenced video fails that run. Selecting
+  `-m qa_gate_real_bodies` without the variable fails too, as does any mark
+  expression that selects that test only because it carries the marker. An
+  unrelated exclusion such as `-m 'not slow'` still skips. Synthetic lavfi
+  clips stay in the other QA gate tests:
+  `pytest -q tests/test_qa_gate.py tests/test_qa_gate_stutter.py tests/test_qa_gate_wiring.py tests/test_qa_gate_generation_wiring.py tests/test_qa_gate_heal_preset.py tests/test_qa_gate_real_bodies.py`.
+
 ## Child devlog Index
 
 Source-import rollout compatibility: `services/source_import_layout.py` defines

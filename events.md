@@ -2453,3 +2453,40 @@ original Git blobs.
 
 Six tests passed. `git diff --check` passed. The CI workflow has no formatter or
 lint step for the changed files.
+
+_________________________________________________________________________________
+
+## 2026-12-03 — Factory #488 QA gate real-body evidence
+
+agent: grok (grok grok-4.7) on studio
+worktree: factory/488-expose-missing-qa-gate-real-body-01528f
+run: content-posting-lab-488-01528f attempt 1
+
+The lead's 11-18 hand-reviewed QA bodies are not in this checkout, so they
+stay out of git. `tests/test_qa_gate_real_bodies.py` collects that comparison
+under the `qa_gate_real_bodies` marker and the `lead_body_rows` fixture.
+Unset, the comparison skips and names the command. Selecting the marker
+without `QA_GATE_REAL_BODIES_TSV` fails. A configured TSV that is missing,
+empty, unreadable, or names a missing video fails and names the path.
+AGENTS.md records the command. Synthetic lavfi clips stay in the other QA
+gate tests.
+
+Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_qa_gate.py tests/test_qa_gate_stutter.py tests/test_qa_gate_wiring.py tests/test_qa_gate_generation_wiring.py tests/test_qa_gate_heal_preset.py tests/test_qa_gate_real_bodies.py` — 113 passed, 1 skipped, 1 warning in 225.41s at 2026-12-03T16:41:03Z (HEAD 4ec1ac4, dirty). The skip is the opt-in comparison. No lead-labeled TSV was on this machine, so that command was not run against a corpus. `git diff --check` passed. CI defines no Python formatter or lint step. No dependency changes. Full suite not run.
+
+_________________________________________________________________________________
+
+## 2026-12-03 — Factory #488 real-body marker is an explicit opt-in
+
+agent: grok (grok grok-4.7) on studio
+worktree: factory/488-expose-missing-qa-gate-real-body-01528f
+run: content-posting-lab-488-01528f attempt 2
+
+An unset `QA_GATE_REAL_BODIES_TSV` now fails the lead-body comparison only when
+the mark expression selects that test because it carries `qa_gate_real_bodies`.
+An unrelated exclusion such as `-m 'not slow'` matches the test without asking
+for the external corpus, so that run skips and names the opt-in command.
+Selecting `-m qa_gate_real_bodies`, or an expression that needs the marker,
+still fails when the variable is unset. A configured missing, empty, or
+unreadable TSV, or a missing referenced video, still fails and names the path.
+
+Verification: `/Users/rt-studio-mac/dev/content-posting-lab/.venv/bin/python -m pytest -q tests/test_qa_gate_real_bodies.py` — 27 passed, 1 skipped, 1 warning in 11.47s, checked at 2026-12-03T19:34:16Z (HEAD 562b4f9, dirty). The skip is the opt-in comparison on a plain run of the file. `QA_GATE_REAL_BODIES_TSV` was unset, so the documented corpus command was not run. `git diff --check` passed. CI defines no Python formatter or lint step. No dependency changes. Full suite not run.
