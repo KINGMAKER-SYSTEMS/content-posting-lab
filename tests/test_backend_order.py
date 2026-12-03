@@ -835,3 +835,67 @@ def test_unknown_overflow_fails_closed(tmp_path, monkeypatch):
     path.write_text(json.dumps(order))
     monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", str(path))
     assert backend_order.config() is None
+
+
+# --- Studio only: a chain with a local engine never reaches Replicate -----------
+
+def _studio_only(tmp_path, monkeypatch):
+    order = json.loads(backend_order.DEFAULT_PATH.read_text())
+    order["local"]["paid_fallback"] = False
+    path = tmp_path / "studio-only.json"
+    path.write_text(json.dumps(order))
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", str(path))
+
+
+async def test_studio_only_down_studio_fails_the_job_instead_of_paying(monkeypatch, tmp_path, hosted):
+    _studio_only(tmp_path, monkeypatch)
+    monkeypatch.setitem(base.API_KEYS, "comfyui", _unreachable_url())
+    entry = await _job(tmp_path, "local-wan-t2v", "job-so-down")
+    assert entry["status"] == "error"
+    assert hosted.calls == []
+    assert _spent() == 0
+
+
+async def test_studio_only_serves_a_hosted_request_locally_even_when_busy(monkeypatch, tmp_path, hosted):
+    _studio_only(tmp_path, monkeypatch)
+    monkeypatch.setattr(backend_order, "local_ready", _busy)
+    local = _Recorder("http://comfy.test/view?filename=wan.mp4")
+    monkeypatch.setattr(comfyui, "generate", local)
+    entry = await _job(tmp_path, "wan-t2v", "job-so-busy")
+    assert entry["status"] == "done", entry.get("error")
+    assert entry["served_provider"] == "local-wan-t2v"
+    assert entry["billing"] == "local"
+    assert local.calls[0]["cost_usd"] == 0.0
+    assert "local_claim_timeout" not in local.calls[0]
+    assert hosted.calls == []
+
+
+async def test_studio_only_failed_local_render_is_not_retried_on_replicate(monkeypatch, tmp_path, hosted):
+    _studio_only(tmp_path, monkeypatch)
+    monkeypatch.setattr(backend_order, "local_ready", _ready)
+    monkeypatch.setattr(comfyui, "generate", _Recorder(errors=[RuntimeError("ComfyUI render failed")]))
+    entry = await _job(tmp_path, "wan-t2v", "job-so-fail")
+    assert entry["status"] == "error"
+    assert hosted.calls == []
+
+
+async def test_studio_only_leaves_providers_without_a_local_twin_alone(monkeypatch, tmp_path, hosted):
+    _studio_only(tmp_path, monkeypatch)
+    await _job(tmp_path, "hailuo", "job-so-hailuo")
+    # The hosted provider is still called as asked (the fake clip then fails
+    # the landscape crop, which is not what this test is about).
+    assert len(hosted.calls) == 1
+
+
+def test_shipped_order_keeps_the_paid_fallback_on(monkeypatch):
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
+    assert backend_order.config()["local"]["paid_fallback"] is True
+
+
+def test_paid_fallback_must_be_a_boolean(tmp_path, monkeypatch):
+    order = json.loads(backend_order.DEFAULT_PATH.read_text())
+    order["local"]["paid_fallback"] = "no"
+    path = tmp_path / "order.json"
+    path.write_text(json.dumps(order))
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", str(path))
+    assert backend_order.config() is None

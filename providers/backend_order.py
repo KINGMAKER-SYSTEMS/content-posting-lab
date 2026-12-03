@@ -10,7 +10,11 @@ job walks the first chain that contains it, in order:
   exception: a job that asked for a local engine waits in that engine's line
   when it is merely busy (``local.overflow: wait``, the default), because local
   clips are rendered ahead of need and a full Studio queue must never buy paid
-  renders. Only ``local.overflow: hosted`` lets such a job overflow to paid;
+  renders. Only ``local.overflow: hosted`` lets such a job overflow to paid.
+  With ``local.paid_fallback: false`` (Studio only), a chain that names a local
+  engine never reaches its paid entry at all: the job is served by the local
+  engine, waits in its line, or fails if the Studio is down or the render
+  fails. Providers with no local twin are unaffected;
 - a hosted (paid) entry ends the walk. Its failure ends the job exactly as
   before, so one job sends at most one paid generation request plus that
   provider's own existing retries. A hosted entry the caller did not reserve
@@ -55,7 +59,10 @@ DEFAULT_PATH = Path(__file__).with_name("backend_order.json")
 ENV = "CONTENT_LAB_BACKEND_ORDER"
 VISION_URL_ENV = "CONTENT_LAB_VISION_STUDIO_URL"
 
-_LOCAL_DEFAULTS = {"probe_timeout_s": 5.0, "max_queue": 2, "claim_timeout_s": 600.0, "overflow": "wait"}
+_LOCAL_DEFAULTS = {
+    "probe_timeout_s": 5.0, "max_queue": 2, "claim_timeout_s": 600.0, "overflow": "wait",
+    "paid_fallback": True,
+}
 # Readiness reasons that mean "up, just has work ahead of this job".
 _BUSY_REASONS = frozenset({"busy", "queue_full", "worker_busy"})
 _VISION_DEFAULTS = {"timeout_s": 30.0, "min_agreement": 0.95, "min_frames": 200}
@@ -163,7 +170,10 @@ def _validate(data: Any) -> dict:
         "max_queue": _positive(local["max_queue"], "local.max_queue", integer=True),
         "claim_timeout_s": _positive(local["claim_timeout_s"], "local.claim_timeout_s"),
         "overflow": local["overflow"],
+        "paid_fallback": local["paid_fallback"],
     }
+    if not isinstance(local["paid_fallback"], bool):
+        raise ValueError("local.paid_fallback must be true or false")
     if local["overflow"] not in {"wait", "hosted"}:
         raise ValueError("local.overflow must be wait or hosted")
     chains_in = data.get("chains")
@@ -368,11 +378,18 @@ async def _walk(
         chain = (next((backend for backend in chain
                        if PROVIDERS[backend].get("billing") != "local"
                        and model in (PROVIDERS[backend].get("models") or [])), provider),)
+    limits = (config() or {"local": dict(_LOCAL_DEFAULTS)})["local"]
+    if not record and not limits["paid_fallback"]:
+        # Studio only: a chain with a local engine never reaches its paid entry.
+        # The local engine becomes the last stop, so it is not probed or timed
+        # out into a fallback; a down Studio or failed render fails the job.
+        local_only = tuple(b for b in chain if PROVIDERS[b].get("billing") == "local")
+        if local_only:
+            chain = local_only
     caller_reserved = paid_reserved.get()
     if chain == (provider,) and (caller_reserved or PROVIDERS[provider].get("billing") == "local"):
         return await PROVIDERS[provider]["module"].generate(prompt, params, client), provider
 
-    limits = (config() or {"local": dict(_LOCAL_DEFAULTS)})["local"]
     # A job that asked for a free engine is never bought a paid render just
     # because the Studio has work ahead of it: it queues there instead.
     waits_when_busy = PROVIDERS[provider].get("billing") == "local" and limits["overflow"] == "wait"

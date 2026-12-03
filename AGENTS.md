@@ -83,7 +83,11 @@
   for a local engine waits in that engine's line when it is only busy
   (`local.overflow: wait`, the default; clips are rendered ahead of need, so a
   full Studio queue never buys paid renders) and gets no claim timeout; only
-  `local.overflow: hosted` lets it overflow to paid. A request shape the local engine
+  `local.overflow: hosted` lets it overflow to paid. With `local.paid_fallback: false`
+  (Studio only) a chain naming a local engine never reaches its paid entry: the
+  job is served locally, waits in line, or fails when the Studio is down or the
+  render fails. Providers with no local twin (Hailuo, FLUX stills, P-Video,
+  Grok) are unaffected. A request shape the local engine
   refuses (`ValueError`) skips it quietly. A chain holds at most one paid
   provider, after every local one, and a paid failure ends the job as before, so
   one job makes at most one paid request plus that provider's own retries. A

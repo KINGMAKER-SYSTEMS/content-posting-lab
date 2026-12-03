@@ -5,7 +5,8 @@
     "probe_timeout_s": 5,
     "max_queue": 2,
     "claim_timeout_s": 600,
-    "overflow": "wait"
+    "overflow": "wait",
+    "paid_fallback": true
   },
   "chains": {
     "video-t2v": [
