@@ -174,7 +174,7 @@ def _validate(data: Any) -> dict:
     }
     if not isinstance(local["paid_fallback"], bool):
         raise ValueError("local.paid_fallback must be true or false")
-    if local["overflow"] not in {"wait", "hosted"}:
+    if not isinstance(local["overflow"], str) or local["overflow"] not in {"wait", "hosted"}:
         raise ValueError("local.overflow must be wait or hosted")
     chains_in = data.get("chains")
     if not isinstance(chains_in, dict):
