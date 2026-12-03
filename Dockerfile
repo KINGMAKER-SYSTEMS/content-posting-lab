@@ -33,12 +33,14 @@ COPY recipes/ ./recipes/
 COPY providers/ ./providers/
 COPY scraper/ ./scraper/
 COPY services/ ./services/
+COPY scripts/ ./scripts/
 COPY tools/ ./tools/
 COPY fonts/ ./fonts/
 COPY --from=frontend /app/frontend/dist ./frontend/dist
 
 RUN mkdir -p output caption_output burn_output projects \
-    && python -c "import app"
+    && python -c "import app" \
+    && python -c "from services.scrambler_feed_pull import start_feed_pull_scheduler; from services.scrambler_preflight import run_startup_preflight; from services.source_runtime_reconciliation import reconcile_railway_startup"
 
 EXPOSE 8000
 CMD ["python", "main.py"]

@@ -1,6 +1,6 @@
 """Ralph-loop handoff runner and stop-hook verifier.
 
-This module keeps the Editor Bay v2 refinement loop mechanical:
+This module keeps a multi-pass refinement loop mechanical:
 three pass artifacts, context-wipe markers, verification evidence, and a
 single stop-hook report that blocks completion when the handoff is incomplete.
 """

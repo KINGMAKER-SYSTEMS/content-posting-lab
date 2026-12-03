@@ -61,8 +61,8 @@ def _drop_spa_catchall():
 
 
 def _client():
-    # No context manager: entering it would run the lifespan (DB seed + the
-    # autonomous factory loop), which tests/conftest.py deliberately avoids.
+    # No context manager: entering it would run the app lifespan, which
+    # tests/conftest.py deliberately avoids.
     return TestClient(app_module.app)
 
 
@@ -93,6 +93,24 @@ def test_removed_chat_five_paths_404(tmp_path, monkeypatch):
     assert client.get("/api/agenticnews/chat/history").status_code == 404
 
 
+@pytest.mark.parametrize("built", [False, True])
+@pytest.mark.parametrize("method,endpoint", [
+    ("GET", "publish-package"),
+    ("POST", "publish"),
+])
+def test_retired_youtube_publish_endpoints_404(tmp_path, monkeypatch, built, method, endpoint):
+    """ABN retirement supersedes its asset-URL-to-upload-path repair."""
+    if built:
+        monkeypatch.setattr(app_module, "FRONTEND_DIR", _build_dist(tmp_path))
+        _ensure_spa_catchall()
+    else:
+        monkeypatch.setattr(app_module, "FRONTEND_DIR", tmp_path / "missing")
+        _drop_spa_catchall()
+    response = _client().request(method, f"/api/agenticnews/episodes/ep-test/{endpoint}")
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Not Found"}
+
+
 def test_known_api_wrong_method_keeps_405_and_allow(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "FRONTEND_DIR", _build_dist(tmp_path))
     _ensure_spa_catchall()
@@ -114,7 +132,7 @@ def test_known_api_wrong_method_keeps_405_behind_auth(tmp_path, monkeypatch):
     client = _client()
     # GET-only, non-exempt route: wrong verb + valid key must still 405.
     resp = client.post(
-        "/api/agenticnews/factory/state", headers={"Authorization": f"Bearer {KEY}"}
+        "/api/pipeline/stages", headers={"Authorization": f"Bearer {KEY}"}
     )
     assert resp.status_code == 405, resp.text
     assert resp.headers.get("allow") == "GET"

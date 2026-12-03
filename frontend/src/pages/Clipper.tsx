@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { apiUrl, staticUrl } from '../lib/api';
+import { apiUrl, staticUrl, fetchApiResponse, withApiKey } from '../lib/api';
 import { EmptyState, YtdlpCookiesControl } from '../components';
 import { useWorkflowStore } from '../stores/workflowStore';
 import { Button } from '@/components/ui/button';
@@ -402,7 +402,7 @@ export function ClipperPage() {
 
   const fetchPastJobs = useCallback(() => {
     if (!activeProjectName) return;
-    fetch(apiUrl(`/api/clipper/jobs?project=${encodeURIComponent(activeProjectName)}`))
+    fetchApiResponse(`/api/clipper/jobs?project=${encodeURIComponent(activeProjectName)}`)
       .then((r) => (r.ok ? r.json() : { jobs: [] }))
       .then((data: { jobs: PastJob[] }) => setPastJobs(data.jobs || []))
       .catch(() => {});
@@ -413,7 +413,7 @@ export function ClipperPage() {
   const handleRenameJob = useCallback(async (jobId: string, label: string) => {
     if (!activeProjectName || !label.trim()) return;
     try {
-      const r = await fetch(apiUrl(`/api/clipper/jobs/${encodeURIComponent(jobId)}/rename?project=${encodeURIComponent(activeProjectName)}`), {
+      const r = await fetchApiResponse(`/api/clipper/jobs/${encodeURIComponent(jobId)}/rename?project=${encodeURIComponent(activeProjectName)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label: label.trim() }),
@@ -454,7 +454,7 @@ export function ClipperPage() {
 
     try {
       // Step 1: ask the server for presigned PUT URLs
-      const initResp = await fetch(apiUrl('/api/clipper/r2/upload-init'), {
+      const initResp = await fetchApiResponse('/api/clipper/r2/upload-init', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -531,7 +531,7 @@ export function ClipperPage() {
       // Step 3: tell the server to pull from R2 and probe. Echo back the batch
       // deadline so the server can reject an expired session with a clear 409
       // instead of a confusing S3 error.
-      const completeResp = await fetch(apiUrl('/api/clipper/r2/upload-complete'), {
+      const completeResp = await fetchApiResponse('/api/clipper/r2/upload-complete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -619,6 +619,9 @@ export function ClipperPage() {
         }>((resolve, reject) => {
           const xhr = new XMLHttpRequest();
           xhr.open('POST', url);
+          new Headers(withApiKey().headers).forEach((value, name) => {
+            xhr.setRequestHeader(name, value);
+          });
           xhr.setRequestHeader('Content-Type', 'application/octet-stream');
           xhr.upload.onprogress = (e) => {
             if (e.lengthComputable) {
@@ -662,7 +665,7 @@ export function ClipperPage() {
     setDownloading(true);
 
     try {
-      const resp = await fetch(apiUrl('/api/clipper/download-url'), {
+      const resp = await fetchApiResponse('/api/clipper/download-url', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ project: activeProjectName, video_url: videoUrl.trim() }),
@@ -724,7 +727,7 @@ export function ClipperPage() {
 
     try {
       // Start the job — returns immediately with job_id
-      const startResp = await fetch(apiUrl('/api/clipper/process-batch'), {
+      const startResp = await fetchApiResponse('/api/clipper/process-batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -750,7 +753,7 @@ export function ClipperPage() {
       while (!done) {
         await new Promise((r) => setTimeout(r, 1500));
 
-        const pollResp = await fetch(apiUrl(`/api/clipper/process-batch/${encodeURIComponent(job_id)}`));
+        const pollResp = await fetchApiResponse(`/api/clipper/process-batch/${encodeURIComponent(job_id)}`);
         if (!pollResp.ok) throw new Error('Failed to poll job status');
 
         const job = await pollResp.json();
@@ -832,7 +835,7 @@ export function ClipperPage() {
   const deletePastJob = async (jobId: string) => {
     if (!activeProjectName) return;
     try {
-      await fetch(apiUrl(`/api/clipper/jobs/${jobId}?project=${encodeURIComponent(activeProjectName)}`), { method: 'DELETE' });
+      await fetchApiResponse(`/api/clipper/jobs/${jobId}?project=${encodeURIComponent(activeProjectName)}`, { method: 'DELETE' });
       setPastJobs((prev) => prev.filter((j) => j.job_id !== jobId));
       if (resultJobId === jobId) { setResultClips([]); setResultJobId(null); setStage('ingest'); }
     } catch { addNotification('error', 'Failed to delete job'); }
@@ -842,7 +845,7 @@ export function ClipperPage() {
     if (!activeProjectName) return;
     try {
       const url = apiUrl(`/api/clipper/jobs/${jobId}/download-all?project=${encodeURIComponent(activeProjectName)}`);
-      const resp = await fetch(url);
+      const resp = await fetch(url, withApiKey());
       if (!resp.ok) {
         const text = await resp.text();
         throw new Error(text || `Download failed (${resp.status})`);

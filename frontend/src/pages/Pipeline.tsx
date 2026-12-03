@@ -13,7 +13,7 @@ import {
   HashIcon,
   PlusIcon,
 } from '@phosphor-icons/react';
-import { apiUrl } from '../lib/api';
+import { fetchApiResponse } from '../lib/api';
 import { ROSTER_HIDDEN_LABEL, rosterEmailHidden } from '@/lib/rosterRedaction';
 import { useWorkflowStore } from '../stores/workflowStore';
 import { Badge } from '@/components/ui/badge';
@@ -86,7 +86,7 @@ export function PipelinePage() {
   const fetchStages = useCallback(async () => {
     setLoading(true);
     try {
-      const resp = await fetch(apiUrl('/api/pipeline/stages'));
+      const resp = await fetchApiResponse('/api/pipeline/stages');
       if (!resp.ok) throw new Error(`Failed (${resp.status})`);
       const payload = (await resp.json()) as PipelineStagesResponse;
       setData(payload);
@@ -104,7 +104,7 @@ export function PipelinePage() {
   const syncFromNotion = useCallback(async () => {
     setSyncing(true);
     try {
-      const resp = await fetch(apiUrl('/api/roster/sync-notion'), { method: 'POST' });
+      const resp = await fetchApiResponse('/api/roster/sync-notion', { method: 'POST' });
       if (!resp.ok) {
         const text = await resp.text();
         throw new Error(text || `Notion sync failed (${resp.status})`);
@@ -133,7 +133,7 @@ export function PipelinePage() {
     setBusyId(page.integration_id);
     setSetupResult(null);
     try {
-      const resp = await fetch(apiUrl(`/api/pipeline/${encodeURIComponent(page.integration_id)}/setup`), {
+      const resp = await fetchApiResponse(`/api/pipeline/${encodeURIComponent(page.integration_id)}/setup`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
@@ -159,7 +159,7 @@ export function PipelinePage() {
     if (!confirm(`Move ${page.name} → ${status}?`)) return;
     setBusyId(page.integration_id);
     try {
-      const resp = await fetch(apiUrl(`/api/pipeline/${encodeURIComponent(page.integration_id)}/transition`), {
+      const resp = await fetchApiResponse(`/api/pipeline/${encodeURIComponent(page.integration_id)}/transition`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status }),
@@ -644,7 +644,7 @@ function IntakeModal({
     }
     setMinting(true);
     try {
-      const resp = await fetch(apiUrl('/api/pipeline/mint-alias'), {
+      const resp = await fetchApiResponse('/api/pipeline/mint-alias', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -710,7 +710,7 @@ function IntakeModal({
       Object.entries(form).forEach(([k, v]) => {
         payload[k] = v.trim() || null;
       });
-      const resp = await fetch(apiUrl('/api/pipeline/intake'), {
+      const resp = await fetchApiResponse('/api/pipeline/intake', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),

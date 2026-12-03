@@ -66,38 +66,6 @@ def test_double_unlink_is_idempotent(tmp_path):
     assert safe_unlink(f) is False
 
 
-def test_abn_factory_uses_safe_unlink_in_screenshot():
-    """Regression: abn_factory._screenshot must use the shared helper, not the
-    bare ``try: out.unlink() / except Exception: pass`` cleanup blocks that
-    safe_unlink was created to replace (the two bot-wall/near-blank discards)."""
-    import inspect
-
-    import services.abn_factory as af
-
-    src = inspect.getsource(af._screenshot)
-    # The bare pattern is gone...
-    assert ".unlink()" not in src
-    assert "except Exception: pass" not in src
-    # ...replaced by the shared helper on the rejected screenshot.
-    assert src.count("safe_unlink(out)") == 2
-
-
-def test_abn_factory_uses_safe_unlink_in_real_demo():
-    """Regression: abn_factory._real_demo's finally block must clean up its VHS
-    tape file via the shared helper, not the bare ``try: tape.unlink() /
-    except Exception: pass`` cleanup block that safe_unlink replaces (so a
-    locked/missing tape is logged-consistent, not silently swallowed)."""
-    import inspect
-
-    import services.abn_factory as af
-
-    src = inspect.getsource(af._real_demo)
-    # The bare tape unlink pattern is gone...
-    assert "tape.unlink()" not in src
-    # ...replaced by the shared helper.
-    assert "safe_unlink(tape)" in src
-
-
 def test_video_download_handlers_use_safe_unlink():
     """Regression: the zip-download handlers in routers.video must clean up
     their temp .zip via safe_unlink, not a bare os.unlink that crashes the
@@ -129,23 +97,6 @@ def test_burn_download_zip_uses_safe_unlink():
     assert "os.unlink(tmp_path)" not in src
     # ...and both cleanup paths (except + finally) go through the helper.
     assert src.count("safe_unlink(tmp_path)") == 2
-
-
-def test_agenticnews_card_render_uses_safe_unlink():
-    """Regression: the failed-card cleanup in routers.agenticnews must scrub its
-    half-rendered .tmp_* card via the shared helper, not the bare
-    ``try: ....unlink(missing_ok=True) / except OSError: pass`` block that
-    safe_unlink was created to replace."""
-    import routers.agenticnews as agenticnews
-
-    src = Path(agenticnews.__file__).read_text()
-    # The bare missing_ok unlink (and its redundant except wrapper) is gone...
-    assert ".unlink(missing_ok=True)" not in src
-    # ...replaced by the shared helper on the rejected tmp card.
-    assert 'safe_unlink(assets_dir / f"{tmp_stem}_{kind}.png")' in src
-
-
-# --- safe_rmtree --------------------------------------------------------------
 
 
 def test_rmtree_removes_existing_tree(tmp_path):
@@ -188,24 +139,6 @@ def test_rmtree_double_call_is_idempotent(tmp_path):
     assert safe_rmtree(d) is True
     # Second call: dir already gone, no exception, returns False.
     assert safe_rmtree(d) is False
-
-
-def test_abn_factory_uses_safe_rmtree_in_real_demo():
-    """Regression: abn_factory._real_demo's finally block must scrub its temp
-    workdir via the shared helper, not the bare
-    ``shutil.rmtree(workdir, ignore_errors=True)`` wrapped in a redundant
-    ``try/except Exception: pass`` — the exact double-swallowing pattern
-    safe_rmtree was created to unify. safe_rmtree logs the OSError instead of
-    silently eating it, so orphaned temp workdirs become visible."""
-    import inspect
-
-    import services.abn_factory as af
-
-    src = inspect.getsource(af._real_demo)
-    # The bare ignore_errors rmtree (and its redundant wrapper) is gone...
-    assert "ignore_errors=True" not in src
-    # ...replaced by the shared logging helper.
-    assert "safe_rmtree(workdir)" in src
 
 
 def test_clipper_uses_safe_rmtree():
