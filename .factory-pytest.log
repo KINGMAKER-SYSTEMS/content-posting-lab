@@ -1,0 +1,26 @@
+/Users/risingtidesdev/Library/Python/3.12/lib/python/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+
+==================================== ERRORS ====================================
+_____________ ERROR collecting tests/test_burn_import_tos_auth.py ______________
+ImportError while importing test module '/Users/risingtidesdev/factory/worktrees/KINGMAKER-SYSTEMS/content-posting-lab/479-0abc71/tests/test_burn_import_tos_auth.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/Library/Frameworks/Python.framework/Versions/3.12/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_burn_import_tos_auth.py:8: in <module>
+    import requests
+E   ModuleNotFoundError: No module named 'requests'
+=============================== warnings summary ===============================
+../../../../../Library/Python/3.12/lib/python/site-packages/pyrogram/utils.py:40
+  /Users/risingtidesdev/Library/Python/3.12/lib/python/site-packages/pyrogram/utils.py:40: DeprecationWarning: There is no current event loop
+    loop = asyncio.get_event_loop()
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+ERROR tests/test_burn_import_tos_auth.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 warning, 1 error in 16.58s

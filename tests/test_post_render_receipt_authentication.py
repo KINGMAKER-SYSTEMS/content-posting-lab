@@ -2,8 +2,6 @@
 import base64
 import json
 import shutil
-import statistics
-import time
 
 import pytest
 
@@ -138,19 +136,6 @@ def test_unverifiable_noncanonical_legacy_tombstone_is_preserved(tmp_path):
     with pytest.raises(jobs.RenderJobError):
         worker.acknowledge(jid)
     assert dict(worker._row(jid)) == original
-
-
-def test_receipt_authentication_measured_cost(tmp_path):
-    worker = service(tmp_path, renderer=dual_render)
-    jid = finished(worker)
-    row = worker._row(jid)
-    authority = worker._load_output_authority(row)
-    samples = []
-    for _ in range(1000):
-        start = time.perf_counter_ns()
-        worker._authenticate_receipt(row, authority)
-        samples.append((time.perf_counter_ns() - start) / 1000000)
-    print(f"RECEIPT_AUTH n=1000 median_ms={statistics.median(samples):.6f} max_ms={max(samples):.6f}")
 
 
 def test_direct_reservation_rejects_stripped_retained_identity(tmp_path):

@@ -231,13 +231,15 @@ def test_three_artifacts_progress_one_actual_probe_each_normal_poll(endpoint,med
         (root/'NORMAL-THREE-POLL-BINDING-AND-BYTES.json').write_text(json.dumps({'binding':BINDING_PLAN,'job':stored,'urlFiles':url_files,
           'authority':'Actual normal authenticated serializer, real owned MP4/JPEG/probes; cached visual authority SYNTHETIC ONLY, no Worker/runtime/public proof'},indent=2))
 
+@pytest.mark.skipif(not os.environ.get('G1_FIXTURE_EXPORT_DIR'), reason='set G1_FIXTURE_EXPORT_DIR to export owned fixture controls')
 def test_export_actual_pair_controls(media,tmp_path):
     export=os.environ.get('G1_FIXTURE_EXPORT_DIR')
-    if not export:return
     root=Path(export);root.mkdir(parents=True,exist_ok=True)
     for name,audio,verdict in [('silent_clean',False,'clean'),('unknown_visual',False,None),('cached_text',False,'text'),('aac_present',True,None)]:
         job,clip,path=ctx(tmp_path/name,media,'audio' if audio else 'silent',verdict)
         wire,private=f.build(job,JOB,0,clip,path,allow_probe=True)
+        assert wire['audio']['audioStreams'] == int(audio)
+        assert wire['status'] == ('UNKNOWN' if verdict is None and not audio else 'MEASURED')
         (root/(name+'.json')).write_text(json.dumps({'sourceByteFacts':wire,'job':job,'privateEvidence':private,
           'authority':'SYNTHETIC CACHED VISUAL FIXTURE ONLY; actual owned MP4/audio inventory; no production QA/public/native claim'},indent=2))
         shutil.copyfile(path,root/(name+'.mp4'))

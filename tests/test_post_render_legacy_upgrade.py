@@ -1,8 +1,6 @@
 """Baseline-persisted upgrade fixtures; never encode, fetch, or contact providers."""
 import json
 import shutil
-import statistics
-import time
 from pathlib import Path
 
 import pytest
@@ -160,17 +158,6 @@ def test_succeeded_pair_cannot_downgrade_to_legacy(tmp_path, mode):
         worker.artifact(job["id"], "final")
     with pytest.raises(jobs.RenderJobError):
         worker.acknowledge(job["id"])
-
-
-def test_measure_legacy_verification_cost(tmp_path):
-    worker, job_id = legacy(tmp_path)
-    row = worker._row(job_id)
-    samples = []
-    for _ in range(100):
-        start = time.perf_counter()
-        worker._verify_output(row)
-        samples.append((time.perf_counter() - start) * 1000)
-    print(f"LEGACY_COST n=100 median_ms={statistics.median(samples):.4f} max_ms={max(samples):.4f}")
 
 
 @pytest.mark.parametrize("location", ["authority", "receipt"])
