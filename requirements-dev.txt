@@ -1,0 +1,11 @@
+# Test-only dependencies, installed by the local dev flows (Makefile `install`,
+# setup.sh), never by the production image: the Dockerfile greps the production
+# list out of requirements.txt and installs that alone. CI installs its own
+# pytest rows (pytest, pytest-asyncio, pytest-xdist, pytest-timeout) next to
+# requirements.txt; it does not read this file.
+#
+# pytest is held below 9 because tiktokautouploader's Roboflow `inference`
+# dependency (the version that resolves under its setuptools<81 cap) declares
+# pytest<9 as a runtime requirement; pytest 9 next to it is unsatisfiable.
+pytest==8.4.2
+pytest-asyncio==1.5.0

@@ -85,9 +85,9 @@ ok "Using Python: $(python --version) at $(which python)"
 
 header "Python Dependencies"
 
-info "Installing from requirements.txt..."
+info "Installing from requirements.txt and requirements-dev.txt..."
 pip install --upgrade pip -q
-pip install -r requirements.txt -q
+pip install -r requirements.txt -r requirements-dev.txt -q
 ok "All Python packages installed"
 
 # ── 3. System dependencies (Homebrew) ──────────────────────

@@ -1,20 +1,52 @@
-fastapi
-uvicorn[standard]
-python-dotenv
-httpx
-python-multipart
-playwright
-playwright-stealth
-openai
-pytesseract
-Pillow
+# Exact pins: every Railway build installs these bytes, so a breaking upstream
+# release cannot change production on an unrelated deploy, and the image can be
+# reproduced locally. Bump a pin only in its own reviewed change; never widen
+# one back to a floor or a bare name.
+#
+# Transitive dependencies stay unpinned on purpose: the direct pins here are
+# the published contract for what this application imports, and pinning the
+# whole closure would freeze security fixes in libraries we never import.
+# Compiled wheels (numpy/scipy/numba) resolve per-platform from these pins.
+#
+# The one documented exception is numpy, which AGENTS.md keeps floor-only
+# (`numpy` is a direct requirement (floor only; imported at the top of
+# services/post_render.py)). services/post_render.py imports it at the top so a
+# missing install fails at build or import, but the resolver must stay free to
+# pick the numpy that numba (librosa's JIT) supports: every numba release caps
+# the numpy it was compiled against (0.61 caps numpy<2.3, 0.62 and 0.63 cap
+# numpy<2.4, 0.64 to 0.66 cap numpy<2.5, 0.67 and 0.68 cap numpy<2.6), so an
+# exact numpy pin silently fixes the numba generation too, and the next numba
+# that drops a numpy version leaves the whole file unsatisfiable. The floor
+# stays what it was before the pins (>=1.24), and the test suite pins the
+# floor's shape, not the resolved version.
+#
+# Python 3.11 (Dockerfile python:3.11-slim-bookworm) is the floor for the
+# versions below; several requires_python markers already reject 3.10.
+#
+# These are the versions the unpinned requirements resolved to in the last
+# green build on main, not the newest releases: tiktokautouploader 6.1 pulls in
+# Roboflow `inference`, which (with setuptools<81) caps openai<2, fastapi<0.116
+# and Pillow<12. Do not bump openai, fastapi or Pillow past those caps in
+# isolation; a pin here must resolve together with every other pin, which is
+# what tests/test_reproducible_build_pins.py checks.
+fastapi==0.115.14
+uvicorn[standard]==0.55.0
+python-dotenv==1.0.1
+httpx==0.28.1
+python-multipart==0.0.34
+playwright==1.65.3
+playwright-stealth==2.0.3
+openai==1.109.1
+pytesseract==0.3.13
+Pillow==11.3.0
+# Floor only, by the repository contract (AGENTS.md: "`numpy` is a direct
+# requirement (floor only; ...)"). Do not pin it: the resolver must stay free to
+# pick a numpy that numba (librosa's JIT) still supports.
 numpy>=1.24
-yt-dlp>=2026.8.19
-aiogram>=3.4
-pyrotgfork>=2.2
-TgCrypto
-tiktokautouploader
+yt-dlp==2026.11.23
+aiogram==3.34.0
+pyrotgfork==2.2.24.1
+TgCrypto==1.2.5
+tiktokautouploader==6.1
 librosa==0.10.2
-boto3>=1.35
-pytest
-pytest-asyncio
+boto3==1.41.5
