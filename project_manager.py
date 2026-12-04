@@ -4,8 +4,12 @@ Handles project CRUD operations, path utilities, and filesystem-safe name valida
 """
 
 import logging
+import os
 import re
+import threading
+import time
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Optional
 
@@ -32,6 +36,69 @@ RESERVED_VOLUME_DIRS = frozenset(
         "lost+found",
     }
 )
+
+
+# How long one project listing waits on the folders before it moves on. A
+# stalled drive can hold a directory read for minutes (12-03: the drive behind
+# three bind-mounted projects stopped answering and startup never finished).
+# Each folder is read in a helper thread; one that has not answered by the
+# deadline is skipped for this listing and logged, and storage_state() reports
+# "slow" until that read finishes.
+SCAN_TIMEOUT_S = float(os.getenv("CONTENT_LAB_PROJECT_SCAN_TIMEOUT_S", "2"))
+
+
+class _FolderRead:
+    """One background read of one folder, shared by every caller that needs it."""
+
+    __slots__ = ("thread", "deadline", "result", "error")
+
+    def __init__(self, deadline: float):
+        self.deadline = deadline
+        self.result = None
+        self.error: Exception | None = None
+        self.thread: threading.Thread | None = None
+
+
+_reads: dict[str, _FolderRead] = {}
+_reads_lock = threading.Lock()
+
+
+def _begin_read(key: str, read_folder, deadline: float) -> _FolderRead:
+    """Start ``read_folder`` in a daemon thread, or join the read of ``key``
+    that is still running. A stuck folder therefore holds at most one thread,
+    however often the projects are listed."""
+    with _reads_lock:
+        running = _reads.get(key)
+        if running is not None and running.thread.is_alive():
+            return running
+        read = _FolderRead(deadline)
+
+        def run():
+            try:
+                read.result = read_folder()
+            except Exception as error:  # handed back to the caller
+                read.error = error
+
+        read.thread = threading.Thread(target=run, name=f"project-scan {key}", daemon=True)
+        _reads[key] = read
+        read.thread.start()
+    return read
+
+
+def _wait_read(read: _FolderRead, deadline: float) -> bool:
+    """True when the read finished by ``deadline``."""
+    read.thread.join(max(0.0, deadline - time.monotonic()))
+    return not read.thread.is_alive()
+
+
+def storage_state() -> str:
+    """``"slow"`` while a folder read is still running past its deadline, else
+    ``"ok"``. Reads only memory, never the volume, so health can call it."""
+    now = time.monotonic()
+    with _reads_lock:
+        for key in [k for k, r in _reads.items() if not r.thread.is_alive()]:
+            del _reads[key]
+        return "slow" if any(now >= r.deadline for r in _reads.values()) else "ok"
 
 
 def is_reserved_volume_dir(name: str) -> bool:
@@ -176,9 +243,24 @@ def _project_info(project_path: Path) -> dict:
     }
 
 
+def _scan_project(project_dir: Path) -> dict | None:
+    if not project_dir.is_dir():
+        return None
+    return _project_info(project_dir)
+
+
+def _read_projects_root(root: Path) -> list[Path]:
+    if not root.exists():
+        return []
+    return sorted(root.iterdir())
+
+
 def list_projects() -> list[dict]:
     """
     List all projects with metadata.
+
+    A project folder that cannot be read, or does not answer within
+    SCAN_TIMEOUT_S, is left out of this listing and logged; the rest are listed.
 
     Returns:
         List of dicts with keys:
@@ -188,25 +270,46 @@ def list_projects() -> list[dict]:
         - caption_count: Number of captions in captions/
         - burned_count: Number of burned videos in burned/
     """
-    if not PROJECTS_DIR.exists():
-        return []
+    deadline = time.monotonic() + SCAN_TIMEOUT_S
+    root = PROJECTS_DIR
 
-    try:
-        entries = sorted(PROJECTS_DIR.iterdir())
-    except OSError as error:
-        # A wedged disk (EINTR, EIO, a timed-out mount) must not stop the Lab.
-        log.warning("projects root unreadable, listing none: %s", error)
+    read = _begin_read(str(root), partial(_read_projects_root, root), deadline)
+    if not _wait_read(read, deadline):
+        log.warning(
+            "projects root did not answer within %.1fs, listing none (storage slow)",
+            SCAN_TIMEOUT_S,
+        )
         return []
+    if isinstance(read.error, OSError):
+        # A wedged disk (EINTR, EIO, a timed-out mount) must not stop the Lab.
+        log.warning("projects root unreadable, listing none: %s", read.error)
+        return []
+    if read.error is not None:
+        raise read.error
+
+    pending = [
+        (project_dir, _begin_read(str(project_dir), partial(_scan_project, project_dir), deadline))
+        for project_dir in read.result
+        if not is_reserved_volume_dir(project_dir.name)
+    ]
 
     projects = []
-    for project_dir in entries:
-        try:
-            if not project_dir.is_dir() or is_reserved_volume_dir(project_dir.name):
-                continue
-            projects.append(_project_info(project_dir))
-        except OSError as error:
+    for project_dir, read in pending:
+        if not _wait_read(read, deadline):
+            # A stalled folder is skipped for now, never waited on or fatal.
+            log.warning(
+                "project %s did not answer within %.1fs, skipped (storage slow)",
+                project_dir.name, SCAN_TIMEOUT_S,
+            )
+            continue
+        if isinstance(read.error, OSError):
             # One unreadable project (a stuck bind mount) is skipped, never fatal.
-            log.warning("project %s unreadable, skipped: %s", project_dir.name, error)
+            log.warning("project %s unreadable, skipped: %s", project_dir.name, read.error)
+            continue
+        if read.error is not None:
+            raise read.error
+        if read.result is not None:
+            projects.append(read.result)
 
     projects.sort(key=lambda p: p["name"].lower())
     projects.sort(key=lambda p: p["_last_activity_ts"], reverse=True)
@@ -360,6 +463,12 @@ def ensure_default_project() -> Path:
             if proj["name"] == "quick-test":
                 return PROJECTS_DIR / "quick-test"
         return PROJECTS_DIR / projects[0]["name"]
+
+    if storage_state() == "slow":
+        # Some folder is still stalled: creating a project now could block on
+        # the same drive. The next listing (or the projects page) retries.
+        log.warning("project storage slow, default project check deferred")
+        return PROJECTS_DIR / "quick-test"
 
     # No readable project: create quick-test. If quick-test is already there
     # (its siblings could not be read), reuse it instead of failing startup.
