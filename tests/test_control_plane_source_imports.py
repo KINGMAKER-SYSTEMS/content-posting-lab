@@ -614,3 +614,71 @@ def test_failed_source_import_removes_its_partial_job_directory(lab, monkeypatch
     stored = cp._load_jobs()["jobs"][created["jobId"]]
     assert stored["status"] == "failed"
     assert not root.exists()
+
+
+def test_a_new_sourced_engine_takes_source_links_and_keeps_its_engine(
+    lab, monkeypatch, tmp_path,
+):
+    """An engine added to the engines file on the source_dna_recut executor
+    (config only) imports source links like sourced_video, and the import job
+    records the page's own engine. An engine of another family is refused."""
+    import json
+
+    from services.content_engine_registry import ENGINES_PATH, REGISTRY_PATH
+    from services.content_format_contracts import CONTRACTS_PATH
+
+    def write(name, value):
+        path = tmp_path / name
+        path.write_text(json.dumps(value, sort_keys=True, separators=(",", ":")))
+        return str(path)
+
+    engines = json.loads(ENGINES_PATH.read_text())
+    engines["engines"]["test_src"] = {
+        "label": "Test source engine", "materialSource": "source_library",
+        "executorKind": "source_dna_recut",
+    }
+    monkeypatch.setenv("CONTENT_LAB_CONTENT_ENGINES", write("engines.json", engines))
+    contracts = json.loads(CONTRACTS_PATH.read_text())
+    contract = contracts["contracts"]["pov-night-core"]
+    contract["contentEngine"] = "test_src"
+    monkeypatch.setenv("CONTENT_LAB_FORMAT_CONTRACTS", write("contracts.json", contracts))
+    registry_file = json.loads(REGISTRY_PATH.read_text())
+    profile = registry_file["profiles"]["pov-night-core"]
+    profile["contentEngine"] = "test_src"
+    profile["formatContractVersion"] = "sha256:" + hashlib.sha256(
+        json.dumps(contract, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
+    monkeypatch.setenv("CONTENT_LAB_ENGINE_REGISTRY", write("registry.json", registry_file))
+
+    client, _, _, started = lab
+    intent, _ = master_pages(
+        PAGE_ID, handle="night.walks", content_niche="POV — Night Core",
+        content_engine="test_src", vault_url="https://shipstream.test/vault/night.walks",
+    )
+    intent["notionPageId"] = "notion-night-walks"
+    revision = intent_hash(intent)
+    bind_current_intent(monkeypatch, cp, intent, revision)
+
+    response = client.post(
+        "/api/control-plane/v1/source-imports", headers=HEADERS, json=_body(intent, revision),
+    )
+    assert response.status_code == 200, response.text
+    job = cp._load_jobs()["jobs"][response.json()["jobId"]]
+    assert job["engine"] == "test_src"
+    assert started == [job["jobId"]]
+
+    # A page on an engine outside the source family is still refused.
+    other, _ = master_pages(
+        PAGE_ID, handle="night.walks", content_niche="POV — Night Core",
+        content_engine="ai_video", vault_url="https://shipstream.test/vault/night.walks",
+    )
+    other["notionPageId"] = "notion-night-walks"
+    other_revision = intent_hash(other)
+    bind_current_intent(monkeypatch, cp, other, other_revision)
+    refused = client.post(
+        "/api/control-plane/v1/source-imports",
+        headers={**HEADERS, "Idempotency-Key": "source:intake:night-walks:other"},
+        json=_body(other, other_revision),
+    )
+    assert refused.status_code == 409
+    assert "not a sourced engine" in refused.json()["detail"]

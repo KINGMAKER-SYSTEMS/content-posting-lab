@@ -56,7 +56,8 @@ EXECUTOR_PATH = CONTRACTS_PATH.parent / "executors" / "pool-photo-carousel.v1.js
 LISTED = "acct:carousel-listed"
 UNLISTED = "acct:carousel-unlisted"
 HANDLES = {LISTED: "carousel.listed", UNLISTED: "carousel.unlisted"}
-WORKER_SRC = Path(__file__).resolve().parent / "fixtures/worker-live-a963a12d/src"
+# The Worker at rpa main 2e76eb28, which accepts the engine list (rpa#1562, B9).
+WORKER_SRC = Path(__file__).resolve().parent / "fixtures/worker-main-2e76eb28/src"
 DIMENSIONS = {
     "subject", "setting", "shotGrammar", "lighting", "motion", "duration",
     "textPolicy", "negativeRules", "referenceExamples",
@@ -232,6 +233,36 @@ def _worker_accepts(tmp_path, kind, payload):
     assert accepted, output
 
 
+def _worker_loads_format_authority(tmp_path, payload):
+    """Feed the response to the Worker's ``loadFormatAuthority``, which checks
+    the engine list against ``contentEnginesVersion`` and every format's engine."""
+    _require_node_or_skip()
+    work = Path(tempfile.mkdtemp(prefix="worker-authority-", dir=tmp_path))
+    shutil.copytree(WORKER_SRC, work / "src")
+    (work / "payload.json").write_text(
+        json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False),
+        encoding="utf-8",
+    )
+    script = (
+        "import { readFileSync } from 'node:fs';"
+        "const mod = await import(process.argv[1]);"
+        "const payload = JSON.parse(readFileSync(process.argv[2], 'utf8'));"
+        "try { const a = await mod.loadFormatAuthority({ getFormatContracts: async () => payload });"
+        " if (a.engines === null) throw new Error('engine list not served');"
+        " console.log('ACCEPTED ' + a.contentEnginesVersion); }"
+        " catch (error) { console.error(`REJECTED ${error?.code} - ${error?.message}`);"
+        " process.exitCode = 1; }"
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script,
+         str(work / "src/scheduler/formatAuthority.js"), str(work / "payload.json")],
+        capture_output=True, text=True,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert f"ACCEPTED {payload['contentEnginesVersion']}" in result.stdout, output
+
+
 # ── 1. Both registries load it and the format-contracts read lists it ────────
 def test_both_registries_load_the_format_and_the_profile_binds_the_contract_hash():
     contracts, _ = load_format_contracts()
@@ -338,7 +369,11 @@ def test_format_contracts_read_lists_it_complete_and_commissioned(monkeypatch, t
     # One bad entry fails this read for every format, so the whole response is
     # checked against the Worker's own validator. A photo asset type is what
     # that validator refuses, which is why the carrier clip is declared.
+    # The unmodified response, engine list included: the pinned Worker's
+    # envelope validator accepts it and its format authority recomputes the
+    # engine-list hash.
     _worker_accepts(tmp_path, "formatContracts", payload)
+    _worker_loads_format_authority(tmp_path, payload)
     photo = json.loads(json.dumps(payload))
     next(r for r in photo["formats"] if r["formatSlug"] == FORMAT)["assetType"] = "image/jpeg"
     accepted, output = _worker_verdict(tmp_path, "formatContracts", photo)

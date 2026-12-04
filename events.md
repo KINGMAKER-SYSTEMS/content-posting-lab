@@ -2624,3 +2624,21 @@ run: content-posting-lab-544-71f68b attempt 1
 `services/notion.py` `fetch_campaigns_with_sounds()` now lists the campaigns database's data sources (shared `services.notion_pages._data_source_ids`, which takes an optional database id and headers), keeps only sources whose `TikTok Sound Link` property is a url column, and queries each with `POST /data_sources/{id}/query` under Notion-Version 2025-09-03. Filter, pagination and parsing are unchanged. No matching source or any failed read raises; no empty or partial list is returned. Page writes are unchanged.
 
 Verification: `python3 -m pytest -q tests/test_notion_sounds_data_sources.py tests/test_notion_pages_data_sources.py` — 9 passed. No live Notion calls. Full suite not run.
+## 2026-12-04 — Factory #430 B9 review fixes: Worker consumer pin, sourced-family source intake
+
+agent: ocean-claude (Ocean claude-code/claude-sonnet-5-5) on local
+worktree: studio/b9-one-engine-list
+run: content-posting-lab-430-d439f7 attempt 4
+
+`tests/test_artist_carousel_format.py` now checks the unmodified
+`/v1/format-contracts` response, engine list included, against a new vendored
+Worker closure `tests/fixtures/worker-main-2e76eb28/` (rotational-posting-agent
+main 2e76eb28, which has rpa#1562 and accepts `contentEnginesVersion` /
+`engines`), and runs that Worker's `loadFormatAuthority` to recompute the
+engine-list hash. The older `worker-live-a963a12d` pin stays for the
+dossier-ingredients test. Source-link intake admits any engine in the sourced
+family instead of only `sourced_video` and keeps the page's engine on the
+import job.
+
+Verification: `pytest -q tests/test_artist_carousel_format.py tests/test_control_plane_source_imports.py tests/test_content_engines.py tests/test_agent_guide_docs.py`. No dependency changes. Full suite not run.
+_________________________________________________________________________________

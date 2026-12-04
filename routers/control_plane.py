@@ -75,12 +75,14 @@ from services.control_plane_inventory import (
     _curated_used_windows,
     _dossier_source_recipe,
     _FINISHED_CLIP_FORMATS,
+    _GENERATED_ENGINES,
     _generated_capability_quantity,
     _generation_related_jobs_view,
     _generic_clean_video_reserved_media,
     _photo_jobs_paused,
     _POOL_ONLY_FORMATS,
     _SLIDESHOW_ENGINES,
+    _SOURCED_ENGINES,
     _slideshow_unavailable_signatures,
     _source_dna_cut_ledger,
 )
@@ -502,7 +504,7 @@ def capabilities(
             "maxQuantity": 0 if bootstrap_pool_supplied else bootstrap.max_quantity,
             **({"zeroReason": POOL_SUPPLIED} if bootstrap_pool_supplied else {}),
             **({"sourceIdentities": completed_import_identities}
-               if bootstrap.content_engine == "sourced_video" and completed_import_identities
+               if bootstrap.content_engine in _SOURCED_ENGINES and completed_import_identities
                else {}),
         })
     # Sourced-video capacity is consumable inventory, not a static executor
@@ -530,7 +532,7 @@ def capabilities(
             str(publication.get("recipeId")).removesuffix(":master") in _POOL_ONLY_FORMATS
             or (
                 (publication_engine in _SLIDESHOW_ENGINES
-                 or publication_engine == "sourced_video")
+                 or publication_engine in _SOURCED_ENGINES)
                 and is_pool_supplied(page_id)
                 and _pool_supplied_recipe_without_library(publication)
             )
@@ -542,7 +544,7 @@ def capabilities(
             source_recipe = None
             slideshow_recipe = None
         else:
-            if publication_engine == "ai_video":
+            if publication_engine in _GENERATED_ENGINES:
                 generation_recipe, generation_unavailable_reason = (
                     resolve_generation_recipe_with_reason(publication)
                 )
@@ -552,7 +554,7 @@ def capabilities(
             source_refusal_reasons: list[str] = []
             source_recipe = (
                 _dossier_source_recipe(publication, source_refusal_reasons)
-                if publication_engine == "sourced_video"
+                if publication_engine in _SOURCED_ENGINES
                 else None
             )
             slideshow_recipe = (

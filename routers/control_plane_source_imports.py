@@ -26,7 +26,7 @@ from services import (
     page_source_library,
     source_import_layout,
 )
-from services.content_engine_registry import load_engine_registry
+from services.content_engine_registry import engine_family, load_engine_registry
 from services.content_format_contracts import load_format_contracts
 from services.control_plane_job_media import (
     _generated_manifest,
@@ -451,8 +451,11 @@ async def create_source_import(
         body.get("masterPages"), body.get("masterPagesHash"),
         expected_page_id=page_id,
     )
-    if master_pages is None or master_pages.get("contentEngine") != "sourced_video":
-        raise HTTPException(status_code=409, detail="source import Master Pages intent is missing, stale, or not sourced_video")
+    # Any engine in the source family (a source_dna_recut executor reading
+    # source_library material) takes source links, not only sourced_video.
+    if master_pages is None or engine_family(master_pages.get("contentEngine")) != "sourced":
+        raise HTTPException(status_code=409, detail="source import Master Pages intent is missing, stale, or not a sourced engine")
+    content_engine = master_pages["contentEngine"]
     current_master_pages = _current_master_pages_intent(page_id, master_pages)
     if current_master_pages is None or current_master_pages != (
         master_pages, body["masterPagesHash"],
@@ -466,7 +469,7 @@ async def create_source_import(
         contract is None
         or contract.definition_status != "complete"
         or contract.content_niche != master_pages.get("contentNiche")
-        or contract.content_engine != "sourced_video"
+        or contract.content_engine != content_engine
         or contract.material_source != "source_library"
         or contract.asset_type != "video/mp4"
         or profile is None
@@ -590,7 +593,7 @@ async def create_source_import(
                 "sourceImportRequestHash": fingerprint,
                 "pageId": page_id,
                 "lane": x_rt_lane,
-                "engine": "sourced_video",
+                "engine": content_engine,
                 "format": format_slug,
                 "sourceUrl": source_url,
                 "sourceKind": "page_source_import",

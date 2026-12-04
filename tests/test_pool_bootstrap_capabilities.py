@@ -62,6 +62,7 @@ class BootstrapBoundary(unittest.TestCase):
                  _SLIDESHOW_ENGINES=frozenset({"sourced_slideshow", "lyrics_slideshows", "sourced_image"}),
                  _FINISHED_CLIP_FORMATS=frozenset({"outfit-faceless", "flower-morph", "glass-architecture"}),
                  _POOL_ONLY_FORMATS=frozenset({"artist-carousel"}),
+                 _GENERATED_ENGINES=frozenset({"ai_video"}), _SOURCED_ENGINES=frozenset({"sourced_video"}),
                  is_pool_supplied=pool.is_pool_supplied,
                  typed_recipe_spec=lambda p: p,
                  POOL_SUPPLIED="pool_supplied", MAX_CAPABILITIES=100,
