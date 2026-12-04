@@ -1,8 +1,9 @@
 # Crop review run evidence
 
 Run scripts start in the lane folder (the parent of `repo/`) and use its `.venv`.
-`environment.txt` records the first draft/base/auth commit IDs, installed versions
-and final production/test source hashes. `REPORT.md` at the repo root records
+`environment-before-round2.txt` is the historical environment snapshot; its
+head is the first draft, not the final delivered revision. The final round-2
+head manifest is published in PR #548 after the last commit. `REPORT.md` at the repo root records
 exact commands, counts, sequencing and limits. No live client media is included.
 
 `red-review.log` is the initial nine review tests failing the first draft before
@@ -23,6 +24,6 @@ mutants were deleted after verification. Recreate scratch on the lane's external
 drive before rerunning. Full combined #179, posting and operator checks remain
 required as described in REPORT.md.
 
-Failure logs are stored as `.log.gz` to preserve their original bytes (including
-pytest traceback whitespace). Use `gzip -dc <file.log.gz>` to read them. Passing
-run logs remain plain text. Original lane logs are retained too.
+Failure logs retain `.log.gz` archives plus exact decompressed `.log` siblings
+for readable review diffs. Passing logs remain plain text. The empty historical
+import.log was removed in round 2; it was not proof of a command result.

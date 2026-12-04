@@ -26,7 +26,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from services.post_render import (
-    PageCrop, EDITABLE_CROP_PAGES, GOOD_BOY_CLIENT_ID, RenderTools, _run, _file_hash,
+    PageCrop, EDITABLE_CROP_PAGES, GOOD_BOY_CLIENT_ID, good_boy_crop_enabled, RenderTools, _run, _file_hash,
     Hash, Identity, MAX_SOURCE_BYTES, MAX_FINAL_BYTES, MAX_OVERLAY_BYTES, MAX_QA_BYTES,
     PostRenderError, PostRenderRequest, RenderedPost, VaultPoolOrigin, render_post, sha256, source_visual_matches, _caption_delivery,
     BURNED_REFUSED_MARKER, BURNED_REFUSED_SCHEMA, IN_APP_FALLBACK_CLEAN_ONLY_CODES,
@@ -557,7 +557,13 @@ class PostRenderJobs:
                 if saved.get("page_id") in EDITABLE_CROP_PAGES:
                     db.execute("UPDATE jobs SET crop_page_id=? WHERE id=?", (saved["page_id"], row["id"]))
                 if saved.get("crop") is not None:
-                    crop = PageCrop.model_validate(saved["crop"])
+                    try:
+                        crop = PageCrop.model_validate(saved["crop"])
+                        if saved.get("page_id") not in EDITABLE_CROP_PAGES:
+                            raise ValueError("crop page is not editable")
+                    except (ValueError, TypeError, RecursionError):
+                        log.warning("post render crop backfill skipped invalid crop job=%s", row["id"])
+                        continue
                     db.execute("UPDATE jobs SET crop_json=?,crop_page_id=? WHERE id=?",
                                (json.dumps(crop.model_dump(), sort_keys=True), saved["page_id"], row["id"]))
             db.execute(
@@ -748,6 +754,8 @@ class PostRenderJobs:
         Revisions increase even when zoom returns to a previous value. This is a
         Lab delivery fence, not authority to install a final into a planned post.
         """
+        if not good_boy_crop_enabled():
+            raise RenderJobError("crop_disabled")
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             return self._set_crop_target(db, page_id, crop)
@@ -760,7 +768,9 @@ class PostRenderJobs:
                 return self._crop_current(row, connection)
         target = db.execute("SELECT crop_json FROM crop_targets WHERE page_id=?", (row["crop_page_id"],)).fetchone()
         if row["crop_json"] is None:
-            return target is None  # legacy neutral jobs lose delivery authority after opt-in
+            # Old pool renders used the full source frame. A centered zoom-1
+            # target is the same framing, regardless of its newer revision.
+            return target is None or PageCrop.model_validate_json(target["crop_json"]).zoom == 1
         return target is not None and target["crop_json"] == row["crop_json"]
 
     def enqueue(self, submission: RenderJobSubmission, key: str) -> dict:
@@ -770,6 +780,8 @@ class PostRenderJobs:
         payload = submission_json(submission)
         request_hash = sha256(payload.encode())
         request, now = submission.request, self.clock_ms()
+        if request.crop is not None and not good_boy_crop_enabled():
+            raise RenderJobError("crop_disabled")
         if request.created_at_ms > now:
             raise RenderJobError("request_future_dated")
         job_id = "render_" + sha256((request.slot_id + "\0" + request.slot_payload_sha256).encode())[:32]
@@ -782,7 +794,7 @@ class PostRenderJobs:
             if ((existing_key and existing_key["request_hash"] != request_hash)
                     or (existing and existing["request_hash"] != request_hash)):
                 raise RenderJobError("idempotency_conflict")
-            if not existing and request.page_id in EDITABLE_CROP_PAGES and request.crop is None:
+            if good_boy_crop_enabled() and not existing and request.page_id in EDITABLE_CROP_PAGES and request.crop is None:
                 raise RenderJobError("crop_metadata_required")
             if request.crop is not None:
                 target = db.execute("SELECT crop_json FROM crop_targets WHERE page_id=?", (request.page_id,)).fetchone()
@@ -817,6 +829,9 @@ class PostRenderJobs:
                 db.execute("UPDATE jobs SET state='queued',attempt_id=NULL,attempts=0,available_at_ms=?,updated_at_ms=?,error_code=NULL,receipt_sha256=NULL,planned_at_ms=? WHERE id=?",
                            (now, now, planned_at_ms, job_id))
             if request.page_id in EDITABLE_CROP_PAGES:
+                # Keep legacy jobs fenceable if the release gate opens without
+                # restarting the process (and rerunning the startup backfill).
+                db.execute("UPDATE jobs SET crop_page_id=? WHERE id=?", (request.page_id, job_id))
                 db.execute("INSERT OR IGNORE INTO crop_image_orders(job_id) VALUES(?)", (job_id,))
             if request.crop is not None:
                 db.execute("UPDATE jobs SET crop_json=?,crop_page_id=? WHERE id=?",
@@ -1999,7 +2014,7 @@ class PostRenderJobs:
         The per-page lock prevents concurrent workers publishing an older source over
         a newer one. mtime stores the server-assigned SQLite insertion sequence; publication is durable.
         """
-        if request.page_id not in EDITABLE_CROP_PAGES:
+        if not good_boy_crop_enabled() or request.page_id not in EDITABLE_CROP_PAGES:
             return
         actual, _ = _file_hash(source, MAX_SOURCE_BYTES)
         if actual != request.source_sha256:
@@ -2014,11 +2029,12 @@ class PostRenderJobs:
                     return
                 temporary = directory / f"{request.page_id}.tmp.jpg"
                 try:
-                    _run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y",
+                    tools = RenderTools()
+                    _run([tools.ffmpeg, "-nostdin", "-v", "error", "-xerror", "-y",
                           "-protocol_whitelist", "file,pipe", "-noautorotate", "-f", "mov", "-i", str(source),
                           "-vf", "scale=-2:720:force_original_aspect_ratio=decrease,setsar=1",
                           "-frames:v", "1", "-q:v", "4", "-update", "1", str(temporary)],
-                         RenderTools(), output_file=temporary, output_limit=MAX_QA_BYTES)
+                         tools, output_file=temporary, output_limit=MAX_QA_BYTES)
                     from PIL import Image
                     with Image.open(temporary) as frame:
                         frame.load()
@@ -2085,7 +2101,7 @@ class PostRenderJobs:
                 renderer_kwargs["allow_pool_supplied_without_provenance"] = True
                 if submission.source_origin is not None:
                     renderer_kwargs["source_origin"] = submission.source_origin
-            if request.page_id in EDITABLE_CROP_PAGES:
+            if good_boy_crop_enabled() and request.page_id in EDITABLE_CROP_PAGES:
                 try:
                     with self._db() as db:
                         # Legacy jobs acquire an order once; retries/restarts retain it.

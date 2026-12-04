@@ -239,3 +239,8 @@ def test_new_neutral_editable_job_requires_crop_metadata(tmp_path):
     body = submission(page_id=PAGES[0])
     with pytest.raises(jobs.RenderJobError, match='crop_metadata_required'):
         store_at(tmp_path / 'jobs').enqueue(body, 'missing-crop-record')
+
+
+@pytest.fixture(autouse=True)
+def crop_release_enabled(monkeypatch):
+    monkeypatch.setenv('CONTENT_LAB_GOOD_BOY_CROP_ENABLED', '1')

@@ -13,7 +13,7 @@ from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse
 
 from routers.control_plane_recipes import require_control_plane_bearer
-from services.post_render import PageCrop, source_duration_repair_enabled
+from services.post_render import PageCrop, good_boy_crop_enabled, source_duration_repair_enabled
 from services.post_render_jobs import PostRenderJobs, RenderJobError, RenderJobSubmission
 from services.post_render_timed import TimedPostRenderRequest
 from services.slot_source_regeneration import SourceAckRequest, SourceRegenerationRequest
@@ -251,6 +251,8 @@ def crop_image(client_id: str, page_id: str):
 
 
 def _crop_identity(token, client_id, page_id):
+    if not good_boy_crop_enabled():
+        raise HTTPException(503, "Good Boy crop is disabled")
     # Separate scoped service identities: the shared Worker bearer alone grants
     # no tenant membership. Never accept client/page claims from URL or headers.
     try:

@@ -132,6 +132,11 @@ EDITABLE_CROP_PAGES = frozenset({
 })
 
 
+def good_boy_crop_enabled() -> bool:
+    """Operator release gate; enable only after companion work and real proofs."""
+    return os.getenv("CONTENT_LAB_GOOD_BOY_CROP_ENABLED", "") == "1"
+
+
 class PageCrop(BaseModel):
     """The framing and page revision that this final was requested for."""
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
@@ -992,7 +997,7 @@ def source_visual_matches(request: PostRenderRequest, *,
     list, or the Worker's ``source_origin`` attests this exact clip.
     """
     if request.source_visual_treatment_json is None:
-        if (request.page_id in EDITABLE_CROP_PAGES
+        if (good_boy_crop_enabled() and request.page_id in EDITABLE_CROP_PAGES
                 and normalized_visual_treatment(json.loads(request.render_treatment_json))["clipCrop"]
                 != {"zoom": 1.0, "focusX": 0.5, "focusY": 0.5}):
             return False  # the source bytes do not yet have this crop
@@ -1024,11 +1029,13 @@ def _render_post_single(source_path: Path, output_directory: Path, request: Post
     phone types it in TikTok); its receipt says caption_delivery "in_app".
     """
     request = PostRenderRequest.model_validate(request.model_dump(by_alias=True))
+    if request.crop is not None and not good_boy_crop_enabled():
+        raise PostRenderError("crop_disabled", "Good Boy crop is disabled")
     pool_authorized = (allow_pool_supplied_without_provenance
                        and request.source_visual_treatment_json is None
                        and (is_pool_supplied(request.page_id) or pool_origin_attests(source_origin, request)))
     crop = request.crop.model_dump(exclude={"page_revision"}) if request.crop is not None else None
-    if (pool_authorized and request.page_id in EDITABLE_CROP_PAGES and crop is None
+    if (good_boy_crop_enabled() and pool_authorized and request.page_id in EDITABLE_CROP_PAGES and crop is None
             and normalized_visual_treatment(json.loads(request.render_treatment_json))["clipCrop"]
             != {"zoom": 1.0, "focusX": 0.5, "focusY": 0.5}):
         raise PostRenderError("crop_metadata_required", "non-default pool crop needs zoom and page revision")

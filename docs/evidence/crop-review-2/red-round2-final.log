@@ -1,0 +1,829 @@
+/Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+FFFFFFFFFFFF                                                             [100%]
+=================================== FAILURES ===================================
+__________ test_corrupt_crop_backfill_skips_logs_and_continues[bad0] ___________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-round2-final/test_corrupt_crop_backfill_ski0')
+caplog = <_pytest.logging.LogCaptureFixture object at 0x10d614050>
+bad = {'zoom': 4}
+
+    @pytest.mark.parametrize('bad', [{'zoom': 4}, [], 'broken', {'zoom': 2, 'focusX': 0.5}])
+    def test_corrupt_crop_backfill_skips_logs_and_continues(tmp_path, caplog, bad):
+        store = jobs.PostRenderJobs(tmp_path / 'jobs', clock_ms=lambda: NOW)
+        first = store.enqueue(submission(slot_id='slot:bad'), 'bad-legacy-key')
+        second = store.enqueue(submission(slot_id='slot:good'), 'good-legacy-key')
+        for job, crop in ((first, bad), (second, CROP)):
+            saved = json.loads(store._row(job['id'])['submission_json'])
+            saved['request'].update(page_id=PAGES[0], crop=crop)
+            with store._db() as db:
+                db.execute('UPDATE jobs SET submission_json=? WHERE id=?', (json.dumps(saved), job['id']))
+>       reopened = jobs.PostRenderJobs(store.root)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_crop_round2.py:44: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <services.post_render_jobs.PostRenderJobs object at 0x10d492fd0>
+root = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-round2-final/test_corrupt_crop_backfill_ski0/jobs')
+fetcher = None, renderer = <function render_prepared_post at 0x10c7e6fb0>
+clock_ms = <function PostRenderJobs.<lambda> at 0x10c853690>
+confirm_final = <function confirm_admitted_final at 0x10c852b90>
+source_regenerator = None, source_loop = None
+
+    def __init__(self, root: Path, *, fetcher: Callable | None = None, renderer: Callable = render_prepared_post,
+                 clock_ms: Callable[[], int] = lambda: time.time_ns() // 1_000_000,
+                 confirm_final: Callable[[str, int], bool | None] = confirm_admitted_final,
+                 source_regenerator: Callable | None = None,
+                 source_loop=None):
+        if not root.is_absolute():
+            raise RenderJobError("job_root_must_be_absolute")
+        self.root, self.renderer, self.clock_ms = root, renderer, clock_ms
+        self.confirm_final = confirm_final
+        # The source-repair lane renders the original registered master, never
+        # the already treated prepared source, so it is a separate renderer.
+        self.source_regenerator = source_regenerator or slot_source.regenerate
+        self.source_loop = source_loop
+        self._age_out_lock = threading.Lock()
+        self._next_age_out_ms = 0
+        self._last_age_out_ms = -AGE_OUT_INTERVAL_MS["floor"]
+        self._age_out_thread: threading.Thread | None = None
+        self.worker_count = _worker_count()
+        self.fetcher = fetcher or (lambda request, path: fetch_source(request, path, SourceSettings.from_environment()))
+        for directory in (root, root / "locks", root / "attempts"):
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._stop = threading.Event()
+        self._threads = []
+        with self._db() as db:
+            db.executescript("""
+                PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+                CREATE TABLE IF NOT EXISTS crop_image_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT UNIQUE NOT NULL);
+                CREATE TABLE IF NOT EXISTS crop_targets (page_id TEXT PRIMARY KEY, crop_json TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY, slot_id TEXT NOT NULL, slot_hash TEXT NOT NULL,
+                    request_hash TEXT NOT NULL, submission_json TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('queued','running','succeeded','failed','regeneration_needed')),
+                    attempt_id TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+                    available_at_ms INTEGER NOT NULL, created_at_ms INTEGER NOT NULL,
+                    updated_at_ms INTEGER NOT NULL, error_code TEXT, receipt_sha256 TEXT,
+                    planned_at_ms INTEGER,
+                    acknowledged_at_ms INTEGER,
+                    retired_at_ms INTEGER,
+                    final_sha256 TEXT,
+                    qa_frame_sha256 TEXT,
+                    final_byte_length INTEGER,
+                    output_authority_json TEXT,
+                    age_out_checked_at_ms INTEGER,
+                    UNIQUE(slot_id,slot_hash));
+                CREATE TABLE IF NOT EXISTS idempotency (
+                    key TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), request_hash TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS provenance_updates (
+                    id INTEGER PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id),
+                    old_submission_json TEXT NOT NULL, new_request_hash TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS attempts (
+                    id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id),
+                    state TEXT NOT NULL, started_at_ms INTEGER NOT NULL, ended_at_ms INTEGER, error_code TEXT);
+            """)
+            # Idempotent migration for databases created before planned_at_ms
+            # (or the retirement columns) existed.
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)").fetchall()}
+            integer_columns = (
+                "planned_at_ms", "acknowledged_at_ms", "retired_at_ms",
+                "final_byte_length", "age_out_checked_at_ms",
+            )
+            text_columns = ("final_sha256", "qa_frame_sha256", "output_authority_json", "crop_json", "crop_page_id")
+            for name in integer_columns:
+                if name not in columns:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {name} INTEGER")
+            for name in text_columns:
+                if name not in columns:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {name} TEXT")
+            for row in db.execute("SELECT id,submission_json FROM jobs WHERE crop_json IS NULL AND crop_page_id IS NULL"):
+                try:
+                    saved = json.loads(row["submission_json"])["request"]
+                    if not isinstance(saved, dict):
+                        continue
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if saved.get("page_id") in EDITABLE_CROP_PAGES:
+                    db.execute("UPDATE jobs SET crop_page_id=? WHERE id=?", (saved["page_id"], row["id"]))
+                if saved.get("crop") is not None:
+>                   crop = PageCrop.model_validate(saved["crop"])
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E                   pydantic_core._pydantic_core.ValidationError: 4 validation errors for PageCrop
+E                   zoom
+E                     Input should be less than or equal to 3 [type=less_than_equal, input_value=4, input_type=int]
+E                       For further information visit https://errors.pydantic.dev/2.14/v/less_than_equal
+E                   focusX
+E                     Field required [type=missing, input_value={'zoom': 4}, input_type=dict]
+E                       For further information visit https://errors.pydantic.dev/2.14/v/missing
+E                   focusY
+E                     Field required [type=missing, input_value={'zoom': 4}, input_type=dict]
+E                       For further information visit https://errors.pydantic.dev/2.14/v/missing
+E                   page_revision
+E                     Field required [type=missing, input_value={'zoom': 4}, input_type=dict]
+E                       For further information visit https://errors.pydantic.dev/2.14/v/missing
+
+services/post_render_jobs.py:560: ValidationError
+__________ test_corrupt_crop_backfill_skips_logs_and_continues[bad1] ___________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-round2-final/test_corrupt_crop_backfill_ski1')
+caplog = <_pytest.logging.LogCaptureFixture object at 0x10d493b10>, bad = []
+
+    @pytest.mark.parametrize('bad', [{'zoom': 4}, [], 'broken', {'zoom': 2, 'focusX': 0.5}])
+    def test_corrupt_crop_backfill_skips_logs_and_continues(tmp_path, caplog, bad):
+        store = jobs.PostRenderJobs(tmp_path / 'jobs', clock_ms=lambda: NOW)
+        first = store.enqueue(submission(slot_id='slot:bad'), 'bad-legacy-key')
+        second = store.enqueue(submission(slot_id='slot:good'), 'good-legacy-key')
+        for job, crop in ((first, bad), (second, CROP)):
+            saved = json.loads(store._row(job['id'])['submission_json'])
+            saved['request'].update(page_id=PAGES[0], crop=crop)
+            with store._db() as db:
+                db.execute('UPDATE jobs SET submission_json=? WHERE id=?', (json.dumps(saved), job['id']))
+>       reopened = jobs.PostRenderJobs(store.root)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_crop_round2.py:44: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <services.post_render_jobs.PostRenderJobs object at 0x10d5936f0>
+root = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-round2-final/test_corrupt_crop_backfill_ski1/jobs')
+fetcher = None, renderer = <function render_prepared_post at 0x10c7e6fb0>
+clock_ms = <function PostRenderJobs.<lambda> at 0x10c853690>
+confirm_final = <function confirm_admitted_final at 0x10c852b90>
+source_regenerator = None, source_loop = None
+
+    def __init__(self, root: Path, *, fetcher: Callable | None = None, renderer: Callable = render_prepared_post,
+                 clock_ms: Callable[[], int] = lambda: time.time_ns() // 1_000_000,
+                 confirm_final: Callable[[str, int], bool | None] = confirm_admitted_final,
+                 source_regenerator: Callable | None = None,
+                 source_loop=None):
+        if not root.is_absolute():
+            raise RenderJobError("job_root_must_be_absolute")
+        self.root, self.renderer, self.clock_ms = root, renderer, clock_ms
+        self.confirm_final = confirm_final
+        # The source-repair lane renders the original registered master, never
+        # the already treated prepared source, so it is a separate renderer.
+        self.source_regenerator = source_regenerator or slot_source.regenerate
+        self.source_loop = source_loop
+        self._age_out_lock = threading.Lock()
+        self._next_age_out_ms = 0
+        self._last_age_out_ms = -AGE_OUT_INTERVAL_MS["floor"]
+        self._age_out_thread: threading.Thread | None = None
+        self.worker_count = _worker_count()
+        self.fetcher = fetcher or (lambda request, path: fetch_source(request, path, SourceSettings.from_environment()))
+        for directory in (root, root / "locks", root / "attempts"):
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._stop = threading.Event()
+        self._threads = []
+        with self._db() as db:
+            db.executescript("""
+                PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+                CREATE TABLE IF NOT EXISTS crop_image_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT UNIQUE NOT NULL);
+                CREATE TABLE IF NOT EXISTS crop_targets (page_id TEXT PRIMARY KEY, crop_json TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY, slot_id TEXT NOT NULL, slot_hash TEXT NOT NULL,
+                    request_hash TEXT NOT NULL, submission_json TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('queued','running','succeeded','failed','regeneration_needed')),
+                    attempt_id TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+                    available_at_ms INTEGER NOT NULL, created_at_ms INTEGER NOT NULL,
+                    updated_at_ms INTEGER NOT NULL, error_code TEXT, receipt_sha256 TEXT,
+                    planned_at_ms INTEGER,
+                    acknowledged_at_ms INTEGER,
+                    retired_at_ms INTEGER,
+                    final_sha256 TEXT,
+                    qa_frame_sha256 TEXT,
+                    final_byte_length INTEGER,
+                    output_authority_json TEXT,
+                    age_out_checked_at_ms INTEGER,
+                    UNIQUE(slot_id,slot_hash));
+                CREATE TABLE IF NOT EXISTS idempotency (
+                    key TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), request_hash TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS provenance_updates (
+                    id INTEGER PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id),
+                    old_submission_json TEXT NOT NULL, new_request_hash TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS attempts (
+                    id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id),
+                    state TEXT NOT NULL, started_at_ms INTEGER NOT NULL, ended_at_ms INTEGER, error_code TEXT);
+            """)
+            # Idempotent migration for databases created before planned_at_ms
+            # (or the retirement columns) existed.
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)").fetchall()}
+            integer_columns = (
+                "planned_at_ms", "acknowledged_at_ms", "retired_at_ms",
+                "final_byte_length", "age_out_checked_at_ms",
+            )
+            text_columns = ("final_sha256", "qa_frame_sha256", "output_authority_json", "crop_json", "crop_page_id")
+            for name in integer_columns:
+                if name not in columns:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {name} INTEGER")
+            for name in text_columns:
+                if name not in columns:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {name} TEXT")
+            for row in db.execute("SELECT id,submission_json FROM jobs WHERE crop_json IS NULL AND crop_page_id IS NULL"):
+                try:
+                    saved = json.loads(row["submission_json"])["request"]
+                    if not isinstance(saved, dict):
+                        continue
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if saved.get("page_id") in EDITABLE_CROP_PAGES:
+                    db.execute("UPDATE jobs SET crop_page_id=? WHERE id=?", (saved["page_id"], row["id"]))
+                if saved.get("crop") is not None:
+>                   crop = PageCrop.model_validate(saved["crop"])
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E                   pydantic_core._pydantic_core.ValidationError: 1 validation error for PageCrop
+E                     Input should be a valid dictionary or instance of PageCrop [type=model_type, input_value=[], input_type=list]
+E                       For further information visit https://errors.pydantic.dev/2.14/v/model_type
+
+services/post_render_jobs.py:560: ValidationError
+_________ test_corrupt_crop_backfill_skips_logs_and_continues[broken] __________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-round2-final/test_corrupt_crop_backfill_ski2')
+caplog = <_pytest.logging.LogCaptureFixture object at 0x10d6a8690>
+bad = 'broken'
+
+    @pytest.mark.parametrize('bad', [{'zoom': 4}, [], 'broken', {'zoom': 2, 'focusX': 0.5}])
+    def test_corrupt_crop_backfill_skips_logs_and_continues(tmp_path, caplog, bad):
+        store = jobs.PostRenderJobs(tmp_path / 'jobs', clock_ms=lambda: NOW)
+        first = store.enqueue(submission(slot_id='slot:bad'), 'bad-legacy-key')
+        second = store.enqueue(submission(slot_id='slot:good'), 'good-legacy-key')
+        for job, crop in ((first, bad), (second, CROP)):
+            saved = json.loads(store._row(job['id'])['submission_json'])
+            saved['request'].update(page_id=PAGES[0], crop=crop)
+            with store._db() as db:
+                db.execute('UPDATE jobs SET submission_json=? WHERE id=?', (json.dumps(saved), job['id']))
+>       reopened = jobs.PostRenderJobs(store.root)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_crop_round2.py:44: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <services.post_render_jobs.PostRenderJobs object at 0x10d5dca70>
+root = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-round2-final/test_corrupt_crop_backfill_ski2/jobs')
+fetcher = None, renderer = <function render_prepared_post at 0x10c7e6fb0>
+clock_ms = <function PostRenderJobs.<lambda> at 0x10c853690>
+confirm_final = <function confirm_admitted_final at 0x10c852b90>
+source_regenerator = None, source_loop = None
+
+    def __init__(self, root: Path, *, fetcher: Callable | None = None, renderer: Callable = render_prepared_post,
+                 clock_ms: Callable[[], int] = lambda: time.time_ns() // 1_000_000,
+                 confirm_final: Callable[[str, int], bool | None] = confirm_admitted_final,
+                 source_regenerator: Callable | None = None,
+                 source_loop=None):
+        if not root.is_absolute():
+            raise RenderJobError("job_root_must_be_absolute")
+        self.root, self.renderer, self.clock_ms = root, renderer, clock_ms
+        self.confirm_final = confirm_final
+        # The source-repair lane renders the original registered master, never
+        # the already treated prepared source, so it is a separate renderer.
+        self.source_regenerator = source_regenerator or slot_source.regenerate
+        self.source_loop = source_loop
+        self._age_out_lock = threading.Lock()
+        self._next_age_out_ms = 0
+        self._last_age_out_ms = -AGE_OUT_INTERVAL_MS["floor"]
+        self._age_out_thread: threading.Thread | None = None
+        self.worker_count = _worker_count()
+        self.fetcher = fetcher or (lambda request, path: fetch_source(request, path, SourceSettings.from_environment()))
+        for directory in (root, root / "locks", root / "attempts"):
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._stop = threading.Event()
+        self._threads = []
+        with self._db() as db:
+            db.executescript("""
+                PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+                CREATE TABLE IF NOT EXISTS crop_image_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT UNIQUE NOT NULL);
+                CREATE TABLE IF NOT EXISTS crop_targets (page_id TEXT PRIMARY KEY, crop_json TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY, slot_id TEXT NOT NULL, slot_hash TEXT NOT NULL,
+                    request_hash TEXT NOT NULL, submission_json TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('queued','running','succeeded','failed','regeneration_needed')),
+                    attempt_id TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+                    available_at_ms INTEGER NOT NULL, created_at_ms INTEGER NOT NULL,
+                    updated_at_ms INTEGER NOT NULL, error_code TEXT, receipt_sha256 TEXT,
+                    planned_at_ms INTEGER,
+                    acknowledged_at_ms INTEGER,
+                    retired_at_ms INTEGER,
+                    final_sha256 TEXT,
+                    qa_frame_sha256 TEXT,
+                    final_byte_length INTEGER,
+                    output_authority_json TEXT,
+                    age_out_checked_at_ms INTEGER,
+                    UNIQUE(slot_id,slot_hash));
+                CREATE TABLE IF NOT EXISTS idempotency (
+                    key TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), request_hash TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS provenance_updates (
+                    id INTEGER PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id),
+                    old_submission_json TEXT NOT NULL, new_request_hash TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS attempts (
+                    id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id),
+                    state TEXT NOT NULL, started_at_ms INTEGER NOT NULL, ended_at_ms INTEGER, error_code TEXT);
+            """)
+            # Idempotent migration for databases created before planned_at_ms
+            # (or the retirement columns) existed.
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)").fetchall()}
+            integer_columns = (
+                "planned_at_ms", "acknowledged_at_ms", "retired_at_ms",
+                "final_byte_length", "age_out_checked_at_ms",
+            )
+            text_columns = ("final_sha256", "qa_frame_sha256", "output_authority_json", "crop_json", "crop_page_id")
+            for name in integer_columns:
+                if name not in columns:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {name} INTEGER")
+            for name in text_columns:
+                if name not in columns:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {name} TEXT")
+            for row in db.execute("SELECT id,submission_json FROM jobs WHERE crop_json IS NULL AND crop_page_id IS NULL"):
+                try:
+                    saved = json.loads(row["submission_json"])["request"]
+                    if not isinstance(saved, dict):
+                        continue
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if saved.get("page_id") in EDITABLE_CROP_PAGES:
+                    db.execute("UPDATE jobs SET crop_page_id=? WHERE id=?", (saved["page_id"], row["id"]))
+                if saved.get("crop") is not None:
+>                   crop = PageCrop.model_validate(saved["crop"])
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E                   pydantic_core._pydantic_core.ValidationError: 1 validation error for PageCrop
+E                     Input should be a valid dictionary or instance of PageCrop [type=model_type, input_value='broken', input_type=str]
+E                       For further information visit https://errors.pydantic.dev/2.14/v/model_type
+
+services/post_render_jobs.py:560: ValidationError
+__________ test_corrupt_crop_backfill_skips_logs_and_continues[bad3] ___________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-round2-final/test_corrupt_crop_backfill_ski3')
+caplog = <_pytest.logging.LogCaptureFixture object at 0x10d6b48a0>
+bad = {'zoom': 2, 'focusX': 0.5}
+
+    @pytest.mark.parametrize('bad', [{'zoom': 4}, [], 'broken', {'zoom': 2, 'focusX': 0.5}])
+    def test_corrupt_crop_backfill_skips_logs_and_continues(tmp_path, caplog, bad):
+        store = jobs.PostRenderJobs(tmp_path / 'jobs', clock_ms=lambda: NOW)
+        first = store.enqueue(submission(slot_id='slot:bad'), 'bad-legacy-key')
+        second = store.enqueue(submission(slot_id='slot:good'), 'good-legacy-key')
+        for job, crop in ((first, bad), (second, CROP)):
+            saved = json.loads(store._row(job['id'])['submission_json'])
+            saved['request'].update(page_id=PAGES[0], crop=crop)
+            with store._db() as db:
+                db.execute('UPDATE jobs SET submission_json=? WHERE id=?', (json.dumps(saved), job['id']))
+>       reopened = jobs.PostRenderJobs(store.root)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_crop_round2.py:44: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <services.post_render_jobs.PostRenderJobs object at 0x10d6b8c00>
+root = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-round2-final/test_corrupt_crop_backfill_ski3/jobs')
+fetcher = None, renderer = <function render_prepared_post at 0x10c7e6fb0>
+clock_ms = <function PostRenderJobs.<lambda> at 0x10c853690>
+confirm_final = <function confirm_admitted_final at 0x10c852b90>
+source_regenerator = None, source_loop = None
+
+    def __init__(self, root: Path, *, fetcher: Callable | None = None, renderer: Callable = render_prepared_post,
+                 clock_ms: Callable[[], int] = lambda: time.time_ns() // 1_000_000,
+                 confirm_final: Callable[[str, int], bool | None] = confirm_admitted_final,
+                 source_regenerator: Callable | None = None,
+                 source_loop=None):
+        if not root.is_absolute():
+            raise RenderJobError("job_root_must_be_absolute")
+        self.root, self.renderer, self.clock_ms = root, renderer, clock_ms
+        self.confirm_final = confirm_final
+        # The source-repair lane renders the original registered master, never
+        # the already treated prepared source, so it is a separate renderer.
+        self.source_regenerator = source_regenerator or slot_source.regenerate
+        self.source_loop = source_loop
+        self._age_out_lock = threading.Lock()
+        self._next_age_out_ms = 0
+        self._last_age_out_ms = -AGE_OUT_INTERVAL_MS["floor"]
+        self._age_out_thread: threading.Thread | None = None
+        self.worker_count = _worker_count()
+        self.fetcher = fetcher or (lambda request, path: fetch_source(request, path, SourceSettings.from_environment()))
+        for directory in (root, root / "locks", root / "attempts"):
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._stop = threading.Event()
+        self._threads = []
+        with self._db() as db:
+            db.executescript("""
+                PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+                CREATE TABLE IF NOT EXISTS crop_image_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT UNIQUE NOT NULL);
+                CREATE TABLE IF NOT EXISTS crop_targets (page_id TEXT PRIMARY KEY, crop_json TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY, slot_id TEXT NOT NULL, slot_hash TEXT NOT NULL,
+                    request_hash TEXT NOT NULL, submission_json TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('queued','running','succeeded','failed','regeneration_needed')),
+                    attempt_id TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+                    available_at_ms INTEGER NOT NULL, created_at_ms INTEGER NOT NULL,
+                    updated_at_ms INTEGER NOT NULL, error_code TEXT, receipt_sha256 TEXT,
+                    planned_at_ms INTEGER,
+                    acknowledged_at_ms INTEGER,
+                    retired_at_ms INTEGER,
+                    final_sha256 TEXT,
+                    qa_frame_sha256 TEXT,
+                    final_byte_length INTEGER,
+                    output_authority_json TEXT,
+                    age_out_checked_at_ms INTEGER,
+                    UNIQUE(slot_id,slot_hash));
+                CREATE TABLE IF NOT EXISTS idempotency (
+                    key TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), request_hash TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS provenance_updates (
+                    id INTEGER PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id),
+                    old_submission_json TEXT NOT NULL, new_request_hash TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS attempts (
+                    id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id),
+                    state TEXT NOT NULL, started_at_ms INTEGER NOT NULL, ended_at_ms INTEGER, error_code TEXT);
+            """)
+            # Idempotent migration for databases created before planned_at_ms
+            # (or the retirement columns) existed.
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)").fetchall()}
+            integer_columns = (
+                "planned_at_ms", "acknowledged_at_ms", "retired_at_ms",
+                "final_byte_length", "age_out_checked_at_ms",
+            )
+            text_columns = ("final_sha256", "qa_frame_sha256", "output_authority_json", "crop_json", "crop_page_id")
+            for name in integer_columns:
+                if name not in columns:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {name} INTEGER")
+            for name in text_columns:
+                if name not in columns:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {name} TEXT")
+            for row in db.execute("SELECT id,submission_json FROM jobs WHERE crop_json IS NULL AND crop_page_id IS NULL"):
+                try:
+                    saved = json.loads(row["submission_json"])["request"]
+                    if not isinstance(saved, dict):
+                        continue
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if saved.get("page_id") in EDITABLE_CROP_PAGES:
+                    db.execute("UPDATE jobs SET crop_page_id=? WHERE id=?", (saved["page_id"], row["id"]))
+                if saved.get("crop") is not None:
+>                   crop = PageCrop.model_validate(saved["crop"])
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E                   pydantic_core._pydantic_core.ValidationError: 2 validation errors for PageCrop
+E                   focusY
+E                     Field required [type=missing, input_value={'zoom': 2, 'focusX': 0.5}, input_type=dict]
+E                       For further information visit https://errors.pydantic.dev/2.14/v/missing
+E                   page_revision
+E                     Field required [type=missing, input_value={'zoom': 2, 'focusX': 0.5}, input_type=dict]
+E                       For further information visit https://errors.pydantic.dev/2.14/v/missing
+
+services/post_render_jobs.py:560: ValidationError
+________ test_neutral_legacy_final_remains_available_for_neutral_target ________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-round2-final/test_neutral_legacy_final_rema0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10d587bd0>
+
+    def test_neutral_legacy_final_remains_available_for_neutral_target(tmp_path, monkeypatch):
+        store = jobs.PostRenderJobs(tmp_path / 'jobs', renderer=fake_render,
+            clock_ms=lambda: NOW, fetcher=lambda req, path: path.write_bytes(b'source'))
+        # Seed a pre-switch durable row without passing today's enqueue rules.
+        queued = store.enqueue(submission(), 'legacy-neutral-key')
+        legacy = legacy_submission()
+        raw = jobs.submission_json(legacy)
+        with store._db() as db:
+            db.execute('UPDATE jobs SET submission_json=?,request_hash=?,slot_hash=?,crop_page_id=? WHERE id=?',
+                (raw, render.sha256(raw.encode()), legacy.request.slot_payload_sha256, PAGES[0], queued['id']))
+        monkeypatch.setattr(store, 'save_crop_image', lambda *a, **k: None)
+        assert store.run_one()
+        assert store.status(queued['id'])['state'] == 'succeeded'
+        final = store.artifact(queued['id'], 'final').read_bytes()
+        reopened = jobs.PostRenderJobs(store.root)
+        reopened.set_crop_target(PAGES[0], render.PageCrop(**dict(CROP, zoom=1, page_revision=9)))
+>       assert reopened.status(queued['id'])['state'] == 'succeeded'
+E       AssertionError: assert 'kept_aside' == 'succeeded'
+E         
+E         - succeeded
+E         + kept_aside
+
+tests/test_crop_round2.py:70: AssertionError
+_____________________ test_still_uses_render_tools_binary ______________________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-round2-final/test_still_uses_render_tools_b0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10d5c2950>
+
+    def test_still_uses_render_tools_binary(tmp_path, monkeypatch):
+        tools = render.RenderTools(ffmpeg='/lane-tools/ffmpeg')
+        monkeypatch.setattr(jobs, 'RenderTools', lambda: tools)
+        seen = []
+        def run(args, actual_tools, *, output_file, **kwargs):
+            seen.append((args[0], actual_tools))
+            Image.new('RGB', (400, 720), 'red').save(output_file)
+        monkeypatch.setattr(jobs, '_run', run)
+        source = tmp_path / 'source.mp4'
+        source.write_bytes(b'source')
+        store = jobs.PostRenderJobs(tmp_path / 'jobs')
+        store.save_crop_image(source, crop_request(source_sha256=render.sha256(source.read_bytes())), accepted_order=1)
+>       assert seen == [(tools.ffmpeg, tools)]
+E       AssertionError: assert [('ffmpeg', R...mit=1048576))] == [('/lane-tool...mit=1048576))]
+E         
+E         At index 0 diff: ('ffmpeg', RenderTools(ffmpeg='/lane-tools/ffmpeg', ffprobe='ffprobe', process_timeout_s=120, process_output_limit=1048576)) != ('/lane-tools/ffmpeg', RenderTools(ffmpeg='/lane-tools/ffmpeg', ffprobe='ffprobe', process_timeout_s=120, process_output_limit=1048576))
+E         Use -v to get more diff
+
+tests/test_crop_round2.py:90: AssertionError
+_________ test_crop_off_preserves_old_callers_and_blocks_opt_in[None] __________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-round2-final/test_crop_off_preserves_old_ca0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10d7baa50>
+value = None
+
+    @pytest.mark.parametrize('value', [None, '', '0', 'false', 'true', 'on'])
+    def test_crop_off_preserves_old_callers_and_blocks_opt_in(tmp_path, monkeypatch, value):
+        if value is None:
+            monkeypatch.delenv(FLAG)
+        else:
+            monkeypatch.setenv(FLAG, value)
+        store = jobs.PostRenderJobs(tmp_path / 'jobs', clock_ms=lambda: NOW)
+>       assert store.enqueue(legacy_submission(), 'legacy-off-key')['state'] == 'queued'
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_crop_round2.py:101: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <services.post_render_jobs.PostRenderJobs object at 0x10d745130>
+submission = RenderJobSubmission(schema_='content-lab.post-render-job.v1', request=PostRenderRequest(schema_='content-lab.post-rend...htness": 0.85, "saturation": 0.5}, "stylePreset": "treated-source-test"}}', source_provenance=None, source_origin=None)
+key = 'legacy-off-key'
+
+    def enqueue(self, submission: RenderJobSubmission, key: str) -> dict:
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{8,200}", key):
+            raise RenderJobError("invalid_idempotency_key")
+        submission = RenderJobSubmission.model_validate(submission.model_dump(by_alias=True))
+        payload = submission_json(submission)
+        request_hash = sha256(payload.encode())
+        request, now = submission.request, self.clock_ms()
+        if request.created_at_ms > now:
+            raise RenderJobError("request_future_dated")
+        job_id = "render_" + sha256((request.slot_id + "\0" + request.slot_payload_sha256).encode())[:32]
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing_key = db.execute("SELECT * FROM idempotency WHERE key=?", (key,)).fetchone()
+            existing = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if existing_key and existing_key["request_hash"] == request_hash:
+                return self.status(existing_key["job_id"])
+            if ((existing_key and existing_key["request_hash"] != request_hash)
+                    or (existing and existing["request_hash"] != request_hash)):
+                raise RenderJobError("idempotency_conflict")
+            if not existing and request.page_id in EDITABLE_CROP_PAGES and request.crop is None:
+>               raise RenderJobError("crop_metadata_required")
+E               services.post_render_jobs.RenderJobError: crop_metadata_required
+
+services/post_render_jobs.py:786: RenderJobError
+___________ test_crop_off_preserves_old_callers_and_blocks_opt_in[] ____________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-round2-final/test_crop_off_preserves_old_ca1')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10d745c70>
+value = ''
+
+    @pytest.mark.parametrize('value', [None, '', '0', 'false', 'true', 'on'])
+    def test_crop_off_preserves_old_callers_and_blocks_opt_in(tmp_path, monkeypatch, value):
+        if value is None:
+            monkeypatch.delenv(FLAG)
+        else:
+            monkeypatch.setenv(FLAG, value)
+        store = jobs.PostRenderJobs(tmp_path / 'jobs', clock_ms=lambda: NOW)
+>       assert store.enqueue(legacy_submission(), 'legacy-off-key')['state'] == 'queued'
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_crop_round2.py:101: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <services.post_render_jobs.PostRenderJobs object at 0x10d73c910>
+submission = RenderJobSubmission(schema_='content-lab.post-render-job.v1', request=PostRenderRequest(schema_='content-lab.post-rend...htness": 0.85, "saturation": 0.5}, "stylePreset": "treated-source-test"}}', source_provenance=None, source_origin=None)
+key = 'legacy-off-key'
+
+    def enqueue(self, submission: RenderJobSubmission, key: str) -> dict:
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{8,200}", key):
+            raise RenderJobError("invalid_idempotency_key")
+        submission = RenderJobSubmission.model_validate(submission.model_dump(by_alias=True))
+        payload = submission_json(submission)
+        request_hash = sha256(payload.encode())
+        request, now = submission.request, self.clock_ms()
+        if request.created_at_ms > now:
+            raise RenderJobError("request_future_dated")
+        job_id = "render_" + sha256((request.slot_id + "\0" + request.slot_payload_sha256).encode())[:32]
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing_key = db.execute("SELECT * FROM idempotency WHERE key=?", (key,)).fetchone()
+            existing = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if existing_key and existing_key["request_hash"] == request_hash:
+                return self.status(existing_key["job_id"])
+            if ((existing_key and existing_key["request_hash"] != request_hash)
+                    or (existing and existing["request_hash"] != request_hash)):
+                raise RenderJobError("idempotency_conflict")
+            if not existing and request.page_id in EDITABLE_CROP_PAGES and request.crop is None:
+>               raise RenderJobError("crop_metadata_required")
+E               services.post_render_jobs.RenderJobError: crop_metadata_required
+
+services/post_render_jobs.py:786: RenderJobError
+___________ test_crop_off_preserves_old_callers_and_blocks_opt_in[0] ___________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-round2-final/test_crop_off_preserves_old_ca2')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10d746990>
+value = '0'
+
+    @pytest.mark.parametrize('value', [None, '', '0', 'false', 'true', 'on'])
+    def test_crop_off_preserves_old_callers_and_blocks_opt_in(tmp_path, monkeypatch, value):
+        if value is None:
+            monkeypatch.delenv(FLAG)
+        else:
+            monkeypatch.setenv(FLAG, value)
+        store = jobs.PostRenderJobs(tmp_path / 'jobs', clock_ms=lambda: NOW)
+>       assert store.enqueue(legacy_submission(), 'legacy-off-key')['state'] == 'queued'
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_crop_round2.py:101: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <services.post_render_jobs.PostRenderJobs object at 0x10d73cf30>
+submission = RenderJobSubmission(schema_='content-lab.post-render-job.v1', request=PostRenderRequest(schema_='content-lab.post-rend...htness": 0.85, "saturation": 0.5}, "stylePreset": "treated-source-test"}}', source_provenance=None, source_origin=None)
+key = 'legacy-off-key'
+
+    def enqueue(self, submission: RenderJobSubmission, key: str) -> dict:
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{8,200}", key):
+            raise RenderJobError("invalid_idempotency_key")
+        submission = RenderJobSubmission.model_validate(submission.model_dump(by_alias=True))
+        payload = submission_json(submission)
+        request_hash = sha256(payload.encode())
+        request, now = submission.request, self.clock_ms()
+        if request.created_at_ms > now:
+            raise RenderJobError("request_future_dated")
+        job_id = "render_" + sha256((request.slot_id + "\0" + request.slot_payload_sha256).encode())[:32]
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing_key = db.execute("SELECT * FROM idempotency WHERE key=?", (key,)).fetchone()
+            existing = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if existing_key and existing_key["request_hash"] == request_hash:
+                return self.status(existing_key["job_id"])
+            if ((existing_key and existing_key["request_hash"] != request_hash)
+                    or (existing and existing["request_hash"] != request_hash)):
+                raise RenderJobError("idempotency_conflict")
+            if not existing and request.page_id in EDITABLE_CROP_PAGES and request.crop is None:
+>               raise RenderJobError("crop_metadata_required")
+E               services.post_render_jobs.RenderJobError: crop_metadata_required
+
+services/post_render_jobs.py:786: RenderJobError
+_________ test_crop_off_preserves_old_callers_and_blocks_opt_in[false] _________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-round2-final/test_crop_off_preserves_old_ca3')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10d73d550>
+value = 'false'
+
+    @pytest.mark.parametrize('value', [None, '', '0', 'false', 'true', 'on'])
+    def test_crop_off_preserves_old_callers_and_blocks_opt_in(tmp_path, monkeypatch, value):
+        if value is None:
+            monkeypatch.delenv(FLAG)
+        else:
+            monkeypatch.setenv(FLAG, value)
+        store = jobs.PostRenderJobs(tmp_path / 'jobs', clock_ms=lambda: NOW)
+>       assert store.enqueue(legacy_submission(), 'legacy-off-key')['state'] == 'queued'
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_crop_round2.py:101: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <services.post_render_jobs.PostRenderJobs object at 0x10d5f1cc0>
+submission = RenderJobSubmission(schema_='content-lab.post-render-job.v1', request=PostRenderRequest(schema_='content-lab.post-rend...htness": 0.85, "saturation": 0.5}, "stylePreset": "treated-source-test"}}', source_provenance=None, source_origin=None)
+key = 'legacy-off-key'
+
+    def enqueue(self, submission: RenderJobSubmission, key: str) -> dict:
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{8,200}", key):
+            raise RenderJobError("invalid_idempotency_key")
+        submission = RenderJobSubmission.model_validate(submission.model_dump(by_alias=True))
+        payload = submission_json(submission)
+        request_hash = sha256(payload.encode())
+        request, now = submission.request, self.clock_ms()
+        if request.created_at_ms > now:
+            raise RenderJobError("request_future_dated")
+        job_id = "render_" + sha256((request.slot_id + "\0" + request.slot_payload_sha256).encode())[:32]
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing_key = db.execute("SELECT * FROM idempotency WHERE key=?", (key,)).fetchone()
+            existing = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if existing_key and existing_key["request_hash"] == request_hash:
+                return self.status(existing_key["job_id"])
+            if ((existing_key and existing_key["request_hash"] != request_hash)
+                    or (existing and existing["request_hash"] != request_hash)):
+                raise RenderJobError("idempotency_conflict")
+            if not existing and request.page_id in EDITABLE_CROP_PAGES and request.crop is None:
+>               raise RenderJobError("crop_metadata_required")
+E               services.post_render_jobs.RenderJobError: crop_metadata_required
+
+services/post_render_jobs.py:786: RenderJobError
+_________ test_crop_off_preserves_old_callers_and_blocks_opt_in[true] __________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-round2-final/test_crop_off_preserves_old_ca4')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10d73d9b0>
+value = 'true'
+
+    @pytest.mark.parametrize('value', [None, '', '0', 'false', 'true', 'on'])
+    def test_crop_off_preserves_old_callers_and_blocks_opt_in(tmp_path, monkeypatch, value):
+        if value is None:
+            monkeypatch.delenv(FLAG)
+        else:
+            monkeypatch.setenv(FLAG, value)
+        store = jobs.PostRenderJobs(tmp_path / 'jobs', clock_ms=lambda: NOW)
+>       assert store.enqueue(legacy_submission(), 'legacy-off-key')['state'] == 'queued'
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_crop_round2.py:101: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <services.post_render_jobs.PostRenderJobs object at 0x10d701cc0>
+submission = RenderJobSubmission(schema_='content-lab.post-render-job.v1', request=PostRenderRequest(schema_='content-lab.post-rend...htness": 0.85, "saturation": 0.5}, "stylePreset": "treated-source-test"}}', source_provenance=None, source_origin=None)
+key = 'legacy-off-key'
+
+    def enqueue(self, submission: RenderJobSubmission, key: str) -> dict:
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{8,200}", key):
+            raise RenderJobError("invalid_idempotency_key")
+        submission = RenderJobSubmission.model_validate(submission.model_dump(by_alias=True))
+        payload = submission_json(submission)
+        request_hash = sha256(payload.encode())
+        request, now = submission.request, self.clock_ms()
+        if request.created_at_ms > now:
+            raise RenderJobError("request_future_dated")
+        job_id = "render_" + sha256((request.slot_id + "\0" + request.slot_payload_sha256).encode())[:32]
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing_key = db.execute("SELECT * FROM idempotency WHERE key=?", (key,)).fetchone()
+            existing = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if existing_key and existing_key["request_hash"] == request_hash:
+                return self.status(existing_key["job_id"])
+            if ((existing_key and existing_key["request_hash"] != request_hash)
+                    or (existing and existing["request_hash"] != request_hash)):
+                raise RenderJobError("idempotency_conflict")
+            if not existing and request.page_id in EDITABLE_CROP_PAGES and request.crop is None:
+>               raise RenderJobError("crop_metadata_required")
+E               services.post_render_jobs.RenderJobError: crop_metadata_required
+
+services/post_render_jobs.py:786: RenderJobError
+__________ test_crop_off_preserves_old_callers_and_blocks_opt_in[on] ___________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-round2-final/test_crop_off_preserves_old_ca5')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10d701d90>
+value = 'on'
+
+    @pytest.mark.parametrize('value', [None, '', '0', 'false', 'true', 'on'])
+    def test_crop_off_preserves_old_callers_and_blocks_opt_in(tmp_path, monkeypatch, value):
+        if value is None:
+            monkeypatch.delenv(FLAG)
+        else:
+            monkeypatch.setenv(FLAG, value)
+        store = jobs.PostRenderJobs(tmp_path / 'jobs', clock_ms=lambda: NOW)
+>       assert store.enqueue(legacy_submission(), 'legacy-off-key')['state'] == 'queued'
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_crop_round2.py:101: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <services.post_render_jobs.PostRenderJobs object at 0x10d700d50>
+submission = RenderJobSubmission(schema_='content-lab.post-render-job.v1', request=PostRenderRequest(schema_='content-lab.post-rend...htness": 0.85, "saturation": 0.5}, "stylePreset": "treated-source-test"}}', source_provenance=None, source_origin=None)
+key = 'legacy-off-key'
+
+    def enqueue(self, submission: RenderJobSubmission, key: str) -> dict:
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{8,200}", key):
+            raise RenderJobError("invalid_idempotency_key")
+        submission = RenderJobSubmission.model_validate(submission.model_dump(by_alias=True))
+        payload = submission_json(submission)
+        request_hash = sha256(payload.encode())
+        request, now = submission.request, self.clock_ms()
+        if request.created_at_ms > now:
+            raise RenderJobError("request_future_dated")
+        job_id = "render_" + sha256((request.slot_id + "\0" + request.slot_payload_sha256).encode())[:32]
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing_key = db.execute("SELECT * FROM idempotency WHERE key=?", (key,)).fetchone()
+            existing = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if existing_key and existing_key["request_hash"] == request_hash:
+                return self.status(existing_key["job_id"])
+            if ((existing_key and existing_key["request_hash"] != request_hash)
+                    or (existing and existing["request_hash"] != request_hash)):
+                raise RenderJobError("idempotency_conflict")
+            if not existing and request.page_id in EDITABLE_CROP_PAGES and request.crop is None:
+>               raise RenderJobError("crop_metadata_required")
+E               services.post_render_jobs.RenderJobError: crop_metadata_required
+
+services/post_render_jobs.py:786: RenderJobError
+=============================== warnings summary ===============================
+../.venv/lib/python3.15/site-packages/starlette/testclient.py:37
+  /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/starlette/testclient.py:37: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+../.venv/lib/python3.15/site-packages/fastapi/routing.py:233: 423 warnings
+  /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/fastapi/routing.py:233: DeprecationWarning: 'asyncio.iscoroutinefunction' is deprecated and slated for removal in Python 3.16; use inspect.iscoroutinefunction() instead
+    is_coroutine = asyncio.iscoroutinefunction(dependant.call)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_crop_round2.py::test_corrupt_crop_backfill_skips_logs_and_continues[bad0]
+FAILED tests/test_crop_round2.py::test_corrupt_crop_backfill_skips_logs_and_continues[bad1]
+FAILED tests/test_crop_round2.py::test_corrupt_crop_backfill_skips_logs_and_continues[broken]
+FAILED tests/test_crop_round2.py::test_corrupt_crop_backfill_skips_logs_and_continues[bad3]
+FAILED tests/test_crop_round2.py::test_neutral_legacy_final_remains_available_for_neutral_target
+FAILED tests/test_crop_round2.py::test_still_uses_render_tools_binary - Asser...
+FAILED tests/test_crop_round2.py::test_crop_off_preserves_old_callers_and_blocks_opt_in[None]
+FAILED tests/test_crop_round2.py::test_crop_off_preserves_old_callers_and_blocks_opt_in[]
+FAILED tests/test_crop_round2.py::test_crop_off_preserves_old_callers_and_blocks_opt_in[0]
+FAILED tests/test_crop_round2.py::test_crop_off_preserves_old_callers_and_blocks_opt_in[false]
+FAILED tests/test_crop_round2.py::test_crop_off_preserves_old_callers_and_blocks_opt_in[true]
+FAILED tests/test_crop_round2.py::test_crop_off_preserves_old_callers_and_blocks_opt_in[on]
+12 failed, 424 warnings in 0.57s

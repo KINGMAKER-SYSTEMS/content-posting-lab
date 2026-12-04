@@ -2,6 +2,16 @@
 
 This is the Lab half of Look Editor draft 48, section 5.2 item 6. Keep the portal
 crop gate closed until the posting changes and operator proofs below pass.
+The Lab switch `CONTENT_LAB_GOOD_BOY_CROP_ENABLED` defaults off: only the exact
+value `1` enables crop admission, targets, still generation and image routes.
+Do not set it until posting PR rotational-posting-agent#1964, portal delivery,
+operator proofs and the full #179 combination pass. An operator-approved isolated proof instance may enable the flag to run the
+proof gate; live switches stay off until it passes. No live setting was changed.
+While off, existing crop-less callers keep their former source/render path;
+explicit crop submissions and direct renders refuse `crop_disabled`, and crop
+routes return 503. Saved crop requests remain schema-readable across restarts.
+Turn it back off to stop new crop work; this does not undo post-selected finals.
+Posting/portal must keep their Crop switch off too.
 
 Drop (`acct:user6390595910283`), Off Duty (`acct:user8696130597870`) and Glass
 (`acct:user2524162424686`) can send this extra record in **both** the v1 render
@@ -28,7 +38,7 @@ burned variants, including caption QA references, use the same crop.
 
 Old requests without the record keep their exact serialized shape. A non-default
 crop on these three receiptless pool pages no longer passes the source-matches
-check; rendering it without the record fails `crop_metadata_required`. Existing durable neutral requests retain their serialized shape. New editable-page
+check; rendering it without the record fails `crop_metadata_required`. Existing durable neutral requests retain their serialized shape. When enabled, new editable-page
 job submissions require the record, including reset/default zoom. Petal has no opt-in.
 
 ## Source image
@@ -97,9 +107,13 @@ Deliver it before enqueueing any render for the new crop. The shared Worker
 bearer alone cannot advance this target. Enqueue requires an exact current target;
 a missing target refuses `crop_target_required`; a mismatch refuses
 `crop_out_of_date`. Old idempotency replays return current status without changing
-the target. New editable-page submissions without a crop refuse
+the target. When enabled, new editable-page submissions without a crop refuse
 `crop_metadata_required`, including default zoom. Old durable requests keep their
-original hashes; once a target exists, their crop-less results are fenced too.
+original hashes. A legacy crop-less result retains delivery authority with no
+target or with a centered zoom-1 target, regardless of that target's revision;
+a non-neutral target fences it. A corrupt saved crop is skipped and logged by job
+ID during backfill without changing the original submission or stopping startup.
+Still extraction uses the same `RenderTools.ffmpeg` binary setting as rendering.
 
 Crop and page metadata live in their own durable job columns; status does not
 revalidate legacy requests merely to expose crop. A job whose saved crop differs

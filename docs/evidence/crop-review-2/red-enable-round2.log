@@ -1,0 +1,35 @@
+/Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+F                                                                        [100%]
+=================================== FAILURES ===================================
+________ test_old_caller_job_is_fenced_when_gate_opens_without_restart _________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2/red-enable-round2/test_old_caller_job_is_fenced_0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10d45e9e0>
+
+    def test_old_caller_job_is_fenced_when_gate_opens_without_restart(tmp_path, monkeypatch):
+        store = jobs.PostRenderJobs(tmp_path / 'jobs', clock_ms=lambda: NOW)
+        with monkeypatch.context() as m:
+            m.delenv(FLAG)
+            queued = store.enqueue(legacy_submission(), 'legacy-before-enable')
+        store.set_crop_target(PAGES[0], render.PageCrop(**dict(CROP, zoom=1)))
+>       assert store.status(queued['id'])['crop_current'] is True
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       KeyError: 'crop_current'
+
+tests/test_crop_round2.py:131: KeyError
+=============================== warnings summary ===============================
+../.venv/lib/python3.15/site-packages/starlette/testclient.py:37
+  /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/starlette/testclient.py:37: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+../.venv/lib/python3.15/site-packages/fastapi/routing.py:233: 423 warnings
+  /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/fastapi/routing.py:233: DeprecationWarning: 'asyncio.iscoroutinefunction' is deprecated and slated for removal in Python 3.16; use inspect.iscoroutinefunction() instead
+    is_coroutine = asyncio.iscoroutinefunction(dependant.call)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_crop_round2.py::test_old_caller_job_is_fenced_when_gate_opens_without_restart
+1 failed, 12 deselected, 424 warnings in 0.08s

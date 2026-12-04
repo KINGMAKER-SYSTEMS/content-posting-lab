@@ -1,0 +1,200 @@
+/Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+FFFFFFFFF                                                                [100%]
+=================================== FAILURES ===================================
+______________ test_late_crop_is_kept_aside_after_new_target[1.0] ______________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/work/1204-gb-crop-review/red-review/test_late_crop_is_kept_aside_a0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x11083d220>
+zoom = 1.0
+
+    @pytest.mark.parametrize('zoom', [1.0, 1.5, 3.0])
+    def test_late_crop_is_kept_aside_after_new_target(tmp_path, monkeypatch, zoom):
+        store = store_at(tmp_path / 'jobs')
+        monkeypatch.setattr(store, 'save_crop_image', lambda *a, **k: None)
+        a = store.enqueue(crop_submission(), 'old-crop-key')
+        target = dict(CROP, zoom=zoom, page_revision=8)
+>       store.set_crop_target(PAGES[0], render.PageCrop(**target))
+        ^^^^^^^^^^^^^^^^^^^^^
+E       AttributeError: 'PostRenderJobs' object has no attribute 'set_crop_target'
+
+tests/test_crop_review.py:37: AttributeError
+______________ test_late_crop_is_kept_aside_after_new_target[1.5] ______________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/work/1204-gb-crop-review/red-review/test_late_crop_is_kept_aside_a1')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x11083d6e0>
+zoom = 1.5
+
+    @pytest.mark.parametrize('zoom', [1.0, 1.5, 3.0])
+    def test_late_crop_is_kept_aside_after_new_target(tmp_path, monkeypatch, zoom):
+        store = store_at(tmp_path / 'jobs')
+        monkeypatch.setattr(store, 'save_crop_image', lambda *a, **k: None)
+        a = store.enqueue(crop_submission(), 'old-crop-key')
+        target = dict(CROP, zoom=zoom, page_revision=8)
+>       store.set_crop_target(PAGES[0], render.PageCrop(**target))
+        ^^^^^^^^^^^^^^^^^^^^^
+E       AttributeError: 'PostRenderJobs' object has no attribute 'set_crop_target'
+
+tests/test_crop_review.py:37: AttributeError
+______________ test_late_crop_is_kept_aside_after_new_target[3.0] ______________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/work/1204-gb-crop-review/red-review/test_late_crop_is_kept_aside_a2')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10fcc85f0>
+zoom = 3.0
+
+    @pytest.mark.parametrize('zoom', [1.0, 1.5, 3.0])
+    def test_late_crop_is_kept_aside_after_new_target(tmp_path, monkeypatch, zoom):
+        store = store_at(tmp_path / 'jobs')
+        monkeypatch.setattr(store, 'save_crop_image', lambda *a, **k: None)
+        a = store.enqueue(crop_submission(), 'old-crop-key')
+        target = dict(CROP, zoom=zoom, page_revision=8)
+>       store.set_crop_target(PAGES[0], render.PageCrop(**target))
+        ^^^^^^^^^^^^^^^^^^^^^
+E       AttributeError: 'PostRenderJobs' object has no attribute 'set_crop_target'
+
+tests/test_crop_review.py:37: AttributeError
+__________________ test_missing_clip_crop_is_validation_error __________________
+
+    def test_missing_clip_crop_is_validation_error():
+        payload = crop_request().model_dump(by_alias=True)
+        treatment = json.loads(payload['render_treatment_json'])
+        del treatment['clipCrop']
+        raw = json.dumps(treatment)
+        payload.update(render_treatment_json=raw, treatment_sha256=render.sha256(raw.encode()))
+>       with pytest.raises(ValidationError, match='clipCrop'):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError: Regex pattern did not match.
+E         Expected regex: 'clipCrop'
+E         Actual message: "1 validation error for PostRenderRequest\n  Value error, crop does not match render treatment [type=value_error, input_value={'schema': 'content-lab.p....5, 'page_revision': 7}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.14/v/value_error"
+
+tests/test_crop_review.py:72: AssertionError
+_______________ test_legacy_status_does_not_revalidate_for_crop ________________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/work/1204-gb-crop-review/red-review/test_legacy_status_does_not_re0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10fcd88d0>
+
+    def test_legacy_status_does_not_revalidate_for_crop(tmp_path, monkeypatch):
+        store = store_at(tmp_path / 'jobs')
+        from tests.test_post_render_jobs import submission
+        job = store.enqueue(submission(), 'legacy-key')
+        def refuse(*a, **k):
+            raise AssertionError('status reparsed the submission')
+        monkeypatch.setattr(jobs.RenderJobSubmission, 'model_validate_json', refuse)
+>       assert store.status(job['id'])['state'] == 'queued'
+               ^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_crop_review.py:83: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+services/post_render_jobs.py:785: in status
+    request = RenderJobSubmission.model_validate_json(row["submission_json"]).request
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+a = ('{"schema":"content-lab.post-render-job.v1","request":{"schema":"content-lab.post-render-request.v1","slot_id":"slot:...":"c780d0a8801dd84261a0f3b0855c60fbb1ba0f9bd2bf5d8d085245f436cd4027","provenance_id":"generation:explicit-fixture"}}',)
+k = {}
+
+    def refuse(*a, **k):
+>       raise AssertionError('status reparsed the submission')
+E       AssertionError: status reparsed the submission
+
+tests/test_crop_review.py:81: AssertionError
+____________________ test_scoped_identity_and_missing_image ____________________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/work/1204-gb-crop-review/red-review/test_scoped_identity_and_missi0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10fce7650>
+
+    def test_scoped_identity_and_missing_image(tmp_path, monkeypatch):
+        store = store_at(tmp_path / 'jobs')
+        monkeypatch.setattr(routes, 'service', lambda: store)
+        monkeypatch.setenv('CONTROL_PLANE_TOKEN', 'machine')
+        monkeypatch.setenv('CONTENT_LAB_CROP_IDENTITIES', json.dumps([
+            {'token': 'good-principal', 'client_id': CLIENT, 'page_ids': list(PAGES)},
+            {'token': 'warner-principal', 'client_id': 'c5dc9de7', 'page_ids': ['warner-page']},
+        ]))
+        app = FastAPI()
+        app.include_router(routes.router, prefix='/api/control-plane')
+        client = TestClient(app)
+        url = f'/api/control-plane/v1/clients/{CLIENT}/pages/{PAGES[0]}/crop-image'
+        headers = {'Authorization': 'Bearer machine', 'X-RT-Page-Id': PAGES[0]}
+        image = store.root / 'crop-images' / f'{PAGES[0]}.jpg'
+        good = {**headers, 'X-RT-Crop-Token': 'good-principal'}
+        assert client.get(url, headers=good).status_code == 404  # before source job
+        image.parent.mkdir()
+        Image.new('RGB', (20, 20), 'red').save(image)
+        assert client.get(url, headers=good).status_code == 200
+>       assert client.get(url, headers=headers).status_code == 401
+E       AssertionError: assert 200 == 401
+E        +  where 200 = <Response [200 OK]>.status_code
+E        +    where <Response [200 OK]> = get('/api/control-plane/v1/clients/1c99ba5e/pages/acct:user6390595910283/crop-image', headers={'Authorization': 'Bearer machine', 'X-RT-Page-Id': 'acct:user6390595910283'})
+E        +      where get = <starlette.testclient.TestClient object at 0x10fccecf0>.get
+
+tests/test_crop_review.py:105: AssertionError
+________ test_still_durable_order_uses_server_sequence[before_replace] _________
+
+source = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/work/1204-gb-crop-review/red-review/test_still_durable_order_uses_0/source.mp4')
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/work/1204-gb-crop-review/red-review/test_still_durable_order_uses_0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10fce6750>
+interrupt = 'before_replace'
+
+    @pytest.mark.parametrize('interrupt', ['before_replace', 'after_replace', 'none'])
+    def test_still_durable_order_uses_server_sequence(source, tmp_path, monkeypatch, interrupt):
+        store = store_at(tmp_path / 'jobs')
+        payload = crop_request(source_sha256=render.sha256(source.read_bytes()))
+>       store.save_crop_image(source, payload, accepted_order=10)
+E       TypeError: PostRenderJobs.save_crop_image() got an unexpected keyword argument 'accepted_order'
+
+tests/test_crop_review.py:118: TypeError
+_________ test_still_durable_order_uses_server_sequence[after_replace] _________
+
+source = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/work/1204-gb-crop-review/red-review/test_still_durable_order_uses_1/source.mp4')
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/work/1204-gb-crop-review/red-review/test_still_durable_order_uses_1')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10fce2120>
+interrupt = 'after_replace'
+
+    @pytest.mark.parametrize('interrupt', ['before_replace', 'after_replace', 'none'])
+    def test_still_durable_order_uses_server_sequence(source, tmp_path, monkeypatch, interrupt):
+        store = store_at(tmp_path / 'jobs')
+        payload = crop_request(source_sha256=render.sha256(source.read_bytes()))
+>       store.save_crop_image(source, payload, accepted_order=10)
+E       TypeError: PostRenderJobs.save_crop_image() got an unexpected keyword argument 'accepted_order'
+
+tests/test_crop_review.py:118: TypeError
+_____________ test_still_durable_order_uses_server_sequence[none] ______________
+
+source = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/work/1204-gb-crop-review/red-review/test_still_durable_order_uses_2/source.mp4')
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/work/1204-gb-crop-review/red-review/test_still_durable_order_uses_2')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10fce1c70>
+interrupt = 'none'
+
+    @pytest.mark.parametrize('interrupt', ['before_replace', 'after_replace', 'none'])
+    def test_still_durable_order_uses_server_sequence(source, tmp_path, monkeypatch, interrupt):
+        store = store_at(tmp_path / 'jobs')
+        payload = crop_request(source_sha256=render.sha256(source.read_bytes()))
+>       store.save_crop_image(source, payload, accepted_order=10)
+E       TypeError: PostRenderJobs.save_crop_image() got an unexpected keyword argument 'accepted_order'
+
+tests/test_crop_review.py:118: TypeError
+=============================== warnings summary ===============================
+../.venv/lib/python3.15/site-packages/starlette/testclient.py:37
+  /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/starlette/testclient.py:37: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+../.venv/lib/python3.15/site-packages/fastapi/routing.py:233: 421 warnings
+tests/test_crop_review.py: 9 warnings
+  /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/fastapi/routing.py:233: DeprecationWarning: 'asyncio.iscoroutinefunction' is deprecated and slated for removal in Python 3.16; use inspect.iscoroutinefunction() instead
+    is_coroutine = asyncio.iscoroutinefunction(dependant.call)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_crop_review.py::test_late_crop_is_kept_aside_after_new_target[1.0]
+FAILED tests/test_crop_review.py::test_late_crop_is_kept_aside_after_new_target[1.5]
+FAILED tests/test_crop_review.py::test_late_crop_is_kept_aside_after_new_target[3.0]
+FAILED tests/test_crop_review.py::test_missing_clip_crop_is_validation_error
+FAILED tests/test_crop_review.py::test_legacy_status_does_not_revalidate_for_crop
+FAILED tests/test_crop_review.py::test_scoped_identity_and_missing_image - As...
+FAILED tests/test_crop_review.py::test_still_durable_order_uses_server_sequence[before_replace]
+FAILED tests/test_crop_review.py::test_still_durable_order_uses_server_sequence[after_replace]
+FAILED tests/test_crop_review.py::test_still_durable_order_uses_server_sequence[none]
+9 failed, 431 warnings in 0.92s

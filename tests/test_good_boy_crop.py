@@ -114,7 +114,9 @@ def test_real_synthetic_crop_changes_pixels_and_binds_receipt(source, tmp_path, 
         assert max(ImageStat.Stat(ImageChops.difference(a, b)).mean) > 15
 
 
-def test_warner_shaped_render_matches_main_bytes(source, tmp_path):
+@pytest.mark.parametrize('crop_enabled', ['0', '1'])
+def test_warner_shaped_render_matches_main_bytes(source, tmp_path, monkeypatch, crop_enabled):
+    monkeypatch.setenv('CONTENT_LAB_GOOD_BOY_CROP_ENABLED', crop_enabled)
     # Load the whole renderer at the pinned main commit, not a hand-copied graph.
     text = subprocess.run(['git', 'show', '4e64c9f:services/post_render.py'],
                           check=True, capture_output=True, text=True).stdout
@@ -263,3 +265,8 @@ def test_worker_makes_page_still_during_real_synthetic_job(source, tmp_path):
     assert store.status(result['id'])['crop'] == CROP
     assert store.crop_image(CLIENT, PAGES[0]).is_file()
     assert not list(store.root.rglob('*.tmp.jpg'))
+
+
+@pytest.fixture(autouse=True)
+def crop_release_enabled(monkeypatch):
+    monkeypatch.setenv('CONTENT_LAB_GOOD_BOY_CROP_ENABLED', '1')

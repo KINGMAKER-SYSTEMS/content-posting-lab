@@ -1,0 +1,102 @@
+/Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+.FF                                                                      [100%]
+=================================== FAILURES ===================================
+______________ test_final_mp4_landmarks_prove_centered_zoom[1.5] _______________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/work/1204-gb-crop-review/mutant-framing/test_final_mp4_landmarks_prove1')
+zoom = 1.5
+
+    @pytest.mark.parametrize('zoom', [1.0, 1.5, 3.0])
+    def test_final_mp4_landmarks_prove_centered_zoom(tmp_path, zoom):
+        import subprocess
+        landmark = tmp_path / 'landmarks.png'
+        picture = Image.new('RGB', (432, 768), 'yellow')
+        from PIL import ImageDraw
+        draw = ImageDraw.Draw(picture)
+        draw.rectangle((108, 0, 171, 767), fill=(240, 20, 20))
+        draw.rectangle((172, 0, 259, 767), fill=(20, 240, 20))
+        draw.rectangle((260, 0, 323, 767), fill=(20, 20, 240))
+        picture.save(landmark)
+        source = tmp_path / 'landmarks.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-loop', '1', '-i', str(landmark), '-t', '0.4',
+                        '-r', '30', '-c:v', 'libx264', '-threads', '2', '-pix_fmt', 'yuv420p', str(source)], check=True)
+        payload = crop_request(crop=dict(CROP, zoom=zoom), source_sha256=render.sha256(source.read_bytes()))
+        treatment = json.loads(payload.render_treatment_json)
+        treatment['captionDelivery'] = 'in_app'
+        raw = json.dumps(treatment)
+        payload = render.PostRenderRequest.model_validate({**payload.model_dump(by_alias=True),
+            'render_treatment_json': raw, 'treatment_sha256': render.sha256(raw.encode())})
+        result = render.render_post(source, tmp_path / 'final', payload, clock_ms=lambda: NOW,
+            allow_pool_supplied_without_provenance=True)
+        frame = tmp_path / 'decoded.png'
+        subprocess.run(['ffmpeg', '-v', 'error', '-i', str(result.final_path), '-frames:v', '1', str(frame)], check=True)
+        with Image.open(frame) as decoded:
+            pixels = decoded.convert('RGB')
+            y = decoded.height // 2
+            green = [x for x in range(decoded.width) if (lambda p: p[1] > 180 and p[0] < 60 and p[2] < 60)(pixels.getpixel((x, y)))]
+>           assert min(green) / decoded.width == pytest.approx(0.5 - (0.5 - 172 / 432) * zoom, abs=0.007)
+E           assert 0.4 == 0.3472222222222222 ± 0.007
+E             
+E             comparison failed
+E             Obtained: 0.4
+E             Expected: 0.3472222222222222 ± 0.007
+
+tests/test_crop_review.py:209: AssertionError
+______________ test_final_mp4_landmarks_prove_centered_zoom[3.0] _______________
+
+tmp_path = PosixPath('/Volumes/OWC-Envoy-Ultra/ec/work/1204-gb-crop-review/mutant-framing/test_final_mp4_landmarks_prove2')
+zoom = 3.0
+
+    @pytest.mark.parametrize('zoom', [1.0, 1.5, 3.0])
+    def test_final_mp4_landmarks_prove_centered_zoom(tmp_path, zoom):
+        import subprocess
+        landmark = tmp_path / 'landmarks.png'
+        picture = Image.new('RGB', (432, 768), 'yellow')
+        from PIL import ImageDraw
+        draw = ImageDraw.Draw(picture)
+        draw.rectangle((108, 0, 171, 767), fill=(240, 20, 20))
+        draw.rectangle((172, 0, 259, 767), fill=(20, 240, 20))
+        draw.rectangle((260, 0, 323, 767), fill=(20, 20, 240))
+        picture.save(landmark)
+        source = tmp_path / 'landmarks.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-loop', '1', '-i', str(landmark), '-t', '0.4',
+                        '-r', '30', '-c:v', 'libx264', '-threads', '2', '-pix_fmt', 'yuv420p', str(source)], check=True)
+        payload = crop_request(crop=dict(CROP, zoom=zoom), source_sha256=render.sha256(source.read_bytes()))
+        treatment = json.loads(payload.render_treatment_json)
+        treatment['captionDelivery'] = 'in_app'
+        raw = json.dumps(treatment)
+        payload = render.PostRenderRequest.model_validate({**payload.model_dump(by_alias=True),
+            'render_treatment_json': raw, 'treatment_sha256': render.sha256(raw.encode())})
+        result = render.render_post(source, tmp_path / 'final', payload, clock_ms=lambda: NOW,
+            allow_pool_supplied_without_provenance=True)
+        frame = tmp_path / 'decoded.png'
+        subprocess.run(['ffmpeg', '-v', 'error', '-i', str(result.final_path), '-frames:v', '1', str(frame)], check=True)
+        with Image.open(frame) as decoded:
+            pixels = decoded.convert('RGB')
+            y = decoded.height // 2
+            green = [x for x in range(decoded.width) if (lambda p: p[1] > 180 and p[0] < 60 and p[2] < 60)(pixels.getpixel((x, y)))]
+>           assert min(green) / decoded.width == pytest.approx(0.5 - (0.5 - 172 / 432) * zoom, abs=0.007)
+E           assert 0.4 == 0.19444444444444442 ± 0.007
+E             
+E             comparison failed
+E             Obtained: 0.4
+E             Expected: 0.19444444444444442 ± 0.007
+
+tests/test_crop_review.py:209: AssertionError
+=============================== warnings summary ===============================
+../../../../../../Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/starlette/testclient.py:37
+  /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/starlette/testclient.py:37: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+../../../../../../Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/fastapi/routing.py:233: 423 warnings
+  /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/fastapi/routing.py:233: DeprecationWarning: 'asyncio.iscoroutinefunction' is deprecated and slated for removal in Python 3.16; use inspect.iscoroutinefunction() instead
+    is_coroutine = asyncio.iscoroutinefunction(dependant.call)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_crop_review.py::test_final_mp4_landmarks_prove_centered_zoom[1.5]
+FAILED tests/test_crop_review.py::test_final_mp4_landmarks_prove_centered_zoom[3.0]
+2 failed, 1 passed, 18 deselected, 424 warnings in 3.39s
