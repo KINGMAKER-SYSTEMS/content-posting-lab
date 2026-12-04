@@ -538,7 +538,7 @@ class PostRenderJobs:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)").fetchall()}
             integer_columns = (
                 "planned_at_ms", "acknowledged_at_ms", "retired_at_ms",
-                "final_byte_length", "age_out_checked_at_ms",
+                "final_byte_length", "age_out_checked_at_ms", "crop_backfill_done",
             )
             text_columns = ("final_sha256", "qa_frame_sha256", "output_authority_json", "crop_json", "crop_page_id")
             for name in integer_columns:
@@ -547,25 +547,31 @@ class PostRenderJobs:
             for name in text_columns:
                 if name not in columns:
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {name} TEXT")
-            for row in db.execute("SELECT id,submission_json FROM jobs WHERE crop_json IS NULL AND crop_page_id IS NULL"):
+            db.execute("CREATE INDEX IF NOT EXISTS jobs_crop_backfill_pending "
+                       "ON jobs(id) WHERE crop_backfill_done IS NULL")
+            for row in db.execute("SELECT id,submission_json FROM jobs WHERE crop_backfill_done IS NULL"):
                 try:
                     saved = json.loads(row["submission_json"])["request"]
                     if not isinstance(saved, dict):
-                        continue
-                except (ValueError, KeyError, TypeError):
-                    continue
-                if saved.get("page_id") in EDITABLE_CROP_PAGES:
-                    db.execute("UPDATE jobs SET crop_page_id=? WHERE id=?", (saved["page_id"], row["id"]))
-                if saved.get("crop") is not None:
-                    try:
-                        crop = PageCrop.model_validate(saved["crop"])
-                        if saved.get("page_id") not in EDITABLE_CROP_PAGES:
+                        raise ValueError("request is not an object")
+                    page_id = saved.get("page_id")
+                    if not isinstance(page_id, str):
+                        raise ValueError("page_id is not a string")
+                    crop = saved.get("crop")
+                    if crop is not None:
+                        crop = PageCrop.model_validate(crop)
+                        if page_id not in EDITABLE_CROP_PAGES:
                             raise ValueError("crop page is not editable")
-                    except (ValueError, TypeError, RecursionError):
-                        log.warning("post render crop backfill skipped invalid crop job=%s", row["id"])
-                        continue
-                    db.execute("UPDATE jobs SET crop_json=?,crop_page_id=? WHERE id=?",
-                               (json.dumps(crop.model_dump(), sort_keys=True), saved["page_id"], row["id"]))
+                    if page_id in EDITABLE_CROP_PAGES:
+                        db.execute("UPDATE jobs SET crop_page_id=? WHERE id=?", (page_id, row["id"]))
+                    if crop is not None:
+                        db.execute("UPDATE jobs SET crop_json=? WHERE id=?",
+                                   (json.dumps(crop.model_dump(), sort_keys=True), row["id"]))
+                except (ValueError, KeyError, TypeError, RecursionError):
+                    log.warning("post render crop backfill skipped invalid row job=%s", row["id"])
+                # Mark successes, unrelated pages and invalid rows in this same
+                # transaction. Preserve saved JSON; restarts never parse them again.
+                db.execute("UPDATE jobs SET crop_backfill_done=1 WHERE id=?", (row["id"],))
             db.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS jobs_final_sha256_authority "
                 "ON jobs(final_sha256) WHERE final_sha256 IS NOT NULL"
@@ -761,7 +767,7 @@ class PostRenderJobs:
             return self._set_crop_target(db, page_id, crop)
 
     def _crop_current(self, row, db=None):
-        if row["crop_page_id"] is None:
+        if not good_boy_crop_enabled() or row["crop_page_id"] is None:
             return True
         if db is None:
             with self._db() as connection:
@@ -794,9 +800,13 @@ class PostRenderJobs:
             if ((existing_key and existing_key["request_hash"] != request_hash)
                     or (existing and existing["request_hash"] != request_hash)):
                 raise RenderJobError("idempotency_conflict")
+            if existing and not self._crop_current(existing, db):
+                db.execute("INSERT OR IGNORE INTO idempotency(key,job_id,request_hash) VALUES(?,?,?)",
+                           (key, job_id, request_hash))
+                return self.status(job_id)
             if good_boy_crop_enabled() and not existing and request.page_id in EDITABLE_CROP_PAGES and request.crop is None:
                 raise RenderJobError("crop_metadata_required")
-            if request.crop is not None:
+            if request.crop is not None and not existing:
                 target = db.execute("SELECT crop_json FROM crop_targets WHERE page_id=?", (request.page_id,)).fetchone()
                 if target is None:
                     raise RenderJobError("crop_target_required")
@@ -863,9 +873,9 @@ class PostRenderJobs:
     def status(self, job_id: str) -> dict:
         row = self._row(job_id)
         result = {key: row[key] for key in ("id", "slot_id", "slot_hash", "state", "attempts", "created_at_ms", "updated_at_ms", "error_code", "acknowledged_at_ms", "retired_at_ms")}
-        if row["crop_json"] is not None:
+        if good_boy_crop_enabled() and row["crop_json"] is not None:
             result["crop"] = json.loads(row["crop_json"])
-        if row["crop_page_id"] is not None:
+        if good_boy_crop_enabled() and row["crop_page_id"] is not None:
             result["crop_current"] = self._crop_current(row)
             if not result["crop_current"]:
                 result.update(state="kept_aside", error_code="crop_out_of_date", retryable=False,

@@ -1,3 +1,0 @@
-Historical round-1 environment: environment-before-round2.txt (not a final-head manifest).
-Final round-2 manifest is generated after the last commit and published verbatim in draft PR #548.
-See ../crop-review-2/make_manifest.py and the round-2 REPORT.md for exact commands.

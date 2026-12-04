@@ -3,6 +3,7 @@
 Posting owns current-crop admission/claim. These tests never imitate that authority.
 """
 import json
+import shutil
 import subprocess
 import sys
 import types
@@ -86,7 +87,10 @@ def test_crop_must_match_treatment_and_hashed_slot():
 @pytest.fixture
 def source(tmp_path):
     path = tmp_path / 'source.mp4'
-    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+    ffmpeg = render.RenderTools().ffmpeg
+    if shutil.which(ffmpeg) is None:
+        pytest.skip(f'renderer ffmpeg executable absent: {ffmpeg}')
+    subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i',
                     'testsrc2=size=432x768:rate=30:duration=0.4', '-an', '-c:v', 'libx264',
                     '-threads', '2', '-pix_fmt', 'yuv420p', str(path)], check=True, capture_output=True)
     return path

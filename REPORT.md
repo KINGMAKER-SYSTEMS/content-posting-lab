@@ -1,134 +1,74 @@
-# Crop fixes — round 2
+# Crop fixes — round 3
 
-## Done in this repo
+## Done
 
-GLM round-2 items 4–6 are fixed: invalid saved crop rows no longer stop store
-startup; legacy neutral finals stay available for centered zoom-1 targets; still
-extraction uses `RenderTools.ffmpeg`. Tests cover each failure and recovery.
-The original saved JSON is preserved and the bad row is logged by job ID.
-Other rows finish migration. A non-neutral target still fences a legacy final.
+Fixed all five requested in-repo findings on `gb-crop-applied`, draft PR #548.
+The round-3 review files, lane rules, team guide, repo AGENTS, frozen spec and
+source facts were read this session. Codex 2 is ignored as instructed: the judge
+harness added that hash, and the GitHub PR body read back without it.
 
-Crop now has a Lab release switch: `CONTENT_LAB_GOOD_BOY_CROP_ENABLED` is off
-unless its exact value is `1`. With it off, old callers keep working without
-crop metadata, explicit crop submissions/direct renders/target updates refuse,
-image routes return 503, and source still generation is skipped. Crop requests
-remain schema-readable when the switch is off. The portal switch must also stay
-off. No live setting, deployment, production data or another repo was changed.
-This fixes the in-repo old-caller rollout concern in Codex round-2 item 1.
-Enabling the Lab switch before the owning work below passes is forbidden.
+| Finding | Change and proof |
+| --- | --- |
+| Codex 1: malformed legacy data can stop startup | All JSON/request/page/crop reads and set membership are inside one row-level validation guard. Page IDs must be strings before membership checks. Invalid rows are skipped and logged by job ID; saved JSON is preserved. Eighteen tests cover malformed values with Crop off/on, a later valid row, another restart and usable unrelated jobs. |
+| GLM 1: stale existing-job replay | A matching existing job with a stale crop returns `kept_aside` even with a fresh key, which is recorded durably. Original-key and fresh-key replays, queued/completed jobs, restart, request conflict and genuinely new stale submission are tested. New stale submissions still refuse. The reported failure reproduces with a **fresh** key; the original-key early return already worked on the starting head. No evidence-integrity inference is needed to prove this defect. |
+| GLM 2: switch reversal after saved targets | Off disables crop fences and added crop status fields. Old calls, status, artifact bytes and ACK match pinned main on all three editable pages, Petal and Warner-shaped input, including restart. Targets stay saved; switching back on resumes fencing without restart. Explicit new crop requests remain disabled while off. This follows the operator's explicit full-reversal instruction, overriding the review's suggested caveat-only fix. |
+| GLM 3: portable Warner proof | The source fixture uses `RenderTools().ffmpeg`, the same binary setting as the renderer, resolved through PATH by `shutil.which`. It skips with an explicit executable-absent reason only if missing; other subprocess errors fail normally. Missing-binary and injected-binary tests fail before the fix. Warner MP4/receipt/QA comparison runs in both switch states. |
+| GLM 4: backfill once | A nullable per-row completion marker and partial pending-row index mark valid, unrelated and invalid rows in the migration transaction. Restarts do not parse completed rows. A guard test fails if a completed ordinary row is parsed again; invalid rows do not log repeatedly. No original JSON is rewritten. |
 
-The original three-page allowlist, crop/slot/receipt binding, current-target
-fences, image principal checks, durable still ordering and final-frame landmark
-proof remain. Petal stays fixed. A test video made like Warner's is compared
-byte for byte with pinned main in both switch states; this is synthetic proof,
-not proof of an actual Warner page.
+The real synthetic off-state render controls also compare final MP4, receipt and
+QA bytes with the whole renderer loaded from pinned main for each of the five
+page shapes. These are preservation controls, not real Good Boy/Warner proof.
+
+## Verification
+
+The lane venv was retained from its original `python3 -m venv .venv` setup.
+This session ran `.venv/bin/python`: Python 3.15.2. No full offline CI gate was
+run locally, per repo AGENTS. Exact commands, counts and SHA-256 for every moved
+or current evidence log are in `docs/evidence/crop-summary.md`. Raw logs and
+historical scripts/reports are in the lane folder, outside the repo.
+
+- Before production edits, `cd repo && ../.venv/bin/python -m pytest -q tests/test_crop_round3.py`: **24 failed, 4 passed** on starting head `8024d22`. These failures expose the requested defects; four passing controls are kept.
+- After fixes, the identical command: **28 passed**.
+- Final focused run: `cd repo && ../.venv/bin/python -m pytest -q tests/test_crop_round3.py tests/test_crop_rollback_pixels.py --basetemp=../ext/final-round3`: **33 passed**. The five added render-byte cases are preservation controls. No production edit followed the initial green run.
+- Pinned-main comparison: **30 failed, 5 passed, 24 deselected**; see summary. Missing crop schema/columns explain feature failures on main; this is retrospective, distinct from the defect-specific red run before edits.
+- Broad touched-area suite: **735 passed**; see summary for the full exact command. It covers all crop/job/source/render/timed/authority/receipt/legacy/pool/Worker suites. The five later added pixel controls are in the final 33-case run above.
+- From lane, `CONTENT_LAB_GOOD_BOY_CROP_ENABLED=1 .venv/bin/python verify_auth179.py`: **6 checks passed** against pinned #179 middleware and this router.
+- `cd repo && ../.venv/bin/python -c 'import app; print("app import passed")'`: **exit 0**, printed `app import passed`. `git diff --check`: **exit 0**.
+
+Two command setup mistakes are retained and labeled in the evidence summary:
+the auth script was first run from the repo instead of the lane, and the expanded
+main comparison was first started before its test file was copied. Corrected
+commands were rerun. Neither failed attempt is passing evidence. Historical test
+counts in old logs are historical observations, not proof of this head.
+
+## Evidence size and PR #179 overlap
+
+Moved **all** previous `docs/evidence/crop-review-1` and `crop-review-2` files,
+including raw `.log` and compressed logs, into lane `logs/archive/`. Removed the
+now-unused log-whitespace `.gitattributes`. Only a short command/count/hash
+summary remains in the repo. No raw execution logs are part of the PR tree.
+
+Read #179's current diff before editing and rechecked its metadata: head
+`3c73214a008f3f9007302148754c735db10447b3`. It adds auth dependencies to
+post-render routes; neither `services/post_render.py` nor `services/ffmpeg.py`
+appears in that diff. This round changes job-store internals and tests, keeping
+the route checks compatible. Six pinned middleware component checks pass.
+`docs/pr179-crop-routes.patch` keeps the two crop routes accounted for in its
+auth table. The full combined branch suite remains with the #179 owner.
 
 ## Needs other work before Crop is switched on
 
-| Work still required | Owner |
+| Required work | Owner and boundary |
 | --- | --- |
-| Crop commit/outbox, callers, final admission against current post crop and preparation state; retain the old final; no-wait claim; 30-minute discard; marked-post protection; operation membership/outcomes/supersession; previous-framing post records, staff export/Changes; exact staff line; Worker comment | Posting lane, [rotational-posting-agent#1964](https://github.com/KINGMAKER-SYSTEMS/rotational-posting-agent/pull/1964) |
-| Signed-in client proxy, server-only scoped credentials, image fetch only on Crop open, no image in look JSON, Petal look-route/control refusal and the portal Crop off switch | Portal lane |
-| Real Good Boy selected-final render and race; boundary/preparing/no-wait proof; Wider/Closer/Reset on phone; three approved recent-page stills; actual Warner before/after | Operator gate; steps O1–O6 below |
-| Resolve/combine #179, preserve Worker auth, apply the two route-table rows, run full combined guard/Worker/crop suites and live ingress gates | [PR #179 owner](https://github.com/KINGMAKER-SYSTEMS/content-posting-lab/pull/179) |
+| Crop commit/outbox and callers; atomic final admission against crop/preparation; keep old final; never wait at claim; marked-post protection; 30-minute discard; durable work sets/outcomes/supersession; previous-framing record/export/Changes; exact staff copy; Worker comment | Posting lane, [rotational-posting-agent#1964](https://github.com/KINGMAKER-SYSTEMS/rotational-posting-agent/pull/1964). Exact staff line: `Crop render out of date on {page}; re-rendering.` |
+| Signed-in client/page proxy and server-only secrets; fetch image only on Crop open; no image in look JSON; Petal controls/look-write refusal; portal off switch | Portal lane |
+| Real Good Boy render, chosen-final race and boundary/preparing/no-wait checks; phone framing; three approved recent-page stills; actual Warner comparison | Operator, O1–O6 below |
+| Full combined guard/Worker/crop suite, route-table integration and live ingress gates | PR #179 owner |
 
-These are outside-repo work, not waived requirements. PR #548 stays draft; do
-not merge or enable Crop based on this lane's tests alone. No post-final
-selection, claim, staff feed or portal editor is implemented in this checkout.
-
-## Round-2 judge map
-
-All three files in `review-2/` were read this session. C = Codex, G = GLM.
-Gemini's status list has eleven entries; it has no separate numbered new defects.
-
-| Judge item | Fixed / outside-repo, evidence and owner |
-| --- | --- |
-| G1 full posting lifecycle; C1 admission/preparation/outcomes; Gemini 1 | **Lab boundary fixed; remainder outside-repo, posting #1964.** Atomic post-final install, durable crop-commit outbox/work set, retain-old-final refresh, no-wait claim, marked/30-minute protection, outcomes/history/export/exact staff copy must land there. The additional in-repo caller-compatibility defect is **fixed** by the default-off Lab switch; Worker contracts run in both states. |
-| G2 real gate; C3 real proof; Gemini 3 synthetic framing | **Outside-repo, operator.** Synthetic final landmarks and Warner byte controls pass; real selected-final races/phone/Warner/stills have not run. O below is the exact proof script. |
-| G3 full #179 integration; C4 integration prerequisite; Gemini 7 | **Component compatibility checked; outside-repo remainder, #179 owner.** Read current diff and head `3c73214a008f3f9007302148754c735db10447b3`; it adds Worker auth dependencies to existing post-render write routes, with no `services/post_render.py` or `services/ffmpeg.py` diff. We keep those handlers compatible and keep the crop routes' discoverable pre-body dependency. Six exact pinned middleware checks pass with Crop enabled. `docs/pr179-crop-routes.patch` remains the route table/doc addition. Full combination belongs to that owner, not this lane. |
-| G4 corrupt saved crop at startup | **Fixed.** Guard `PageCrop` migration validation, skip/log that row, leave `crop_json` NULL and original saved JSON intact. Four bad shapes, a later good row and second restart are asserted in `test_corrupt_crop_backfill_skips_logs_and_continues`. |
-| G5 neutral legacy final over-fenced | **Fixed.** Valid centered zoom-1 target accepts a crop-less legacy final regardless of target revision. `test_neutral_legacy_final_remains_available_for_neutral_target` checks actual artifact bytes through restart and then rejects them for zoom 2. Explicit crop-bearing results still need exact target including revision. |
-| G6 bare ffmpeg still executable | **Fixed.** Construct one `RenderTools` and use its `ffmpeg` field in the still command and the same object for process limits. `test_still_uses_render_tools_binary` injects a different binary path and checks both; no new resolver or dependency. |
-| G7 stale manifest / empty historical import log | **Fixed evidence publication.** Removed the empty log. Prior environment is explicitly historical. `make_manifest.py` is run after the LAST commit, refuses a dirty tree, hashes production/tests/report/run logs and records full final head/base/auth IDs plus versions. Its exact output is stored in lane `environment-final.json` and published verbatim in draft PR #548's body after push; no later commit follows. A file inside a commit cannot contain that same commit's hash, so final-head metadata is deliberately published outside the committed tree. |
-| C2 portal/delivery/Petal/comment; Gemini 6 | **Outside-repo.** Portal lane owns authenticated fetch-on-open/no-image-in-look/Petal UI and refusal; posting #1964 owns Worker behavior/comment; operator owns real recent-page stills. `git ls-files '*visualRecipeCompatibility*'` returns no path here. |
-| C prior 2 tenant boundary; Gemini 2 | **Fixed in prior round, rechecked** by actual distinct principal, malformed-config, missing-image and scoped-route tests. Portal identity integration remains outside-repo, portal lane. |
-| C prior 4 auditable logs; Gemini 4 | **Fixed evidence access.** Existing red/mutant `.log.gz` files now also have exact decompressed `.log` siblings; new round-2 red logs are plain text. Current broad and focused results below supersede historical logs. Main failures caused by absent crop schema are baseline feature comparisons, not proof of the specific migration/fencing bugs; afac141 replay exposes those exact defects. |
-| C prior 5 still crash durability; Gemini 5 | **Fixed in prior round, rechecked.** File/per-page flock/fsync/rename/directory-sync ordering and interruption/retry tests pass. This does not establish real host power-loss behavior. |
-| Gemini 8 missing crop validation, 9 server still recency, 10 status without legacy reparsing, 11 missing-image route | **Fixed in prior round, rechecked** in `test_crop_review.py` and related job tests. New migration recovery closes G4's separate remaining startup defect. |
-| C PR-language notes | **Fixed.** PR body calls the fixture “a test video made like Warner's,” omits a leading raw commit ID, and lists every outside owner under the exact requested heading. Technical manifest is in the last section. |
-
-The round-1 map and original execution records remain in Git history at afac141;
-this report replaces the old status rather than presenting those old runs as
-verification of this head.
-
-## Exact verification and red-first evidence
-
-All commands use the existing lane `.venv`, originally made with
-`python3 -m venv .venv`; this session checked `.venv/bin/python` by running the
-suites. Output and exact source hashes for the final tree are in the final-head
-manifest. No whole offline CI gate was run: repo AGENTS says not to run it locally.
-Render/test scratch is on the external drive under this lane's `ext` symlink.
-
-Round-2 regression file was written before production edits. The first trial
-had two test-fixture problems (wrong fake source hash and a restarted clock not
-fixed to the future fixture's NOW); corrected before accepting evidence. The
-final file was also replayed on untouched afac141 and main. These are explicitly
-baseline replays, not a new claim of chronological red-first after editing.
-
-From the lane, unless noted:
-
-- `cd repo && ../.venv/bin/python -m pytest -q tests/test_crop_round2.py --basetemp=../ext/red-round2-final`: **12 failed** before production edits (`red-round2-final.log`). G4 fails on validation escaping startup; G5 fails kept_aside vs succeeded; G6 fails the executable equality; switch cases fail on old-caller admission.
-- `cd ext/prefix-round2 && /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/bin/python -m pytest -q tests/test_crop_round2.py --basetemp=/Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/ext/red-prefix-round2`: **12 failed** on untouched afac141 with the corrected initial test file (`red-prefix-round2.log`). The final 13-case file also produced **13 failed** on untouched afac141 (`red-prefix-final-round2.log`), using the same command with basetemp `ext/red-prefix-final-round2`.
-- `cd ext/baseline-round2 && /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/bin/python -m pytest -q tests/test_crop_round2.py --basetemp=/Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/ext/red-main-round2-final`: **12 failed** on pinned main `4e64c9f` before production edits (`red-main-round2-final.log`); its crop feature/schema is absent.
-- `cd repo && ../.venv/bin/python -m pytest -q tests/test_crop_round2.py --basetemp=../ext/green-round2-final`: **12 passed** (`green-round2-final.log`).
-- `./verify-round2.sh`: **706 passed** before the final enqueue-only page-ID correction and thirteenth regression; the final affected rerun below covers both (`verified-round2.log`). The committed script spells out the full touched-area command: crop/review/round2, jobs/source, render/timed, receipt/authority/corruption/nested/dedup/legacy and pool/Worker suites. This includes decoded crop framing and pinned-main final/receipt/QA byte equality for Warner-shaped input with Crop off and on.
-- The final Worker test was then made main-compatible (use `getattr` for optional crop and an independent three-page fixture list), without changing production code. `cd repo && ../.venv/bin/python -m pytest -q tests/test_pool_supplied_worker_contract.py --basetemp=../ext/worker-round2`: **6 passed**, including every listed page and one unlisted page with switch off and on (`worker-round2.log`).
-- `cd ext/baseline-round2 && /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/bin/python -m pytest -q tests/test_crop_round2.py tests/test_good_boy_crop.py tests/test_crop_review.py tests/test_pool_supplied_worker_contract.py --basetemp=/Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/ext/red-main-last-round2`: **58 failed, 8 passed** (`red-main-last-round2.log`). main controls include Warner in both states, legacy status and old Worker calls. This comparison is retrospective.
-- Additional rollout regression, written and failed before its fix: `cd repo && ../.venv/bin/python -m pytest -q tests/test_crop_round2.py -k old_caller_job --basetemp=../ext/red-enable-round2`: **1 failed, 12 deselected** (`red-enable-round2.log`). Save the editable page ID even for legacy jobs admitted while off; enabling and changing the target now fences them without a restart.
-- Final affected-area rerun after that metadata correction: `cd repo && ../.venv/bin/python -m pytest -q tests/test_crop_round2.py tests/test_crop_review.py tests/test_good_boy_crop.py tests/test_post_render_jobs.py tests/test_source_treatment.py tests/test_pool_supplied_worker_contract.py --basetemp=../ext/final-affected-round2`: **227 passed** (`final-affected-round2.log`).
-- `CONTENT_LAB_GOOD_BOY_CROP_ENABLED=1 .venv/bin/python verify_auth179.py`: **6 checks passed** (`auth179-round2.log`), against #179 Git object at the pinned head, not a full merged-branch run.
-- `cd repo && ../.venv/bin/python -c 'import app; print("app import passed")'`: **exit 0**, printed `app import passed`; `git -C repo diff --check`: **exit 0** (`checks-round2.log`).
-
-Prior rounds' test counts and logs are historical under
-`docs/evidence/crop-review-1`. Plain red logs now permit reviewing tracebacks
-without unpacking binary Git diff payloads. Their original pytest whitespace is
-preserved; `.gitattributes` disables whitespace warnings only for these proof
-logs. The first staged check reported that log whitespace; the final commit-range
-check passes with this narrow standard Git attribute. Python 3.11, Docker, full CI and all
-real media/operator flows remain unverified; run those in the owning release gate.
-
-## Exact posting/portal contract — outside this checkout
-
-1. Posting #1964 commits increasing crop revision, target, operation ID and
-   eligible post work set transactionally, including Undo/Reset. Persist and
-   retry the scoped Lab crop-target outbox before submitting exact crop/revision
-   in both request and hashed slot. Coordinate callers before enabling the Lab
-   switch. New enabled jobs without crop refuse; disabled old callers work.
-2. Refresh queues a replacement without deleting the old final. Validate final
-   bytes/receipt, then atomically compare receipt crop with the post's current
-   target AND preparation/30-minute state at install. Lab cannot revoke a stream
-   already started or know a not-yet-delivered commit. A stale result stays aside.
-   Matching completion at 29 minutes after save at 31 is discarded. Marked posts
-   keep their final.
-3. Claim immediately uses the available final; never waits. At the 30-minute
-   boundary emit exactly `Crop render out of date on {page}; re-rendering.`
-   Persist the posted previous-framing miss, export it with its post and show it
-   in Changes. Track every work-set member/outcome through replay, cancellation,
-   restart and supersession; complete under draft 48 section 4.6. New posts use
-   the current crop. Size/color do not wait for crop.
-4. Portal authenticates the signed-in client/page, selects its tenant-bound
-   server credential, keeps both machine secrets server-side, fetches the own
-   image route only when Crop opens, and keeps it out of look JSON. Petal look
-   writes return `look_fixed_for_page`; no look/Crop/Save controls. Its existing
-   posting path remains unchanged. Operator creates one approved recent still
-   per editable page through normal approved source jobs.
-5. Posting owner fixes `visualRecipeCompatibility.js`: Lab applies explicit crop
-   for Glass/Drop/Off Duty, pool grade/speed are not repeated, Petal stays fixed.
-   The file is not tracked in this repo; no other checkout was changed.
-6. #179 owner applies `docs/pr179-crop-routes.patch`, preserves route auth
-   dependencies, resolves older-main differences and runs full combined guard,
-   Worker-call and crop suites on the combined head. This lane's six component
-   checks do not satisfy that release requirement.
+Both live Crop switches must stay off until these owners pass their gates.
+No posting/portal lifecycle is claimed built here. `git ls-files
+'*visualRecipeCompatibility*'` returned no path: its comment fix belongs in the
+posting repo. No other checkout was edited.
 
 ## O: exact operator proof steps (not run here)
 
@@ -173,44 +113,37 @@ real media/operator flows remain unverified; run those in the owning release gat
 
 ## Spec map and Ponytail ladder
 
-Re-found frozen draft 48 section 5.2 item 6 at input lines 980–1013, section 6
-item 1 at 1036–1038 and section 7 crop/boundary races at 1123–1133. Re-found all
-edited functions in the current source; did not edit from stale spec line numbers.
+Re-found draft 48 §5.2 item 6 at lines 980–1013, §6 item 1 at 1036–1038,
+and §7 crop/boundary races at 1123–1133; re-found functions before editing.
 
-| Piece | Spec / rung |
+| Piece | Scope and rung |
 | --- | --- |
-| Crop graph/source check/request and result binding | 5.2.6/6.1; rung 2 existing crop filter and renderer |
-| Current-target fence / neutral legacy correction | 5.2.6/7; rung 2 existing SQLite job metadata and PageCrop validator |
-| Corrupt migration skip/log | 5.2.6 durable identity; rung 2 existing migration/logger, rung 3 exception handling |
-| Still tool selection | 5.2.6 still; rung 2 existing RenderTools and bounded process runner |
-| Default-off rollout gate | 5.2.6 proof gate; rung 3 existing os.getenv pattern, rung 5 exact-value check |
-| Scoped still delivery/durable publication | 5.2.6; rung 2 existing FastAPI/SQLite/Pillow, rung 3 hmac/flock/fsync |
-| Final evidence manifest and readable logs | Proof gate; rung 3 hashlib/subprocess/json/gzip, no new packages |
-| Post lifecycle/editor/real proofs | 5.2.6/4.6/5.3/7; owning posting/portal/operator work, not duplicated here |
+| Existing crop graph/source check and request/receipt binding | §5.2.6 / §6.1; rung 2 existing filter/renderer; unchanged this round |
+| Guarded migration and once-per-row marker | §5.2.6 durability; rung 2 existing SQLite migration/logger/validator and partial-index pattern, rung 3 exceptions |
+| Stale replay and reversible fence/status | §5.2.6 / §7; rung 2 existing idempotency/status/fence and exact-value release flag |
+| Portable fixture and proof log hashes | Proof gate; rung 2 RenderTools; rung 3 shutil/hashlib/json/subprocess, no dependency added |
+| Source still/tenant route/atomic publication | §5.2.6; existing implementation retained and regression-tested |
+| Post lifecycle, editor, real media gates | §5.2.6 / §4.6 / §5.3 / §7; assigned owners above |
 
 ## Delivery, cleanup and limits
 
-Same branch `gb-crop-applied`; same draft [PR #548](https://github.com/KINGMAKER-SYSTEMS/content-posting-lab/pull/548).
-The final-head manifest and push/readback record are published in its body after
-the last commit. The generated manifest is never committed afterward, so its head
-stays the actual delivered head. It is also saved as lane `environment-final.json`.
-No merge, force push, main push, deployment, production D1, phone action or person
-message was authorized or performed. `git ls-files '*visualRecipeCompatibility*'`
-checked the Worker-comment ownership. `ollama ps` showed no loaded models; no
-model was started or used. Lane venv retained (`du -sh .venv`: 242 MB).
+Push only to `gb-crop-applied`, keep PR #548 draft, never merge. After the last
+commit, generate lane `environment-final.json` from a clean tree and publish
+it in the PR body, recording the final head and source/test/report/evidence
+hashes. Verify remote head, draft state and exact body readback. See lane
+STATE.md and LEDGER.tsv for that delivery record.
 
-Removed lane-owned disposable worktrees `ext/baseline-round2` and
-`ext/prefix-round2` using `git worktree remove --force`; removed generated Python/
-pytest caches, the external lane render/test scratch directory
-`/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round2` and lane `ext` symlink.
-`cleanup-round2.log` records each path and final empty `ollama ps`. Source,
-small run logs and the requested venv remain. No model weights were loaded.
+Removed only this round's disposable `ext/main` worktree, external
+`/Volumes/OWC-Envoy-Ultra/ec/1204-gb-lab-crop-round3` render/test scratch,
+`ext` symlink, and generated Python/pytest caches. Retained the requested venv,
+raw evidence, source and reports. No local AI model or server was started;
+`ollama ps` checked this session and no loaded models were listed.
 
-Not checked: real Good Boy/Warner media, three live stills, actual post-selected
-final races, preparation/claim, staff feed/export/Changes, operation work sets,
-portal client session/fetch/phone/Petal refusal, full #179 integration, live
-credentials, Python 3.11, Docker or whole offline CI. The exact owner and next
-verification step for each is above. This lane completes the in-repo round-2
-fixes; the feature as a whole remains blocked until those owners pass their gates.
+Not checked: production Python 3.11, Docker, full offline CI, full combined #179,
+real Good Boy/Warner source, actual post-selected final/preparing/claim races,
+staff outcomes/export, portal session/phone/Petal flows or live still population.
+The exact owner and proof steps are above. No deploy, production DB action,
+merge, force push, main push, credentials change or person message was performed.
+The assigned round-3 Lab fixes are complete; outside enablement gates remain.
 
-LANE STUCK: Posting #1964, portal delivery, full #179 integration and operator render/race/phone/Warner proofs must pass before Crop is enabled.
+LANE DONE

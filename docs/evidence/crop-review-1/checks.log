@@ -1,5 +1,0 @@
-$ ../.venv/bin/python -c import app; print("app import passed")
-app import passed
-exit 0
-$ git diff --check
-exit 0
