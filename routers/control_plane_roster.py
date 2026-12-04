@@ -15,7 +15,7 @@ from routers.control_plane_recipes import (
     list_registered_recipes,
     require_control_plane_bearer,
 )
-from services.content_engine_registry import load_engine_registry
+from services.content_engine_registry import load_content_engines, load_engine_registry
 from services.content_format_contracts import load_format_contracts
 from services.control_plane_generation import typed_recipe_spec
 from services.control_plane_job_store import LANE_RE, RESPONSE_SCHEMA
@@ -73,6 +73,7 @@ def _format_contract_snapshot() -> dict[str, Any]:
     try:
         contracts, contracts_hash = load_format_contracts()
         profiles, registry_hash = load_engine_registry()
+        engines, engines_hash = load_content_engines()
     except (OSError, ValueError, json.JSONDecodeError) as error:
         raise HTTPException(
             status_code=503, detail="content format contracts are unavailable",
@@ -119,6 +120,19 @@ def _format_contract_snapshot() -> dict[str, Any]:
         "schema": "content-lab.format-contract-status.v1",
         "contractsRegistryVersion": "sha256:" + contracts_hash,
         "engineRegistryVersion": "sha256:" + registry_hash,
+        # THE ONE ENGINE LIST (B9). The Worker takes its engine names and
+        # labels from here, recomputes contentEnginesVersion over `engines`
+        # and fails closed when it differs (scheduler/formatAuthority.js).
+        "contentEnginesVersion": engines_hash,
+        "engines": [
+            {
+                "engine": engine.engine,
+                "label": engine.label,
+                "materialSource": engine.material_source,
+                "executorKind": engine.executor_kind,
+            }
+            for engine in sorted(engines.values(), key=lambda entry: entry.engine)
+        ],
         "formats": formats,
     }
 

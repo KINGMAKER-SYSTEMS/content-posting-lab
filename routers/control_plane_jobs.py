@@ -43,6 +43,7 @@ from services.control_plane_image_video import IMAGE_VIDEO_FORMATS
 from services.control_plane_inventory import (
     _curated_used_windows,
     _dossier_source_recipe,
+    _GENERATED_ENGINES,
     _generated_unavailable_prompts,
     _generic_clean_video_reserved_media,
     _photo_jobs_paused,
@@ -51,6 +52,8 @@ from services.control_plane_inventory import (
     _photo_reservations,
     _PHOTO_RESERVATIONS_KEY,
     _slideshow_unavailable_signatures,
+    _SLIDESHOW_ENGINES,
+    _SOURCED_ENGINES,
     _truck_master_candidates,
     TRUCK_RECIPE_ID,
 )
@@ -329,17 +332,17 @@ async def _create_job_impl(
     publication_engine = publication.get("engine") if publication else None
     generation_recipe = (
         resolve_generation_recipe(publication)
-        if publication_engine == "ai_video"
+        if publication_engine in _GENERATED_ENGINES
         else None
     )
     source_recipe = (
         await asyncio.to_thread(_dossier_source_recipe, publication)
-        if publication_engine == "sourced_video"
+        if publication_engine in _SOURCED_ENGINES
         else None
     )
     slideshow_recipe = (
         resolve_slideshow_recipe(publication)
-        if publication_engine in {"sourced_slideshow", "lyrics_slideshows", "sourced_image"}
+        if publication_engine in _SLIDESHOW_ENGINES
         else None
     )
     if (

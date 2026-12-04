@@ -18,7 +18,7 @@ from fastapi import HTTPException
 
 from project_manager import PROJECTS_DIR
 from services import job_store_compaction as compaction
-from services.content_engine_registry import job_profile_authority_matches
+from services.content_engine_registry import job_profile_authority_matches, load_content_engines
 from services.content_format_contracts import CONTRACTS_PATH
 from services.control_plane_generation import (
     CATALOG_PATH,
@@ -214,7 +214,17 @@ _capabilities_cache: dict[
 _CAPABILITIES_CACHE_TTL_SECONDS = 2.0
 _CAPABILITIES_CACHE_MAX_ENTRIES = 4096
 
-_SLIDESHOW_ENGINES = frozenset({"sourced_slideshow", "lyrics_slideshows", "sourced_image"})
+# Engine families from recipes/content-engines.v1.json (B9): which engines
+# generate video from prompts, which recut a source library, and which render
+# slideshows. Read ONCE at import and loudly: a Lab whose engines file is
+# missing or invalid does not start (fail closed, visible in the deploy log)
+# rather than running with empty families that refuse every dispatch. A new
+# engine on an existing executor kind joins its family on the next Lab start
+# (every deploy is one) with no edit here.
+_ENGINES_AT_IMPORT, _ = load_content_engines()
+_GENERATED_ENGINES = frozenset(e for e, v in _ENGINES_AT_IMPORT.items() if v.family == "generated")
+_SOURCED_ENGINES = frozenset(e for e, v in _ENGINES_AT_IMPORT.items() if v.family == "sourced")
+_SLIDESHOW_ENGINES = frozenset(e for e, v in _ENGINES_AT_IMPORT.items() if v.family == "slideshow")
 _FINISHED_CLIP_FORMATS = frozenset({"outfit-faceless", "flower-morph", "glass-architecture"})
 # Formats the Lab makes nothing for on any page. An artist-carousel post is
 # finished slide images supplied through the page's vault pool
@@ -306,11 +316,11 @@ def _capabilities_catalog_signature(
     registered_bindings: list[tuple[Any, dict[str, Any]]],
 ) -> tuple[tuple[str, int, int, int, int], ...]:
     """The prompt-catalog freshness signature, included in the cache key
-    only when at least one registered binding is ai_video (the only engine
-    that reads the prompt catalog) — no ai_video binding, no cost, same as
-    the slideshow-only-when-present gate above."""
+    only when at least one registered binding is a generated-video engine
+    (the only family that reads the prompt catalog) — no such binding, no
+    cost, same as the slideshow-only-when-present gate above."""
     if any(
-        publication.get("engine") == "ai_video"
+        publication.get("engine") in _GENERATED_ENGINES
         for _, publication in registered_bindings
     ):
         return _prompt_catalog_freshness_signature()

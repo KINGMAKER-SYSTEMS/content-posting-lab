@@ -151,7 +151,9 @@ def _process_observation(pid):
     Path('/proc/self/stat').read_bytes()
     try:
         stat = Path(f'/proc/{pid}/stat').read_bytes()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # ENOENT: already gone. ESRCH: the open won but the process was reaped
+        # before the read; both are kernel proof the exact PID no longer exists.
         return None
     opening, closing = stat.find(b'('), stat.rfind(b')')
     assert opening > 0 and closing > opening
