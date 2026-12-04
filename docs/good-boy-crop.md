@@ -28,22 +28,33 @@ burned variants, including caption QA references, use the same crop.
 
 Old requests without the record keep their exact serialized shape. A non-default
 crop on these three receiptless pool pages no longer passes the source-matches
-check; rendering it without the record fails `crop_metadata_required`. Existing
-neutral requests remain usable for rollout. New crop-enabled posting callers
-must always send the record, including reset/default zoom. Petal has no opt-in.
+check; rendering it without the record fails `crop_metadata_required`. Existing durable neutral requests retain their serialized shape. New editable-page
+job submissions require the record, including reset/default zoom. Petal has no opt-in.
 
 ## Source image
 
 After an authenticated source download, workers save one uncropped frame for
-each editable page under the existing private render root. A newer request time
-wins under a per-page file lock. JPEG publication is atomic; temporary files are
-removed on failure. Images are at most 720 pixels tall and 60,000 bytes. A still
+each editable page under the private render root in `crop-images-v2`. A durable
+server-assigned AUTOINCREMENT admission order wins under a per-page file lock;
+caller timestamps cannot freeze the image. Legacy jobs receive an order once on
+first execution. JPEG contents and ordering mtime are fsynced before atomic replace,
+then the image directory and render root are fsynced. Temporary files are removed
+on handled failure; a process kill may leave an unservable temporary file, which
+the next writer replaces. Old `crop-images` files are left intact for rollback
+and never used with the new ordering scheme. Images are at most 720 pixels tall and 60,000 bytes. A still
 failure is logged and does not stop the final render. The first image requires
 one render job for that page; before it exists the route returns 404.
 
 `GET /api/control-plane/v1/clients/1c99ba5e/pages/{page_id}/crop-image`
-requires the existing machine bearer and the exact `X-RT-Page-Id`. The server's
-closed tenant/page map refuses Warner, Petal and unknown pages. The response is
+requires the existing machine bearer, exact `X-RT-Page-Id`, and a separate
+`X-RT-Crop-Token` identifying a server-configured tenant/page principal. Configure
+`CONTENT_LAB_CROP_IDENTITIES` as a JSON list of records with `token`, `client_id`
+and `page_ids` (nonempty string list). Issue separate secrets to each tenant
+proxy, never browser code; keep them out of logs. Duplicate tokens, malformed or
+missing configuration fail closed (503). Unknown credentials return 401; a valid
+Warner principal requesting the Good Boy URL returns 404. The URL and page header
+do not establish tenant membership. The closed resource map also refuses Warner
+resources, Petal and unknown pages. The response is
 `image/jpeg` with `Cache-Control: private, no-store`. No local path or source URL
 is accepted. The portal's signed-in client proxy must enforce its own client
 scope and fetch only when Crop is opened; no image is added to look JSON.
@@ -73,20 +84,54 @@ install a final. In rotational-posting-agent:
 - Fix the misleading comment in `visualRecipeCompatibility.js` (spec's old
   lines 178–185). That file is not in this Lab repo (`git ls-files` checked).
 
+## Current-crop delivery fence
+
+Before refresh, posting must deliver each committed crop through
+`PUT /api/control-plane/v1/clients/1c99ba5e/pages/{page_id}/crop-target`, with the
+same three credentials as the image route. Body is the crop record above.
+Revision must increase for every crop change, including Undo and Reset, even
+when zoom returns to an earlier value. An identical revision/value is idempotent;
+a lower revision or conflicting same-revision value returns 409. Persist a
+posting-side outbox with the crop commit and replay it until this PUT succeeds.
+Deliver it before enqueueing any render for the new crop. The shared Worker
+bearer alone cannot advance this target. Enqueue requires an exact current target;
+a missing target refuses `crop_target_required`; a mismatch refuses
+`crop_out_of_date`. Old idempotency replays return current status without changing
+the target. New editable-page submissions without a crop refuse
+`crop_metadata_required`, including default zoom. Old durable requests keep their
+original hashes; once a target exists, their crop-less results are fenced too.
+
+Crop and page metadata live in their own durable job columns; status does not
+revalidate legacy requests merely to expose crop. A job whose saved crop differs
+from the current target reports `state: kept_aside`, `crop_current: false`, and
+`error_code: crop_out_of_date`, with no downloadable artifacts or final hashes.
+Its immutable rendered bytes remain separate. Completed jobs are fenced on every
+status/artifact read, including changes arriving during file verification; ACK
+checks the current target in its write transaction. A late result and a replay
+cannot move the page target backwards. A current result reports its exact crop
+and `crop_current: true`.
+
+This is a delivery snapshot, not a distributed installation lock. A target can
+change after an HTTP response begins, or before the outbox reaches Lab. Posting
+MUST compare the receipt crop against its own authoritative target and recheck
+preparation/30-minute state atomically when installing the final. It must never
+use Lab `succeeded`, `crop_current`, a copied revision, or an ACK as permission to
+skip that conditional write. Already installed files stay available to claim.
+No job status causes a post to wait.
+
 ## PR #179 integration
 
-The current #179 diff changes post-render write decorators to Worker auth and
-adds a route-auth table/guard. It has no ffmpeg or post_render service patch.
-Preserve those decorators. This new GET already checks the same machine bearer
-inline and binds page plus tenant. When combining branches, register this exact
-route as `TOKEN` in `tests/test_route_auth_guard.py`'s `TABLE` and
-`docs/route-auth-table.md`, following the existing artifact GET row:
+Read and pinned #179 at `3c73214a008f3f9007302148754c735db10447b3`.
+Its diff changes write-route auth decorators, not ffmpeg or renderer services.
+Preserve its Worker dependencies. Our crop routes use a header-only dependency
+marked `route_auth_before_body`; its middleware discovers and checks it before
+parsing the new PUT body. A lane verification runs that exact pinned middleware
+against both real crop routes, including anonymous malformed bodies.
 
-```
-('GET', '/api/control-plane/v1/clients/{client_id}/pages/{page_id}/crop-image'):
-    ('TOKEN', '', 'CONTROL_PLANE_TOKEN bearer; exact page and fixed client/page map')
-```
-
-Those two files do not exist on this lane's base. Until the row is added #179's
-unclassified-route test will fail. Run its guard and Worker-call tests together
-with the crop tests after integration. This lane did not merge either branch.
+Apply `docs/pr179-crop-routes.patch` when combining with #179. It adds both routes
+as TOKEN to that branch's test and documentation tables. The patch applies to the
+pinned head and its `test_docs_table_matches` passes after application. These
+files do not exist on this lane's main base; do not copy in #179's entire security
+change merely to add two table rows. Full combined route-auth and Worker-call
+suites still must run after resolving the branches' older-base differences.
+This is an explicit integration prerequisite; no full combined pass is claimed.

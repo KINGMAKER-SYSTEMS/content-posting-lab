@@ -139,7 +139,7 @@ def test_source_still_is_uncropped_small_and_scoped(source, tmp_path, monkeypatc
     payload = crop_request(source_sha256=render.sha256(source.read_bytes()))
     root = tmp_path / 'jobs'
     store = jobs.PostRenderJobs(root)
-    store.save_crop_image(source, payload)
+    store.save_crop_image(source, payload, accepted_order=20)
     image = store.crop_image(CLIENT, PAGES[0])
     with Image.open(image) as picture:
         assert picture.format == 'JPEG' and picture.height <= 720
@@ -158,7 +158,8 @@ def test_source_still_is_uncropped_small_and_scoped(source, tmp_path, monkeypatc
     monkeypatch.setattr(routes, 'service', lambda: store)
     client = TestClient(app)
     url = f'/api/control-plane/v1/clients/{CLIENT}/pages/{PAGES[0]}/crop-image'
-    headers = {'Authorization': 'Bearer crop-test-token', 'X-RT-Page-Id': PAGES[0]}
+    monkeypatch.setenv('CONTENT_LAB_CROP_IDENTITIES', json.dumps([{'token': 'tenant-token', 'client_id': CLIENT, 'page_ids': list(PAGES)}]))
+    headers = {'Authorization': 'Bearer crop-test-token', 'X-RT-Page-Id': PAGES[0], 'X-RT-Crop-Token': 'tenant-token'}
     assert client.get(url).status_code == 401
     assert client.get(url, headers=headers).status_code == 200
     assert client.get(url.replace(CLIENT, 'c5dc9de7'), headers=headers).status_code == 404
@@ -171,7 +172,7 @@ def test_source_still_is_uncropped_small_and_scoped(source, tmp_path, monkeypatc
 def test_source_still_verifies_source_hash(source, tmp_path):
     store = jobs.PostRenderJobs(tmp_path / 'jobs')
     with pytest.raises(render.PostRenderError, match='hash'):
-        store.save_crop_image(source, crop_request())
+        store.save_crop_image(source, crop_request(), accepted_order=1)
     assert not list(store.root.rglob('*.jpg'))
 
 
@@ -198,8 +199,9 @@ def test_durable_result_binds_crop_and_replays_without_work(tmp_path, monkeypatc
         path.write_text(json.dumps(receipt))
     store = jobs.PostRenderJobs(tmp_path / 'jobs', renderer=renderer,
         fetcher=lambda req, path: path.write_bytes(b'source'), clock_ms=lambda: NOW)
-    monkeypatch.setattr(store, 'save_crop_image', lambda *args: None)
+    monkeypatch.setattr(store, 'save_crop_image', lambda *args, **kwargs: None)
     body = crop_submission()
+    store.set_crop_target(PAGES[0], render.PageCrop(**CROP))
     queued = store.enqueue(body, 'crop-idempotency')
     assert queued['crop'] == CROP and queued['state'] == 'queued'
     assert store.run_one()
@@ -218,14 +220,14 @@ def test_durable_result_binds_crop_and_replays_without_work(tmp_path, monkeypatc
 def test_older_source_does_not_replace_still(source, tmp_path):
     store = jobs.PostRenderJobs(tmp_path / 'jobs')
     payload = crop_request(source_sha256=render.sha256(source.read_bytes()))
-    store.save_crop_image(source, payload)
+    store.save_crop_image(source, payload, accepted_order=20)
     path = store.crop_image(CLIENT, PAGES[0])
     before = path.read_bytes()
     # Earlier job finishes later. No new ffmpeg call should replace the newer frame.
     earlier = payload.model_copy(update={'created_at_ms': payload.created_at_ms - 1000})
-    store.save_crop_image(source, earlier)
+    store.save_crop_image(source, earlier, accepted_order=10)
     assert path.read_bytes() == before
-    assert path.stat().st_mtime_ns == payload.created_at_ms * 1_000_000
+    assert path.stat().st_mtime_ns == 20
 
 
 def test_crop_reference_matches_burned_pixels(source, tmp_path):
@@ -254,6 +256,7 @@ def test_worker_makes_page_still_during_real_synthetic_job(source, tmp_path):
     content = source.read_bytes()
     store = jobs.PostRenderJobs(tmp_path / 'jobs', clock_ms=lambda: NOW,
         fetcher=lambda req, path: path.write_bytes(content))
+    store.set_crop_target(PAGES[0], render.PageCrop(**CROP))
     result = store.enqueue(crop_submission(source=content), 'crop-real-worker')
     assert store.run_one()
     assert store.status(result['id'])['state'] == 'succeeded'

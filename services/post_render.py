@@ -218,7 +218,12 @@ class PostRenderRequest(BaseModel):
         if self.crop is not None:
             if self.page_id not in EDITABLE_CROP_PAGES or self.schema_ != REQUEST_SCHEMA:
                 raise ValueError("crop is only available for editable Good Boy pages")
-            desired = normalized_visual_treatment(json.loads(self.render_treatment_json))["clipCrop"]
+            treatment = json.loads(self.render_treatment_json)
+            if not isinstance(treatment, dict) or "clipCrop" not in treatment:
+                raise ValueError("treatment missing clipCrop")
+            desired = normalized_visual_treatment(treatment).get("clipCrop")
+            if desired is None:
+                raise ValueError("treatment missing clipCrop")
             if desired != self.crop.model_dump(exclude={"page_revision"}):
                 raise ValueError("crop does not match render treatment")
             if self.source_visual_treatment_json is not None or self.source_duration_repair is not None:

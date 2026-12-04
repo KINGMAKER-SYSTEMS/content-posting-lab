@@ -1,0 +1,29 @@
+/Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+........................................................................ [ 13%]
+........................................................................ [ 27%]
+........................................................................ [ 40%]
+........................................................................ [ 54%]
+........................................................................ [ 67%]
+........................................................................ [ 81%]
+........................................................................ [ 94%]
+...........................                                              [100%]
+=============================== warnings summary ===============================
+../.venv/lib/python3.15/site-packages/starlette/testclient.py:37
+  /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/starlette/testclient.py:37: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+../.venv/lib/python3.15/site-packages/fastapi/routing.py:233: 421 warnings
+tests/test_good_boy_crop.py: 9 warnings
+tests/test_post_render_jobs.py: 72 warnings
+  /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/fastapi/routing.py:233: DeprecationWarning: 'asyncio.iscoroutinefunction' is deprecated and slated for removal in Python 3.16; use inspect.iscoroutinefunction() instead
+    is_coroutine = asyncio.iscoroutinefunction(dependant.call)
+
+tests/test_post_render_jobs.py::test_all_job_and_artifact_routes_require_auth_and_preserve_readiness
+  /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/lib/python3.15/site-packages/pydantic/_internal/_generate_schema.py:2422: UnsupportedFieldAttributeWarning: The 'alias' attribute with value 'schema' was provided to the `Field()` function, which has no effect in the context it was used. 'alias' is field-specific metadata, and can only be attached to a model field using `Annotated` metadata or by assignment. This may have happened because an `Annotated` type alias using the `type` statement was used, or if the `Field()` function was attached to a single member of a union type.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+531 passed, 504 warnings in 290.39s (0:04:50)

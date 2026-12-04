@@ -102,7 +102,11 @@ def _enqueue_as_control_plane(tmp_path, body: dict, key: str):
     from services import post_render_jobs as jobs
 
     worker = jobs.PostRenderJobs(tmp_path / "jobs")
-    return worker, worker.enqueue(jobs.RenderJobSubmission.model_validate(body), key)
+    item = jobs.RenderJobSubmission.model_validate(body)
+    if item.request.crop is not None:
+        # Crop-enabled posting delivers its committed target before refresh.
+        worker.set_crop_target(item.request.page_id, item.request.crop)
+    return worker, worker.enqueue(item, key)
 
 
 def test_live_worker_receiptless_pool_body_is_queued_for_a_page_not_on_the_list(tmp_path):
@@ -132,7 +136,9 @@ def test_live_worker_body_stripped_of_its_attestation_is_still_refused_off_the_l
 
 def test_every_listed_page_and_an_unlisted_one_render_an_attested_pool_clip(tmp_path):
     """No active pool-fed page's supply path may depend on the list: with the
-    Worker's attestation every listed page and an unlisted page are queued."""
+    Worker's attestation every listed page and an unlisted page are queued.
+    The three editable pages also carry their explicit default crop/revision;
+    all other request bodies retain the original Worker contract."""
     body = _live_worker_pool_body()
     for index, page_id in enumerate([*LISTED_PAGES, UNLISTED_PAGE]):
         candidate = json.loads(json.dumps(body))
@@ -143,6 +149,11 @@ def test_every_listed_page_and_an_unlisted_one_render_an_attested_pool_clip(tmp_
         candidate["request"]["slot_payload_sha256"] = hashlib.sha256(candidate["slot_payload_json"].encode()).hexdigest()
         candidate["request"]["slot_id"] = f"slot:origin-guard-{index}"
         slot["slot_id"] = candidate["request"]["slot_id"]
+        from services.post_render import EDITABLE_CROP_PAGES
+        if page_id in EDITABLE_CROP_PAGES:
+            crop = {**json.loads(candidate["request"]["render_treatment_json"])["clipCrop"], "page_revision": 0}
+            candidate["request"]["crop"] = crop
+            slot["crop"] = crop
         candidate["slot_payload_json"] = json.dumps(slot, separators=(",", ":"))
         candidate["request"]["slot_payload_sha256"] = hashlib.sha256(candidate["slot_payload_json"].encode()).hexdigest()
         _worker, accepted = _enqueue_as_control_plane(tmp_path / str(index), candidate, f"origin-guard-{index}")

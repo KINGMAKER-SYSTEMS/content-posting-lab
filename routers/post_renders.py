@@ -2,16 +2,18 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
+import json
 import os
 import logging
 import threading
 from pathlib import Path
 
-from fastapi import APIRouter, Body, Header, HTTPException
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse
 
 from routers.control_plane_recipes import require_control_plane_bearer
-from services.post_render import source_duration_repair_enabled
+from services.post_render import PageCrop, source_duration_repair_enabled
 from services.post_render_jobs import PostRenderJobs, RenderJobError, RenderJobSubmission
 from services.post_render_timed import TimedPostRenderRequest
 from services.slot_source_regeneration import SourceAckRequest, SourceRegenerationRequest
@@ -228,13 +230,56 @@ def artifact(job_id: str, kind: str, authorization: str | None = Header(default=
     return FileResponse(path, media_type=media_type, headers={"Cache-Control": "no-store"})
 
 
-@router.get("/v1/clients/{client_id}/pages/{page_id}/crop-image")
-def crop_image(client_id: str, page_id: str, authorization: str | None = Header(default=None),
-               x_rt_page_id: str | None = Header(default=None)):
-    """Machine-only source still; the portal proxy enforces the signed-in client."""
-    _authorize(authorization, x_rt_page_id, expected=page_id)
+def _crop_route_scope(request: Request):
+    page_id = request.path_params["page_id"]
+    _authorize(request.headers.get("authorization"), request.headers.get("x-rt-page-id"), expected=page_id)
+    _crop_identity(request.headers.get("x-rt-crop-token"), request.path_params["client_id"], page_id)
+
+
+# #179's middleware discovers this header-only dependency before parsing bodies.
+_crop_route_scope.route_auth_before_body = True
+
+
+@router.get("/v1/clients/{client_id}/pages/{page_id}/crop-image", dependencies=[Depends(_crop_route_scope)])
+def crop_image(client_id: str, page_id: str):
+    """Only a configured tenant/page principal may read this private source still."""
     try:
         return FileResponse(service().crop_image(client_id, page_id), media_type="image/jpeg",
                             headers={"Cache-Control": "private, no-store"})
+    except RenderJobError as error:
+        _http_error(error)
+
+
+def _crop_identity(token, client_id, page_id):
+    # Separate scoped service identities: the shared Worker bearer alone grants
+    # no tenant membership. Never accept client/page claims from URL or headers.
+    try:
+        principals = json.loads(os.environ["CONTENT_LAB_CROP_IDENTITIES"])
+        if not isinstance(principals, list) or not principals:
+            raise ValueError()
+        tokens = set()
+        for item in principals:
+            if (not isinstance(item, dict) or set(item) != {"token", "client_id", "page_ids"}
+                    or not isinstance(item["token"], str) or not item["token"]
+                    or not isinstance(item["client_id"], str) or not item["client_id"]
+                    or not isinstance(item["page_ids"], list) or not item["page_ids"]
+                    or any(not isinstance(p, str) or not p for p in item["page_ids"])
+                    or item["token"] in tokens):
+                raise ValueError()
+            tokens.add(item["token"])
+    except (KeyError, ValueError, TypeError):
+        raise HTTPException(503, "Crop identities are not configured") from None
+    principal = next((item for item in principals if token and
+        hmac.compare_digest(token.encode(), item["token"].encode())), None)
+    if principal is None:
+        raise HTTPException(401, "Invalid or missing crop identity")
+    if principal["client_id"] != client_id or page_id not in principal["page_ids"]:
+        raise HTTPException(404, "image not found")
+
+
+@router.put("/v1/clients/{client_id}/pages/{page_id}/crop-target", dependencies=[Depends(_crop_route_scope)])
+def crop_target(client_id: str, page_id: str, body: PageCrop):
+    try:
+        return service().set_crop_target(page_id, body)
     except RenderJobError as error:
         _http_error(error)

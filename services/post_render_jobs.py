@@ -26,7 +26,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from services.post_render import (
-    EDITABLE_CROP_PAGES, GOOD_BOY_CLIENT_ID, RenderTools, _run, _file_hash,
+    PageCrop, EDITABLE_CROP_PAGES, GOOD_BOY_CLIENT_ID, RenderTools, _run, _file_hash,
     Hash, Identity, MAX_SOURCE_BYTES, MAX_FINAL_BYTES, MAX_OVERLAY_BYTES, MAX_QA_BYTES,
     PostRenderError, PostRenderRequest, RenderedPost, VaultPoolOrigin, render_post, sha256, source_visual_matches, _caption_delivery,
     BURNED_REFUSED_MARKER, BURNED_REFUSED_SCHEMA, IN_APP_FALLBACK_CLEAN_ONLY_CODES,
@@ -506,6 +506,8 @@ class PostRenderJobs:
         with self._db() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+                CREATE TABLE IF NOT EXISTS crop_image_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT UNIQUE NOT NULL);
+                CREATE TABLE IF NOT EXISTS crop_targets (page_id TEXT PRIMARY KEY, crop_json TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS jobs (
                     id TEXT PRIMARY KEY, slot_id TEXT NOT NULL, slot_hash TEXT NOT NULL,
                     request_hash TEXT NOT NULL, submission_json TEXT NOT NULL,
@@ -538,13 +540,26 @@ class PostRenderJobs:
                 "planned_at_ms", "acknowledged_at_ms", "retired_at_ms",
                 "final_byte_length", "age_out_checked_at_ms",
             )
-            text_columns = ("final_sha256", "qa_frame_sha256", "output_authority_json")
+            text_columns = ("final_sha256", "qa_frame_sha256", "output_authority_json", "crop_json", "crop_page_id")
             for name in integer_columns:
                 if name not in columns:
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {name} INTEGER")
             for name in text_columns:
                 if name not in columns:
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {name} TEXT")
+            for row in db.execute("SELECT id,submission_json FROM jobs WHERE crop_json IS NULL AND crop_page_id IS NULL"):
+                try:
+                    saved = json.loads(row["submission_json"])["request"]
+                    if not isinstance(saved, dict):
+                        continue
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if saved.get("page_id") in EDITABLE_CROP_PAGES:
+                    db.execute("UPDATE jobs SET crop_page_id=? WHERE id=?", (saved["page_id"], row["id"]))
+                if saved.get("crop") is not None:
+                    crop = PageCrop.model_validate(saved["crop"])
+                    db.execute("UPDATE jobs SET crop_json=?,crop_page_id=? WHERE id=?",
+                               (json.dumps(crop.model_dump(), sort_keys=True), saved["page_id"], row["id"]))
             db.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS jobs_final_sha256_authority "
                 "ON jobs(final_sha256) WHERE final_sha256 IS NOT NULL"
@@ -710,6 +725,44 @@ class PostRenderJobs:
         finally:
             db.close()
 
+    @staticmethod
+    def _set_crop_target(db, page_id, crop):
+        if page_id not in EDITABLE_CROP_PAGES:
+            raise RenderJobError("artifact_not_found")
+        crop = PageCrop.model_validate(crop)
+        raw = json.dumps(crop.model_dump(), sort_keys=True)
+        old = db.execute("SELECT crop_json FROM crop_targets WHERE page_id=?", (page_id,)).fetchone()
+        if old:
+            previous = json.loads(old["crop_json"])
+            if previous["page_revision"] > crop.page_revision:
+                raise RenderJobError("crop_revision_stale")
+            if previous["page_revision"] == crop.page_revision and old["crop_json"] != raw:
+                raise RenderJobError("crop_revision_conflict")
+        db.execute("INSERT INTO crop_targets(page_id,crop_json) VALUES(?,?) "
+                   "ON CONFLICT(page_id) DO UPDATE SET crop_json=excluded.crop_json", (page_id, raw))
+        return crop.model_dump()
+
+    def set_crop_target(self, page_id, crop):
+        """Posting pushes each committed crop, including undo/reset, before refresh.
+
+        Revisions increase even when zoom returns to a previous value. This is a
+        Lab delivery fence, not authority to install a final into a planned post.
+        """
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            return self._set_crop_target(db, page_id, crop)
+
+    def _crop_current(self, row, db=None):
+        if row["crop_page_id"] is None:
+            return True
+        if db is None:
+            with self._db() as connection:
+                return self._crop_current(row, connection)
+        target = db.execute("SELECT crop_json FROM crop_targets WHERE page_id=?", (row["crop_page_id"],)).fetchone()
+        if row["crop_json"] is None:
+            return target is None  # legacy neutral jobs lose delivery authority after opt-in
+        return target is not None and target["crop_json"] == row["crop_json"]
+
     def enqueue(self, submission: RenderJobSubmission, key: str) -> dict:
         if not re.fullmatch(r"[A-Za-z0-9._:-]{8,200}", key):
             raise RenderJobError("invalid_idempotency_key")
@@ -729,6 +782,14 @@ class PostRenderJobs:
             if ((existing_key and existing_key["request_hash"] != request_hash)
                     or (existing and existing["request_hash"] != request_hash)):
                 raise RenderJobError("idempotency_conflict")
+            if not existing and request.page_id in EDITABLE_CROP_PAGES and request.crop is None:
+                raise RenderJobError("crop_metadata_required")
+            if request.crop is not None:
+                target = db.execute("SELECT crop_json FROM crop_targets WHERE page_id=?", (request.page_id,)).fetchone()
+                if target is None:
+                    raise RenderJobError("crop_target_required")
+                if target["crop_json"] != json.dumps(request.crop.model_dump(), sort_keys=True):
+                    raise RenderJobError("crop_out_of_date")
             if not existing:
                 has_provenance = submission.source_provenance is not None
                 pool_without_provenance = pool_supplied_submission(submission)
@@ -755,6 +816,11 @@ class PostRenderJobs:
                     planned_at_ms = _planned_at_ms(submission.slot_payload_json)
                 db.execute("UPDATE jobs SET state='queued',attempt_id=NULL,attempts=0,available_at_ms=?,updated_at_ms=?,error_code=NULL,receipt_sha256=NULL,planned_at_ms=? WHERE id=?",
                            (now, now, planned_at_ms, job_id))
+            if request.page_id in EDITABLE_CROP_PAGES:
+                db.execute("INSERT OR IGNORE INTO crop_image_orders(job_id) VALUES(?)", (job_id,))
+            if request.crop is not None:
+                db.execute("UPDATE jobs SET crop_json=?,crop_page_id=? WHERE id=?",
+                           (json.dumps(request.crop.model_dump(), sort_keys=True), request.page_id, job_id))
             db.execute("INSERT OR IGNORE INTO idempotency(key,job_id,request_hash) VALUES(?,?,?)", (key, job_id, request_hash))
         return self.status(job_id)
 
@@ -782,9 +848,14 @@ class PostRenderJobs:
     def status(self, job_id: str) -> dict:
         row = self._row(job_id)
         result = {key: row[key] for key in ("id", "slot_id", "slot_hash", "state", "attempts", "created_at_ms", "updated_at_ms", "error_code", "acknowledged_at_ms", "retired_at_ms")}
-        request = RenderJobSubmission.model_validate_json(row["submission_json"]).request
-        if request.crop is not None:
-            result["crop"] = request.crop.model_dump()
+        if row["crop_json"] is not None:
+            result["crop"] = json.loads(row["crop_json"])
+        if row["crop_page_id"] is not None:
+            result["crop_current"] = self._crop_current(row)
+            if not result["crop_current"]:
+                result.update(state="kept_aside", error_code="crop_out_of_date", retryable=False,
+                              schema="content-lab.post-render-status.v1")
+                return result
         result["schema"] = "content-lab.post-render-status.v1"
         if row["state"] == "regeneration_needed":
             result["next_action"] = "regenerate_source_with_treatment_provenance"
@@ -1406,12 +1477,17 @@ class PostRenderJobs:
         if kind not in names:
             raise RenderJobError("artifact_not_found")
         row = self._row(job_id)
+        if not self._crop_current(row):
+            raise RenderJobError("crop_out_of_date")
         if row["state"] != "succeeded" or row["retired_at_ms"] is not None:
             raise RenderJobError("artifact_not_ready")
         output = self._output(row)
         if not all((output / name).is_file() for name in ("receipt.json", "final.mp4", "qa.jpg", "decode.json")):
             raise RenderJobError("artifact_not_ready")
         self._verify_output(row)
+        # Verification can be slow; do not deliver a target superseded during IO.
+        if not self._crop_current(row):
+            raise RenderJobError("crop_out_of_date")
         path = self._output(row) / names[kind]
         if not path.is_file():
             raise RenderJobError("artifact_not_found")
@@ -1436,6 +1512,9 @@ class PostRenderJobs:
             self._persist_output_authority(row, authority)
             now = self.clock_ms()
             with self._db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                if not self._crop_current(row, db):
+                    raise RenderJobError("crop_out_of_date")
                 db.execute(
                     "UPDATE jobs SET acknowledged_at_ms=? WHERE id=? AND acknowledged_at_ms IS NULL",
                     (now, job_id),
@@ -1909,29 +1988,29 @@ class PostRenderJobs:
         # This route has a server-owned tenant/page map, never a caller-selected path.
         if client_id != GOOD_BOY_CLIENT_ID or page_id not in EDITABLE_CROP_PAGES:
             raise RenderJobError("artifact_not_found")
-        image = self.root / "crop-images" / f"{page_id}.jpg"
+        image = self.root / "crop-images-v2" / f"{page_id}.jpg"
         if image.is_symlink() or not image.is_file() or not 0 < image.stat().st_size <= 60_000:
             raise RenderJobError("artifact_not_found")
         return image
 
-    def save_crop_image(self, source: Path, request: PostRenderRequest):
+    def save_crop_image(self, source: Path, request: PostRenderRequest, *, accepted_order: int):
         """One recent verified source frame per editable page, before any crop.
 
         The per-page lock prevents concurrent workers publishing an older source over
-        a newer one. mtime stores the immutable request time; publication is atomic.
+        a newer one. mtime stores the server-assigned SQLite insertion sequence; publication is durable.
         """
         if request.page_id not in EDITABLE_CROP_PAGES:
             return
         actual, _ = _file_hash(source, MAX_SOURCE_BYTES)
         if actual != request.source_sha256:
             raise PostRenderError("source_sha256_mismatch", "source hash mismatch")
-        directory = self.root / "crop-images"
+        directory = self.root / "crop-images-v2"
         directory.mkdir(mode=0o700, exist_ok=True)
         image = directory / f"{request.page_id}.jpg"
         with (directory / f"{request.page_id}.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             try:
-                if image.exists() and image.stat().st_mtime_ns >= request.created_at_ms * 1_000_000:
+                if image.exists() and image.stat().st_mtime_ns >= accepted_order:
                     return
                 temporary = directory / f"{request.page_id}.tmp.jpg"
                 try:
@@ -1951,12 +2030,24 @@ class PostRenderJobs:
                             break
                     if temporary.stat().st_size > 60_000 or picture.height > 720:
                         raise PostRenderError("crop_image_too_large", "source still exceeds its budget")
-                    os.utime(temporary, ns=(request.created_at_ms * 1_000_000,) * 2)
+                    os.utime(temporary, ns=(accepted_order,) * 2)
+                    with temporary.open("rb") as file:
+                        os.fsync(file.fileno())
                     os.replace(temporary, image)
                 finally:
                     temporary.unlink(missing_ok=True)
             finally:
-                fcntl.flock(lock, fcntl.LOCK_UN)
+                try:
+                    # Also flush a replay/older-writer skip: a previous process
+                    # may have died after rename but before syncing the directory.
+                    for parent in (directory, self.root):
+                        descriptor = os.open(parent, os.O_RDONLY)
+                        try:
+                            os.fsync(descriptor)
+                        finally:
+                            os.close(descriptor)
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
 
     def _execute(self, old):
         if not self._has_workspace_capacity(job_id=old["id"]):
@@ -1996,7 +2087,11 @@ class PostRenderJobs:
                     renderer_kwargs["source_origin"] = submission.source_origin
             if request.page_id in EDITABLE_CROP_PAGES:
                 try:
-                    self.save_crop_image(source, request)
+                    with self._db() as db:
+                        # Legacy jobs acquire an order once; retries/restarts retain it.
+                        db.execute("INSERT OR IGNORE INTO crop_image_orders(job_id) VALUES(?)", (row["id"],))
+                        accepted_order = db.execute("SELECT id FROM crop_image_orders WHERE job_id=?", (row["id"],)).fetchone()[0]
+                    self.save_crop_image(source, request, accepted_order=accepted_order)
                 except Exception:
                     log.exception("crop source still failed page=%s", request.page_id)
             self.renderer(source, self._output(row), request, **renderer_kwargs)

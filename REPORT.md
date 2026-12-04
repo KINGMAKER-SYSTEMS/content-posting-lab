@@ -1,197 +1,180 @@
-# Crop applied in Content Lab
+# Crop review fixes — draft PR #548
 
-## Done
+Branch: `gb-crop-applied`, base `4e64c9f`, first draft `fd59ed1`.
+PR: https://github.com/KINGMAKER-SYSTEMS/content-posting-lab/pull/548
+No deploy, production D1 access, merge, main push, force push, or person-message.
 
-Built the Lab part of frozen Look Editor draft 48 section 5.2 item 6 on
-`gb-crop-applied`, from main `4e64c9f`. No deployment, production database change,
-merge, main push, or message to a person was performed.
+The Lab fixes are implemented. Posting admission/claim/history, portal work, and
+operator proof are still required. Keep this PR draft and the portal crop gate
+closed. Lab success is never authority to install a post's final.
 
-- Drop, Off Duty and Glass use the existing centered `_clip_crop_filter` in the
-  delivery graph. Default zoom keeps the old graph. Petal cannot opt in.
-- A non-default crop on these receiptless pool sources no longer counts as a
-  source that already matches. Rendering that crop without metadata is refused before media IO. Existing pool source authorization remains required.
-- New crop-enabled callers send `{zoom, focusX:0.5, focusY:0.5, page_revision}` in
-  `crop`, in both request and hashed slot. Zoom must match `clipCrop`. Status and
-  receipt retain it; receipt validation refuses a different revision. Reset/default
-  callers send it too. Old requests omit the new field exactly as before.
-- The clean final, burned final and caption QA reference share the same crop.
-- Workers save an uncropped source JPEG per editable page: height <=720, bytes
-  <=60,000. Publication uses a per-page lock and atomic replace. Older request
-  times cannot replace newer images. Failed still creation is logged without
-  stopping the final render.
-- A separate machine-authenticated image GET binds the client and exact page.
-  Warner, Petal, wrong-page and traversal requests are refused. Images are never
-  in look JSON. See `docs/good-boy-crop.md` for the exact request and route contract.
-- Synthetic Warner-shaped final, receipt and QA bytes are compared against the
-  whole renderer loaded from pinned main, using the same source and clock.
+## Each review item
 
-## Not done / release blockers
+C = REVIEW-CODEX.md; G = REVIEW-GLM.md; Gemini's positive claims are checked below.
+All reviews were read from `review-1/`. Source was re-found in this session.
 
-The complete requested end-to-end crop behavior is **not finished** in this repo.
-`services/post_render.py` explicitly leaves final-object admission to its caller;
-`services/post_render_jobs.py` owns jobs, not scheduled posts. This checkout has
-no posting Worker or portal. The following must land in rotational-posting-agent
-and the portal before crop is enabled:
-
-1. Current-crop comparison at final installation, out-of-date refresh/requeue,
-   keeping the old final until a matching one can be installed, atomic preparation
-   boundary checks, keeping/discarding late results, and never waiting at claim.
-2. Durable crop-operation work sets, delivered/previous-framing/cancelled outcomes,
-   supersession, operation history and staff exports. Staff copy must be exactly
-   `Crop render out of date on {page}; re-rendering.` at the 30-minute window.
-3. Posting and portal image proxies, signed-in client checks and fetching the
-   image only when Crop opens. Live stills for all three pages require their own
-   source jobs; this lane only generated synthetic test images.
-4. The misleading comment in `visualRecipeCompatibility.js` (spec's old lines
-   178–185). `git ls-files '*visualRecipeCompatibility*'` returned no file here.
-   Update it in the posting repo to say the explicit crop is applied in Lab for
-   these three pages; do not claim pool grade/speed are reapplied.
-5. Operator real Good Boy render, real crop races and phone framing checks below.
-
-A Lab `succeeded` job is not permission to replace a post's final. Its receipt
-only proves the crop requested for those immutable bytes. No portal proof flag
-was enabled. No claim, schedule or post data was changed.
-
-## PR #179 overlap
-
-Read `gh pr diff 179 --repo KINGMAKER-SYSTEMS/content-posting-lab` before edits.
-At check time it was OPEN, head `3c73214a008f3f9007302148754c735db10447b3`.
-The current diff touches `routers/post_renders.py` auth decorators; it has **no**
-`services/post_render.py` or `services/ffmpeg.py` diff. This branch leaves existing
-write decorators alone and appends a GET with the existing bearer/page checks.
-
-When combining with #179, add the exact new GET to its
-`tests/test_route_auth_guard.py` TABLE and `docs/route-auth-table.md` as TOKEN,
-following the artifact GET. Those files do not exist on this base. The exact row
-is in `docs/good-boy-crop.md`. Without it, #179's unclassified-route test will fail.
-Preserve #179's Worker-auth dependencies on writes. The combined branches were
-not tested; this integration step is a release blocker, not a claim of merge
-readiness. #179 was not merged or edited.
-
-## Spec map and checked source locations
-
-| Spec | Work / boundary |
+| Review item | Disposition and proof |
 | --- | --- |
-| 5.2 item 6, lines 980–985 | Lab graph + non-default source check implemented. Re-found `_video_graph` at main line 564 and `source_visual_matches` at 934+, rather than trusting the old :899 cite. `_clip_crop_filter` is still at ffmpeg.py:361. |
-| 5.2 item 6, lines 986–1003 | Request/result identity implemented in Lab. Planned-post replacement, claim, work sets and outcomes require posting code, absent here. |
-| 5.2 item 6, lines 1005–1007 | Worker-produced small source still and client/page-scoped image route implemented; portal fetch behavior requires its repo. |
-| 5.2 item 6, lines 1008–1013 | Synthetic checks below; operator proofs pending. Worker comment absent, listed above. |
-| 6 item 1 | Rechecked current graph/source exception; changed only the named editable pool path. |
-| 7, lines 1123–1133 | Exact real race procedure below; not executed here. |
-| 4.6 / 5.3 | Posting-owned work-set/outcome and staff-copy contract documented, not implemented here. |
+| C1 current crop fence; G1 posting scope | **Fixed in Lab; posting portion out of repo.** SQLite holds the authoritative crop target delivered by a scoped PUT. Enqueue requires it and never advances it from a shared-bearer job request. Older/in-flight/completed/replayed results report kept_aside with their original crop, no final hashes/links; artifact reads refuse them, including a target change during file verification; ACK rechecks in its write transaction. `test_late_crop_is_kept_aside_after_new_target` exercises zoom 1/1.5/3, increasing revision, conflicting revision, restart, replay and matching successor bytes. Posting's atomic final install, preparation boundary, no-wait claim and outcomes remain contract P below. |
+| C2 authenticated image tenant | **Fixed.** Existing Worker bearer plus a distinct tenant/page service credential; identity comes from server configuration, never the URL/page header. A Warner principal requesting the Good Boy URL is refused, while a valid Good Boy principal receives its image. Missing/malformed config fails closed. Tests: scoped identity/missing image plus six malformed-config cases in `test_crop_review.py`. |
+| C3 framing proof | **Fixed synthetic proof; real proof out of repo/operator access.** Decode final MP4 and measure the two edges and center of a known green source landmark for zoom 1, 1.5 and 3. This verifies crop amount and centering in delivered video. Keep the original mean-difference test only as extra coverage. The Warner-shaped whole-main-renderer comparison still checks exact MP4, receipt and QA bytes; it proves this fixture, not every real Warner output or delivery variant. Operator steps O below remain required. |
+| C4 auditable runs | **Fixed evidence.** Commit baseline/final logs and environment metadata under `docs/evidence/crop-review-1/`. Rerun jobs/source tests after the final changes, plus render/timed/receipt/legacy/pool suites. Commands and counts below. Original baseline checks are retrospective, not a claim of chronological test-first development. New initial review regressions failed before the corresponding fixes on the first draft (9 failed). Later added cases have retrospective baseline evidence. |
+| C5 still crash durability | **Fixed.** Per-page flock; JPEG file plus ordering metadata fsynced before replace, then directory/root fsynced. Server admission sequence persists across retries. Three tests inject failure before/after replace or normal completion, assert complete old/new JPEG, retry, and race visibly different older/newer sources. Real host power-loss testing is not performed; durability relies on the storage honoring fsync. |
+| C6 delivery/portal/Petal/comment | **Out of repo/operator access.** Lab source jobs generate the still and separate route serves it. Portal fetch-on-open, Petal page-look refusal, three real recent page sources and phone checks require P/O below. `git ls-files '*visualRecipeCompatibility*'` returns no file here. |
+| G2 real proof gate | **Out of repo/operator access.** No real client media or post schedule accessed. Follow O below; gate stays closed. |
+| G3 #179 route auth | **Fixed component compatibility; full integration pending.** Header-only crop dependency is discovered by pinned #179 middleware before parsing bodies. Six direct checks passed. Included exact two-route table/docs patch applies to pinned #179; its docs/table test passes after application. Full branch integration is not claimed: that branch is based on older main and cannot be overlaid wholesale onto this lane. Apply the supplied patch and run the full guard/Worker-call suite when combining. |
+| G4 KeyError -> ValidationError | **Rejected literal failure claim; hardened explicit input.** Checked `normalized_visual_treatment`: it always returns clipCrop (defaulting neutral). Thus the alleged KeyError is not reproduced on this base. Explicit crop requests now reject a missing raw clipCrop with ValueError/ValidationError rather than accepting implicit neutral. Dedicated test passes. |
+| G5 caller time controls still | **Fixed.** Durable server-assigned AUTOINCREMENT admission sequence, never request.created_at_ms. A new private `crop-images-v2` directory prevents old timestamp-based JPEGs from freezing updates. Old files remain untouched for rollback. Tests use a newer red source with caller time zero versus older source with later caller time. |
+| G6 status reparses request | **Fixed.** Crop/page metadata stored separately at enqueue, backfilled from saved JSON once for crop rows. Queued legacy status avoids current-schema validation; invalid legacy JSON remains readable as job metadata across restart. Existing old-schema DB test also passes after fixing an intermediate migration failure. Other pre-existing authority checks still validate requests when needed to serve final bytes. |
+| G7 missing-image route | **Fixed.** Authenticated fresh-store GET is 404 before any still exists; after a JPEG is present it is 200, with principal isolation checks. |
+| Gemini: locking/crash safety described as perfect; tenant isolation accepted from URL allowlist | **Rejected overstatements.** Original code had atomic normal-operation publication but no fsync, and URL allowlisting did not authenticate tenant membership. Both are corrected and tested above. Other positive render/binding claims are verified by the suites below. |
 
-Page identities were checked in repo tests (including
-`test_pool_supplied_page_ids.py`, `test_captionless_pool_recipe.py`, and
-`test_pool_supplied_worker_contract.py`), rather than inferred from display names.
-Good Boy and Warner data, members and settings were never copied across.
+## Exact verification commands and counts
 
-## Tests and commands
+Environment: lane `.venv`, created with `python3 -m venv .venv` in the first
+round. Current interpreter/dependency versions, ffmpeg version, base/head IDs
+and production-file hashes are in `docs/evidence/crop-review-1/environment.txt`.
+Failure logs are attached as `.log.gz` archives preserving exact output bytes;
+read with `gzip -dc <path.log.gz>`. Passing logs remain text.
+Production Python 3.11 and Docker were not run. Repo AGENTS forbids running the
+whole offline CI gate locally; these are focused touched-area suites.
 
-Run from the lane unless a command starts with `cd repo`. Logs are kept in the
-lane. The venv is inside the lane as requested. Selected direct runtime packages
-were pinned to this repo's requirements; this is a focused test environment, not
-a full production image. Python is 3.15.2 here; production Docker targets 3.11.
+Commands are run from the lane unless stated otherwise. Render scratch uses
+lane `ext`, pointing to the lane's own directory on the external drive.
 
-- Setup: `python3 -m venv .venv`. Install commands and package results are in
-  `venv-install.log`, `venv-pins.log`, `venv-extra.log`, `venv-telegram.log`.
-- Initial focused run:
-  `cd repo && ../.venv/bin/python -m pytest -q tests/test_good_boy_crop.py tests/test_post_render_jobs.py tests/test_source_treatment.py tests/test_post_render.py`
-  **531 passed**, `focused.log`. This preceded the final single-scale graph
-  adjustment and one added wiring test; the affected final tests are below.
-- Final red-first run, production files restored to main for this run, then our
-  saved patch reapplied:
-  `cd repo && ../.venv/bin/python -m pytest -q tests/test_good_boy_crop.py --basetemp=../ext/red-final`
-  **24 failed, 1 passed** on original main code.
-  `red-final.log` has each failing test ID. The unchanged Warner baseline control
-  passes main by design; it checks preservation, not missing new behavior.
-- Final verification:
-  `cd repo && ../.venv/bin/python -m pytest -q tests/test_good_boy_crop.py tests/test_post_render.py tests/test_post_render_timed.py tests/test_post_render_timed_jobs.py tests/test_post_render_receipt_authentication.py tests/test_post_render_authority_corruption.py tests/test_post_render_nested_authority.py tests/test_post_render_dual_dedup.py tests/test_post_render_legacy_upgrade.py tests/test_pool_supplied_page_ids.py tests/test_pool_supplied_worker_contract.py --basetemp=../ext/final`
-  **510 passed**, `final-tests.log` (final code).
-- `git diff --check`: exit 0, no whitespace errors after tests.
-- `cd repo && ../.venv/bin/python -c 'import app'`: exit 0, no output (`import.log`).
+- Before review fixes, `cd repo && ../.venv/bin/python -m pytest -q tests/test_crop_review.py --basetemp=../ext/red-review`: **9 failed**, `red-review.log`. This initial file had nine review regression cases.
+- Original main in disposable worktree, with final test files copied in:
+  `cd ext/baseline && /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/bin/python -m pytest -q tests/test_good_boy_crop.py tests/test_crop_review.py --basetemp=/Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/ext/red-main-complete-2`:
+  **44 failed, 2 passed**, `red-main-complete.log`. Controls: Warner byte preservation and queued legacy status already work on original main. Other cases fail on original main. This is a retrospective baseline comparison.
+- `cd repo && ../.venv/bin/python -m pytest -q tests/test_crop_review.py tests/test_good_boy_crop.py tests/test_post_render_jobs.py tests/test_source_treatment.py --basetemp=../ext/targeted-final`: **207 passed**, `targeted-final.log` (before the final added assertions on existing cases).
+- Updated Worker contract: `cd repo && ../.venv/bin/python -m pytest -q tests/test_pool_supplied_worker_contract.py --basetemp=../ext/worker-final`: **5 passed**, `worker-final.log`. Its changed all-page case also fails original main: `cd ext/baseline && /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/bin/python -m pytest -q tests/test_pool_supplied_worker_contract.py -k test_every_listed_page_and_an_unlisted_one_render_an_attested_pool_clip --basetemp=/Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/ext/red-worker`: **1 failed, 4 deselected**, `red-worker.log`.
+- Final crop assertions: `cd repo && ../.venv/bin/python -m pytest -q tests/test_good_boy_crop.py tests/test_crop_review.py --basetemp=../ext/crop-complete`: **46 passed**, `crop-complete.log`.
+- `./verify-final.sh`: **692 passed**, `verified-final.log`. The committed script records the full exact pytest command including render, timed, receipt, authority, dedup, legacy and pool files.
+- Safety mutants in a disposable worktree using the same final files: disable `_crop_current` and `_crop_identity`, then `cd ext/mutant && /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/bin/python -m pytest -q tests/test_crop_review.py -k 'late_crop or scoped_identity' --basetemp=/Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/ext/mutant-tests`: **4 failed, 17 deselected**, `mutants.log`. Restore those files, bypass the `_video_graph` crop condition, then `cd ext/mutant && /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/bin/python -m pytest -q tests/test_crop_review.py -k final_mp4_landmarks --basetemp=/Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/ext/mutant-framing`: **2 failed, 1 passed, 18 deselected**, `mutant-framing.log` (neutral zoom control still passes). These tests catch disabled fences and a render that omits crop. Mutants never enter the branch.
+- Final durability adjustment: the last skip/retry path also flushes both directories, so a prior rename interrupted before fsync becomes durable on replay. After this change, `cd repo && ../.venv/bin/python -m pytest -q tests/test_crop_review.py tests/test_good_boy_crop.py tests/test_post_render_jobs.py tests/test_source_treatment.py --basetemp=../ext/durable-final`: **207 passed**, `durable-final.log`. The broad render run began before this last still-only adjustment; the final source/job/crop rerun covers the affected module on the final code.
+- `.venv/bin/python verify_auth179.py`: **6 checks passed**, `auth179.log`. Script loads `services/route_auth.py` directly from pinned #179 Git object and uses the actual lane crop router with its middleware.
+- `git -C ext/auth-combined apply --check /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/repo/docs/pr179-crop-routes.patch`: exit 0 at pinned #179. After applying it, `cd ext/auth-combined && /Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/.venv/bin/python -m pytest -q tests/test_route_auth_guard.py -k test_docs_table_matches --basetemp=/Users/rt-studio-mac/dev/ec/work/1204-gb-lab-crop/ext/auth-table-final`: **1 passed, 905 deselected**, `auth-table.log`.
+- `cd repo && ../.venv/bin/python -c 'import app; print("app import passed")'`: exit 0; `git diff --check`: exit 0. Recorded in `checks.log`.
 
-Tests cover all three editable pages, zoom/focus/revision validation, slot and
-receipt binding, replay/restart, refusal before IO, real synthetic cropped pixels,
-burned-caption reference QA, still size and uncropped pixels, older-image ordering,
-worker-to-still wiring, auth, tenant/page isolation, and full-main-renderer byte
-comparison for a synthetic Warner-shaped page. No real client media was used.
+Intermediate runs were not promoted to final proof: first focused run 36 passed /
+1 message assertion failure, fixed; first broad/job runs exposed invalid legacy
+JSON in migration, fixed. The next broad run had 691 passes and one old Worker
+fixture failure: the three editable pages now require explicit default crop and a
+delivered target. Updated only those pages' fixture requests; other pages keep
+the original Worker body. That file then passed all 5 tests. The broad suite was
+rerun after this test-only change. Intermediate logs remain in the lane.
+Original first-round counts remain historical in REPORT-before-review.md.
 
-## Ponytail ladder
+## P: exact posting/portal contract, outside this checkout
 
-| Piece | Rung used |
+1. At crop commit, transactionally save the crop with increasing crop revision
+   (including Undo/Reset), operation ID, target and eligible-post work set.
+   Persist an outbox to send the scoped crop-target PUT in
+   `docs/good-boy-crop.md`; replay until delivered. Push before refreshed renders.
+   Every new editable render request AND hashed slot carries exact crop/revision,
+   including default zoom. New Lab jobs without it now refuse. Revision copied
+   onto a post is never evidence of final framing. Initial old crop jobs without
+   a target remain fenced until the actual current target is delivered.
+2. A crop change queues refresh without deleting the existing final. On result,
+   validate receipt/bytes and atomically compare receipt crop with the post's
+   authoritative current target AND preparation/30-minute state at installation.
+   Lab's delivery fence cannot revoke an HTTP stream already in progress or know
+   a commit whose outbox has not arrived. A stale render is kept aside; it never
+   overwrites a chosen final. Already marked/preparing posts keep their final.
+   Matching completion at 29 minutes after save at 31 is discarded, not installed.
+3. Claim never waits: immediately use the available existing final. At the
+   30-minute window emit exactly `Crop render out of date on {page}; re-rendering.`
+   Persist previous-framing miss with the posted result, staff export and Changes
+   history (or cancellation). Keep operation membership/outcomes durable through
+   restart/replay and supersession; complete under spec 4.6. New posts use current
+   crop. Size/color updates do not wait for crop or get lost when crop is behind.
+4. Portal authenticates the signed-in client and page before selecting its own
+   tenant-bound server credential. Never put either machine secret in the browser.
+   Fetch the image only when Crop opens, never inside look JSON. Petal's look,
+   Crop/Save controls and page-look mutation remain refused with
+   `look_fixed_for_page`; its current fixed render still plans/claims normally.
+   Each of the three editable pages requires an approved recent source job to
+   populate its still. The lane generated synthetic fixtures only.
+5. Worker comment: locate `visualRecipeCompatibility.js` in the posting repo;
+   replace the old statement that Lab skips crop with: explicit crop is applied
+   by Lab for Glass/Drop/Off Duty; pool grade/speed are not reapplied, Petal stays
+   fixed. No such file is tracked here; no posting checkout was changed.
+6. #179 owner applies `docs/pr179-crop-routes.patch`, preserves its Worker auth
+   write decorators and runs the full route guard plus Worker-call/crop suites
+   on the combined code. Pinned head is `3c73214a008f3f9007302148754c735db10447b3`.
+   The reviewed diff touches post-render route decorators, not ffmpeg or render
+   service code. Full combined guards have not been run in this lane.
+
+## O: exact operator proof steps (not run here)
+
+1. Complete P and reviewed releases through the operator process; keep portal
+   Crop hidden. Pick an approved Good Boy editable page/source. Record client,
+   page, post/slot/operation IDs, scheduled time, source hash, chosen final hash,
+   crop and crop revision. Keep credentials out of evidence. Use only this
+   client's media. Preserve the ready final as the rollback reference.
+2. Commit centered zoom 1.5, deliver target PUT, submit normal posting refresh
+   with exact crop in request/slot. Download chosen final MP4, receipt and QA via
+   authenticated routes. Run `shasum -a 256 final.mp4`,
+   `ffprobe -v error -show_entries stream=width,height,codec_name,pix_fmt -of json final.mp4`,
+   and `ffmpeg -v error -i final.mp4 -f null -`. Check receipt/source/final hashes
+   and crop revision. Extract matching source/final frames and inspect fixed
+   landmarks against the expected centered 1.5x boundaries. Check the actual
+   post-selected file, not just a QA image or row. Repeat Wider/Closer/Reset.
+3. Verify a recent still for each editable page through approved source jobs.
+   Authenticated GET must return uncropped matching-source JPEG; run `wc -c`
+   (<=60000) and ffprobe (height <=720). A Warner signed-in session must not read
+   the Good Boy URL. Fetch occurs only on opening Crop. On a phone compare
+   Wider, Closer and Reset to the selected final's framing. Petal stays fixed.
+4. Real undo race: old final ready 31 minutes before posting. Save A, hold its
+   render, Undo to prior crop with NEW revision, finish the Undo render first,
+   then A late. Replay operation IDs and submissions. After each delivery,
+   download the actual chosen final, compare its hash and landmark framing.
+   Only the current crop may replace it. Repeat A -> B and A -> Reset. Inspect
+   durable membership/outcomes/Changes after restart. Repeat with already-marked
+   post, whose existing final must remain unchanged.
+5. Boundary race: save at 31 minutes, finish a matching crop render at 29. The
+   old ready final must stay chosen; replacement is discarded. Observe exact
+   staff line from P3, claim/post on time without waiting, and verify posted
+   file framing/hash plus previous-framing export/history/outcome. Exercise
+   cancellation separately and verify operation completion. Repeat already
+   preparing and combined size/color/crop saves; size/color must reach claim.
+6. On an operator-authorized real Warner page, render the same approved source,
+   request and applicable delivery variants with baseline and changed builds.
+   Compare final/receipt/QA bytes and decoded frames, with identical clock/inputs.
+   Record any nondeterministic encoder fields separately; do not treat the
+   synthetic Warner-shaped fixture as real-client proof. Only after all spec
+   proof passes may the operator enable portal Crop.
+
+## Spec map and ladder
+
+Re-read frozen draft 48 §5.2 item 6 at current input lines 980–1013, §6 item 1,
+and §7 race at 1123–1133; did not reuse stale source line numbers. Re-found crop
+validator, `_video_graph`, source-match check, receipt check, status/artifact/ACK,
+still publisher and route in the current checkout before editing.
+
+| Piece | Spec / Ponytail rung |
 | --- | --- |
-| Crop graph | 2: reuse `_clip_crop_filter` and delivery graph; no second crop implementation. |
-| Crop contract validation | 4: existing installed Pydantic; one small typed record with centered focus. |
-| Durable request/result binding | 2: existing hashed slot, SQLite job, idempotency and receipt authority. No new job table. |
-| Source still | 2: existing bounded ffmpeg runner; 3: stdlib file lock and atomic rename; 4: installed Pillow for JPEG budget. |
-| Client-scoped image GET | 2: existing machine bearer and page header; 6: closed three-page tenant map. |
-| Tests | 2: existing render/job fixtures, original main code and ffmpeg. No added dependency. |
-| Posting ownership | 2: retain the existing downstream admission boundary; no pretend scheduler inside Lab. |
+| Three-page graph, source check, fixed Petal | 5.2.6/6.1; rung 2 existing crop/renderer, unchanged from first draft |
+| Durable target and result fence | 5.2.6/7; rung 2 existing SQLite FULL transaction store, 6 minimal target table |
+| Scoped principal and pre-body check | 5.2.6 image scope; rung 3 stdlib JSON/hmac, 4 existing FastAPI dependency |
+| Crop status columns, legacy migration | 5.2.6 identity; rung 2 existing idempotent migration, no new serializer contract for ordinary clients |
+| Still ordering/publication | 5.2.6 still; rung 2 SQLite/flock/atomic replace and existing ffmpeg/Pillow, 3 fsync |
+| Proof | 5.2.6/7; rung 2 existing synthetic render and pinned-main fixture, decoded landmark geometry |
+| Posting/portal boundary | 5.2.6/4.6/5.3/7; existing owning repos must implement P; not simulated as a Lab scheduler |
 
-## Exact operator proof steps (not run by this lane)
+## Delivery, cleanup and limits
 
-1. Land the posting and portal integration above using their normal review/release
-   process. Add #179's route classification if that auth change is included. Keep
-   the crop UI proof gate off. Pick one real Good Boy editable page and its own
-   approved source clip. Record page/client identity, slot ID, scheduled time,
-   source SHA, current final SHA, current crop and the revision that set it.
-   Keep credentials out of proof files. Preserve existing client separation.
-2. Submit a real replacement through normal posting preparation with centered
-   zoom 1.5 and the matching crop record in request and slot. Download the **final
-   MP4**, receipt and QA image through their authenticated normal routes. Check
-   `shasum -a 256 final.mp4`, the receipt source/final/treatment/crop bindings,
-   and `ffprobe -v error -show_entries stream=width,height,codec_name,pix_fmt -of json final.mp4`.
-   Decode it with `ffmpeg -v error -i final.mp4 -f null -`. Extract a matching-time
-   frame from final and source. Inspect actual framing against the source with
-   centered 1.5x crop, not only receipt/row values. Keep the proof hashes and
-   screenshots in the operator's approved evidence store.
-3. Fetch this page's crop-image through the signed-in client path, only with Crop
-   open. Check `wc -c crop.jpg` <=60000 and
-   `ffprobe -v error -show_entries stream=width,height -of json crop.jpg` height
-   <=720. Compare its uncropped view to that same page's source. Verify the other
-   two editable pages each get their own image after a source job. A Warner
-   session cannot read any Good Boy image; Petal has no crop image/control.
-4. Real undo race: select a post with its old final ready at **31 minutes** before
-   posting. Save crop A and pause its render. Undo A to the prior crop and allow
-   that render to finish first. Then deliver A late. Replay every operation ID
-   and job submission. Download the post's actual chosen final after each result.
-   Only the current target's final may replace the old final, and the late A file
-   must not overwrite it. Verify the **file framing** and SHA, history and work-set
-   outcomes. Repeat with A followed by B, then with A followed by Reset.
-5. Boundary race: repeat a save at 31 minutes, keep the replacement running until
-   **29 minutes**, and let it finish with a matching crop. The ready old final
-   must remain unchanged; the late replacement must be discarded. Observe the
-   exact staff line at the 30-minute window. Let the post claim and post on time
-   with its old final, record/export its previous-framing miss and finish the
-   operation. Also exercise cancellation as the alternative terminal outcome.
-   Repeat with a post already preparing at the moment of save. Download and
-   inspect the retained file; a row-only assertion is insufficient.
-6. Exercise combined size/color/crop saves, crop supersession and duplicate/lost
-   responses through posting's tests and operator fixture: current size/color
-   must reach claim without waiting for crop, and exactly one combined history
-   outcome must name the retained fields. Check durable operation work-set
-   membership and terminal outcomes after restart.
-7. On a phone compare Wider, Closer and Reset with the matching final's framing.
-   Reset must write zoom 1 and focus 0.5/0.5. Inspect the uncropped source preview,
-   not a dark caption frame. Confirm Petal remains fixed. Only after all required
-   evidence passes may the operator enable crop in the portal.
+Draft PR #548 remains the delivery target on `gb-crop-applied`; no merge or deployment.
+Final push/head and draft verification are recorded in the lane STATE.md after publication.
+Removed all three disposable Git worktrees, baseline/mutation/auth/render scratch,
+remaining final test output, patch scratch, Python/pytest caches, empty drive lane
+root and lane ext symlink. Exact paths: `docs/evidence/crop-review-1/cleanup-review.log`.
+One initial wrong-relative-path invocation wrote a 60-byte command-error log in
+the drive ec root; its contents were checked and that own scratch file removed.
+Kept the requested lane venv (242 MB from `du -sh .venv`), source and proof logs.
+No model was started or used. No real media, phone, production database,
+production stills, posting claim/final installation, staff feed/export, operation
+history, full offline CI, production Python 3.11, Docker, or full combined #179
+suite was checked. These are unknown/pending; P and O identify the exact checks.
 
-## What was not checked
-
-No real Good Boy/Warner media, phone, live source still, portal UI, production
-schedule, D1 row, staff feed or final installation was accessed. No real crop
-race, claim timing, cancellation/outcome flow, combined-save history, full offline
-CI gate, Docker build, production Python 3.11 run, or combined #179 test run was
-performed. The repo instructs agents not to run its full offline gate locally.
-
-## Cleanup and delivery
-
-Removed drive-backed `ext/red`, `ext/red-final`, `ext/final` render/test output;
-initial default pytest roots `pytest-1`, `pytest-2`, `pytest-3` identified by this
-lane's unique new crop-test names; `profile.txt`, `sample.log`; and this checkout's
-Python test caches (`__pycache__`, `.pytest_cache`). Exact paths are in lane
-`cleanup.log`. Kept the small test venv, source checkout, state, ledger and proof
-logs for review. No model was started for this job.
-Branch: `gb-crop-applied`. Draft PR link and pushed commit are recorded in the lane report after publication.
-
-LANE STUCK: Posting-side crop admission, claim/outcomes and operator proof remain outside this repo.
+LANE STUCK: Posting/portal admission and outcomes, full #179 integration, and operator render/race/phone proofs remain required.
