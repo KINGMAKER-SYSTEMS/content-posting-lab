@@ -316,6 +316,46 @@ def test_library_keeps_slice_faults_and_send_refuses_those_pieces(monkeypatch, t
     assert "xmas-lane__t1" in str(sender.candidates("pov-seasonal", [])[0])
 
 
+def test_kept_boat_master_with_slice_fault_is_skipped_before_preparation(monkeypatch, tmp_path):
+    library = _load("save_library_boat_verdicts", ROOT / "tools" / "blockout" / "save_library.py")
+    sender = _load("send_to_lab_boat_verdicts", ROOT / "tools" / "blockout" / "send_to_lab.py")
+    (tmp_path / "post-hd").mkdir()
+    (tmp_path / "post-hd" / "manifest.json").write_text("[]")
+    bad = tmp_path / "harbor-night-rev__b8.mp4"
+    clean = tmp_path / "harbor-dusk-rev__b7.mp4"
+    _touch(bad)
+    _touch(clean)
+    rows = [
+        {"video": bad.name, "checks": {"no_overlays": True}, "slices": [[], [], [], [], []]},
+        {"video": clean.name, "checks": {"no_overlays": True}, "slices": [[], [], [], [], []]},
+        {"video": bad.name, "checks": {"no_overlays": True}, "slices": [[], ["no_overlays"], [], [], []]},
+    ]
+    (tmp_path / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    lib = tmp_path / "library"
+    monkeypatch.setattr(library, "TRUCKS", tmp_path)
+    monkeypatch.setattr(library, "LIBRARY", lib)
+    monkeypatch.setattr(library, "KEEP", {
+        "boat-lake": ("Boat", "", [("harbor-night", "b8", bad, ""), ("harbor-dusk", "b7", clean, "")]),
+    })
+    library.main()
+
+    manifest = json.loads((lib / "manifest.json").read_text())
+    assert manifest[0]["failed_checks"] == []
+    assert manifest[0]["slice_faults"] == ["no_overlays"]
+    assert manifest[1]["slice_faults"] == []
+    assert "slice faults: no_overlays" in (lib / "index.html").read_text()
+
+    monkeypatch.setattr(sender, "LIBRARY", lib)
+    piece = lib / "boat-lake" / "harbor-dusk__b7.slice0.mp4"
+
+    def prepare(path):
+        assert path == lib / "boat-lake" / "harbor-dusk__b7.mp4"
+        return [piece]
+
+    monkeypatch.setattr(sender, "prepare_posted_slices", prepare)
+    assert sender.candidates("boat-lake", []) == [piece]
+
+
 def test_send_refuses_slice_faults_even_when_the_manifest_says_approved(monkeypatch, tmp_path):
     sender = _load("send_to_lab_slice_gate", ROOT / "tools" / "blockout" / "send_to_lab.py")
     lib = tmp_path / "library"

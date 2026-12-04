@@ -4,7 +4,8 @@
 
 Copies (never moves) the chosen clip for every scene into
 /Volumes/OWC-Envoy-Ultra/content-posting-lab/library/<format>/, writes manifest.json (scene, take,
-source file, route, the Lab checks it last failed) and index.html (one section per format). Safe
+source file, route, the Lab checks it last failed, and posted-slice faults for boat masters)
+and index.html (one section per format). Safe
 to run again: a file is copied only when it is missing or its source is newer, and nothing in the
 library is deleted. Add a clip by adding a line to KEEP below.
 
@@ -99,18 +100,18 @@ def copy(src: Path, dest: Path) -> bool:
     return True
 
 
-def failed_checks() -> dict[str, list[str]]:
-    """Checks each rendered clip last failed, keyed by its file name in videos/."""
-    found: dict[str, list[str]] = {}
+def render_results() -> dict[str, dict]:
+    """Latest result for each rendered clip, keyed by its file name in videos/."""
+    found: dict[str, dict] = {}
     for line in (TRUCKS / "results.jsonl").read_text().splitlines():
         row = json.loads(line)
         if row.get("video"):
-            found[row["video"]] = [k for k, ok in (row.get("checks") or {}).items() if not ok]
+            found[row["video"]] = row
     return found
 
 
 def main() -> None:
-    failed = failed_checks()
+    results = render_results()
     manifest, sections, missing = [], [], []
     hd = json.loads((TRUCKS / "post-hd" / "manifest.json").read_text())
     slices = {e["scene"]: [s["file"] for s in e["slices"] if ".fault" not in s["file"]] for e in hd}
@@ -121,8 +122,15 @@ def main() -> None:
             if not copy(src, LIBRARY / fmt / safe):
                 missing.append(str(src))
                 continue
+            result = results.get(src.name)
+            failed = [check for check, ok in (result.get("checks") or {}).items() if not ok] if result else None
             entry = {"format": fmt, "scene": scene, "take": take, "file": f"{fmt}/{safe}", "source": str(src),
-                     "route": route, "failed_checks": failed.get(src.name)}
+                     "route": route, "failed_checks": failed}
+            if fmt == "boat-lake" and result and result.get("slices") is not None:
+                # The sender prepares all five slices together and skips any master with recorded faults.
+                entry["slice_faults"] = list(dict.fromkeys(
+                    fault for faults in result["slices"] for fault in faults
+                ))
             if fmt == "truck-scenic":
                 kept = []
                 for name in slices.get(scene, []):
@@ -135,6 +143,8 @@ def main() -> None:
                 label += f" <span>{len(entry['slices'])}/5 slices</span>"
             if entry["failed_checks"]:
                 label += f" <span class=bad>failed: {html.escape(', '.join(entry['failed_checks']))}</span>"
+            if entry.get("slice_faults"):
+                label += f" <span class=bad>slice faults: {html.escape(', '.join(entry['slice_faults']))}</span>"
             media = (f'<img loading=lazy src="{entry["file"]}">' if src.suffix == ".png" else
                      f'<video controls muted loop playsinline preload=metadata src="{entry["file"]}"></video>')
             cells.append(f"<figure>{media}<figcaption>{label}</figcaption></figure>")
