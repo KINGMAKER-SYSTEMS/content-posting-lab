@@ -1,0 +1,3 @@
+# Preserve verbatim pytest tracebacks in readable proof logs.
+docs/evidence/crop-review-1/*.log -whitespace
+docs/evidence/crop-review-2/*.log -whitespace

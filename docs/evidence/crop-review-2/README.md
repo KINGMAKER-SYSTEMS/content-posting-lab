@@ -31,3 +31,6 @@ Publish this exact JSON in draft PR #548's body. It pins the full delivered head
 base, auth revision, runtime versions, source/test/report/log hashes. It deliberately
 lives outside the commit whose own hash it records. Do not commit afterward;
 if head changes, regenerate the manifest and replace the PR's manifest.
+
+Readable logs preserve original traceback whitespace. A scoped .gitattributes
+rule suppresses whitespace warnings for these proof logs only; source checks stay on.

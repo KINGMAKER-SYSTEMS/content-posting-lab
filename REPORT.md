@@ -91,7 +91,10 @@ From the lane, unless noted:
 
 Prior rounds' test counts and logs are historical under
 `docs/evidence/crop-review-1`. Plain red logs now permit reviewing tracebacks
-without unpacking binary Git diff payloads. Python 3.11, Docker, full CI and all
+without unpacking binary Git diff payloads. Their original pytest whitespace is
+preserved; `.gitattributes` disables whitespace warnings only for these proof
+logs. The first staged check reported that log whitespace; the final commit-range
+check passes with this narrow standard Git attribute. Python 3.11, Docker, full CI and all
 real media/operator flows remain unverified; run those in the owning release gate.
 
 ## Exact posting/portal contract — outside this checkout
