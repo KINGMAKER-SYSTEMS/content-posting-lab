@@ -42,6 +42,36 @@ def test_agents_md_opens_with_one_page_summary():
         assert heading in summary
 
 
+_EVENT_LOG_RULES = (
+    "Log meaningful work as one new file in `events/`",
+    "named `events/YYYY-MM-DD-HHMM-<branch-slug>.md`",
+    "with the same fields as today (time in 24-hour `HH:MM`, agent, worktree, type, area).",
+    "The root `events.md` and existing files in `events/` are history.",
+    "Never edit, append to or delete them.",
+    "Read the log as `events.md` first, then `events/` in filename order.",
+)
+
+
+def _flat(text: str) -> str:
+    return re.sub(r"\s+", " ", text)
+
+
+def test_guides_log_each_entry_as_a_new_events_file():
+    """The current guides tell agents to add a new events/ file, not to append."""
+    claude = _flat(CLAUDE.read_text(encoding="utf-8"))
+    agents = AGENTS.read_text(encoding="utf-8")
+    summary = _flat(_section(agents, "## Start here (one page)"))
+    ownership = _flat(_section(agents, "## Ownership"))
+    for rule in _EVENT_LOG_RULES:
+        assert rule in claude
+        assert rule in summary
+        assert rule in ownership
+    for text in (claude, summary, ownership):
+        assert "append-only" not in text
+        assert "append there" not in text
+        assert "Append-only event ledger" not in text
+
+
 def test_guide_links_and_paths_exist():
     for doc in (CLAUDE, AGENTS):
         text = doc.read_text(encoding="utf-8")
