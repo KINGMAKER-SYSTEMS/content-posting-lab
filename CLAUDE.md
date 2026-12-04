@@ -30,6 +30,9 @@ Deploy: Railway builds the `Dockerfile` (`CMD ["python", "main.py"]`, one worker
 volume at `/app/projects`). The Dockerfile copies explicit paths, so a new backend
 module or directory must be added to its `COPY` lines. Check `/api/health` after deploy.
 
+Test dependencies live in `requirements-dev.txt` (the production image
+installs only `requirements.txt`): `pip install -r requirements.txt -r requirements-dev.txt`.
+
 System tools on PATH: `ffmpeg`, `yt-dlp`, `tesseract`.
 
 ## Hard rules

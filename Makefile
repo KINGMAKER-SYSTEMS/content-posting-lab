@@ -12,7 +12,7 @@ help:
 	@echo "  make clean      Remove local build and cache artifacts"
 
 install:
-	pip install -r requirements.txt
+	pip install -r requirements.txt -r requirements-dev.txt
 	cd frontend && npm install && npx playwright install chromium
 
 dev:
