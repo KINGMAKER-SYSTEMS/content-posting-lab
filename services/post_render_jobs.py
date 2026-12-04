@@ -26,6 +26,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from services.post_render import (
+    EDITABLE_CROP_PAGES, GOOD_BOY_CLIENT_ID, RenderTools, _run, _file_hash,
     Hash, Identity, MAX_SOURCE_BYTES, MAX_FINAL_BYTES, MAX_OVERLAY_BYTES, MAX_QA_BYTES,
     PostRenderError, PostRenderRequest, RenderedPost, VaultPoolOrigin, render_post, sha256, source_visual_matches, _caption_delivery,
     BURNED_REFUSED_MARKER, BURNED_REFUSED_SCHEMA, IN_APP_FALLBACK_CLEAN_ONLY_CODES,
@@ -300,6 +301,9 @@ class RenderJobSubmission(BaseModel):
                     and slot.get("caption", {}).get("text") == request.caption)
         if not required:
             raise ValueError("render request does not match immutable slot")
+        expected_crop = request.crop.model_dump() if request.crop is not None else None
+        if slot.get("crop") != expected_crop:
+            raise ValueError("crop does not match immutable slot")
         # The request marker alone is not authority to omit a caption. Bind it
         # to the exact hashed slot's lyric source and already-empty text.
         lyric_source = slot["caption"].get("source") == "lyric"
@@ -778,6 +782,9 @@ class PostRenderJobs:
     def status(self, job_id: str) -> dict:
         row = self._row(job_id)
         result = {key: row[key] for key in ("id", "slot_id", "slot_hash", "state", "attempts", "created_at_ms", "updated_at_ms", "error_code", "acknowledged_at_ms", "retired_at_ms")}
+        request = RenderJobSubmission.model_validate_json(row["submission_json"]).request
+        if request.crop is not None:
+            result["crop"] = request.crop.model_dump()
         result["schema"] = "content-lab.post-render-status.v1"
         if row["state"] == "regeneration_needed":
             result["next_action"] = "regenerate_source_with_treatment_provenance"
@@ -1118,6 +1125,9 @@ class PostRenderJobs:
                       "source_sha256", "caption_sha256", "treatment_sha256", "renderer_id", "renderer_version"):
             if receipt.get(field) != getattr(request, field):
                 raise RenderJobError("receipt_binding_mismatch")
+        expected_crop = request.crop.model_dump() if request.crop is not None else None
+        if receipt.get("crop") != expected_crop:
+            raise RenderJobError("receipt_binding_mismatch")
         repair = getattr(request, "source_duration_repair", None)
         if repair is not None:
             from services.source_duration_repair import command_digest
@@ -1895,6 +1905,59 @@ class PostRenderJobs:
                     return True
         return False
 
+    def crop_image(self, client_id: str, page_id: str) -> Path:
+        # This route has a server-owned tenant/page map, never a caller-selected path.
+        if client_id != GOOD_BOY_CLIENT_ID or page_id not in EDITABLE_CROP_PAGES:
+            raise RenderJobError("artifact_not_found")
+        image = self.root / "crop-images" / f"{page_id}.jpg"
+        if image.is_symlink() or not image.is_file() or not 0 < image.stat().st_size <= 60_000:
+            raise RenderJobError("artifact_not_found")
+        return image
+
+    def save_crop_image(self, source: Path, request: PostRenderRequest):
+        """One recent verified source frame per editable page, before any crop.
+
+        The per-page lock prevents concurrent workers publishing an older source over
+        a newer one. mtime stores the immutable request time; publication is atomic.
+        """
+        if request.page_id not in EDITABLE_CROP_PAGES:
+            return
+        actual, _ = _file_hash(source, MAX_SOURCE_BYTES)
+        if actual != request.source_sha256:
+            raise PostRenderError("source_sha256_mismatch", "source hash mismatch")
+        directory = self.root / "crop-images"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        image = directory / f"{request.page_id}.jpg"
+        with (directory / f"{request.page_id}.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                if image.exists() and image.stat().st_mtime_ns >= request.created_at_ms * 1_000_000:
+                    return
+                temporary = directory / f"{request.page_id}.tmp.jpg"
+                try:
+                    _run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y",
+                          "-protocol_whitelist", "file,pipe", "-noautorotate", "-f", "mov", "-i", str(source),
+                          "-vf", "scale=-2:720:force_original_aspect_ratio=decrease,setsar=1",
+                          "-frames:v", "1", "-q:v", "4", "-update", "1", str(temporary)],
+                         RenderTools(), output_file=temporary, output_limit=MAX_QA_BYTES)
+                    from PIL import Image
+                    with Image.open(temporary) as frame:
+                        frame.load()
+                        picture = frame.convert("RGB")
+                    # A busy source may need lower JPEG quality to meet the small-image budget.
+                    for quality in (80, 65, 50, 35, 20):
+                        picture.save(temporary, format="JPEG", quality=quality, optimize=True)
+                        if temporary.stat().st_size <= 60_000:
+                            break
+                    if temporary.stat().st_size > 60_000 or picture.height > 720:
+                        raise PostRenderError("crop_image_too_large", "source still exceeds its budget")
+                    os.utime(temporary, ns=(request.created_at_ms * 1_000_000,) * 2)
+                    os.replace(temporary, image)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
     def _execute(self, old):
         if not self._has_workspace_capacity(job_id=old["id"]):
             return
@@ -1931,6 +1994,11 @@ class PostRenderJobs:
                 renderer_kwargs["allow_pool_supplied_without_provenance"] = True
                 if submission.source_origin is not None:
                     renderer_kwargs["source_origin"] = submission.source_origin
+            if request.page_id in EDITABLE_CROP_PAGES:
+                try:
+                    self.save_crop_image(source, request)
+                except Exception:
+                    log.exception("crop source still failed page=%s", request.page_id)
             self.renderer(source, self._output(row), request, **renderer_kwargs)
             authority = self._verify_output(row)
             self._finish(row, authority)

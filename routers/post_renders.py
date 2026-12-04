@@ -226,3 +226,15 @@ def artifact(job_id: str, kind: str, authorization: str | None = Header(default=
     media_type = {"final": "video/mp4", "qa": "image/jpeg", "receipt": "application/json",
                   "source": "video/mp4", "burned_final": "video/mp4", "burned_qa": "image/jpeg"}[kind]
     return FileResponse(path, media_type=media_type, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/v1/clients/{client_id}/pages/{page_id}/crop-image")
+def crop_image(client_id: str, page_id: str, authorization: str | None = Header(default=None),
+               x_rt_page_id: str | None = Header(default=None)):
+    """Machine-only source still; the portal proxy enforces the signed-in client."""
+    _authorize(authorization, x_rt_page_id, expected=page_id)
+    try:
+        return FileResponse(service().crop_image(client_id, page_id), media_type="image/jpeg",
+                            headers={"Cache-Control": "private, no-store"})
+    except RenderJobError as error:
+        _http_error(error)
