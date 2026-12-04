@@ -404,8 +404,8 @@ def test_concurrent_read_during_replace_never_sees_bad_pair(tmp_path, monkeypatc
 
     stop = threading.Event()
     bad: list[str] = []
-    saw_intermediate = threading.Event()
     saw_new_usage = threading.Event()
+    saw_intermediate = threading.Event()
 
     def reader():
         while not stop.is_set():

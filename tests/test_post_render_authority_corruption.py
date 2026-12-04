@@ -1,7 +1,5 @@
 """Offline typed-refusal regressions for corrupt retained output authority."""
 import json
-import statistics
-import time
 
 import pytest
 from fastapi import FastAPI
@@ -53,13 +51,3 @@ def test_corrupt_authority_status_and_http_replay_refuse_without_rewrite(tmp_pat
         assert healthy.status_code == 200
     assert dict(worker._row(jid)) == original
     assert worker._output(original).is_dir()
-
-
-def test_status_cost(tmp_path):
-    worker, jid = legacy(tmp_path)
-    samples = []
-    for _ in range(500):
-        start = time.perf_counter_ns()
-        worker.status(jid)
-        samples.append((time.perf_counter_ns() - start) / 1e6)
-    print(f"STATUS_COST n=500 median_ms={statistics.median(samples):.4f} max_ms={max(samples):.4f}")
