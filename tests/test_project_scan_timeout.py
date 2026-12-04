@@ -95,7 +95,8 @@ def test_startup_and_health_answer_while_a_project_folder_is_stalled(monkeypatch
 
 
 def test_health_reports_storage_ok_when_folders_answer(sync_client):
+    # Startup already made the default quick-test project.
     create_project("good-one")
-    assert [p["name"] for p in list_projects()] == ["good-one"]
+    assert {p["name"] for p in list_projects()} == {"good-one", "quick-test"}
 
     assert sync_client.get("/api/health").json()["storage"] == "ok"
