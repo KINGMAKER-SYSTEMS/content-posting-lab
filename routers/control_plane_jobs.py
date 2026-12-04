@@ -107,6 +107,7 @@ from services.control_plane_plan_reasons import (
 from services.control_plane_slideshows import (
     load_recipe_library,
     plan_slideshows,
+    requires_curated_video_plan,
     resolve_slideshow_recipe,
     SyzygyError,
 )
@@ -596,16 +597,20 @@ async def _create_job_impl(
                         detail="slideshow_inventory_exhausted",
                         headers={"X-RT-Zero-Reason": reason},
                     )
-                # Pin the exact byte count each planned key carried at admission
-                # so the runner can prove the library still holds those bytes.
-                bytes_by_key = {
-                    item.key: item.bytes for item in slideshow_library.objects
-                }
+                # Pin the indexed version of each selected object at admission.
+                objects_by_key = {item.key: item for item in slideshow_library.objects}
+                generic = (
+                    slideshow_recipe.format_slug not in IMAGE_VIDEO_FORMATS
+                    and not requires_curated_video_plan(slideshow_recipe)
+                )
                 for plan in plans:
                     plan["media"] = [
-                        {"objectKey": key, "bytes": bytes_by_key[key]}
+                        {"objectKey": key, "bytes": objects_by_key[key].bytes,
+                         **({"sha256": objects_by_key[key].indexed_sha256} if generic else {})}
                         for key in plan["mediaKeys"]
                     ]
+                    if generic and any(item["sha256"] is None for item in plan["media"]):
+                        raise HTTPException(status_code=409, detail="slideshow_library_object_unindexed")
                 job_root = (
                     _generation_root() / page_id / recipe_version / job_id
                 ).resolve()
