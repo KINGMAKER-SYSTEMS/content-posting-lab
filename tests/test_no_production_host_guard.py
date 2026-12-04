@@ -49,10 +49,12 @@ PRODUCTION_HOST_WORDS = (
 RESERVED_HOST_SUFFIXES = (".test", ".example", ".invalid", ".localhost")
 
 # Tracked non-Python files that name production hosts by design.
+# ``events.md`` is the historical devlog. New files under ``events/`` are the
+# same kind of note, so ``_is_allowlisted`` allows them without a row here.
 ALLOWLIST = {
     "AGENTS.md": "devlog/ownership doc; states where production runs, never loaded at runtime",
     "docs/claude-md-2026-04-archive.md": "archived 2026-04 agent operating doc; names the deployed topology as of that date",
-    "events.md": "append-only devlog of production events, never loaded at runtime",
+    "events.md": "historical devlog of production events, never loaded at runtime",
     "docs/post-render-setup.md": "deploy doc: the production ingress origins an operator sets",
     "docs/visual-admission.md": "deploy doc: where the production visual gate runs",
     "recipes/source-dna/pov-night-core-miles-of-memories77-v2.json": (
@@ -191,6 +193,26 @@ def test_app_python_names_no_production_host():
     )
 
 
+def _is_allowlisted(name: str) -> bool:
+    """True when a non-Python file may name a production host by design.
+
+    ``events.md`` is the historical devlog. A new file under ``events/`` is the
+    same kind of note and is never loaded at runtime, so it is allowed the same
+    way without its own allowlist row. A path that climbs out of ``events/``
+    is not.
+    """
+    if name in ALLOWLIST:
+        return True
+    path = Path(name)
+    if path.is_absolute() or ".." in path.parts:
+        return False
+    return len(path.parts) >= 2 and path.parts[0] == "events"
+
+
+def _unexpected_production_urls(hits: dict[str, list[str]]) -> dict[str, list[str]]:
+    return {name: hosts for name, hosts in hits.items() if not _is_allowlisted(name)}
+
+
 def _non_python_hits() -> dict[str, list[str]]:
     hits: dict[str, list[str]] = {}
     for name in _tracked_files():
@@ -212,7 +234,7 @@ def _non_python_hits() -> dict[str, list[str]]:
 
 def test_non_python_files_name_production_urls_only_when_allowlisted():
     hits = _non_python_hits()
-    unexpected = {name: hosts for name, hosts in hits.items() if name not in ALLOWLIST}
+    unexpected = _unexpected_production_urls(hits)
     assert not unexpected, (
         "Production URLs outside the allowlist (templates and config must not "
         f"carry production defaults): {unexpected}"
@@ -220,6 +242,33 @@ def test_non_python_files_name_production_urls_only_when_allowlisted():
     stale = sorted(set(ALLOWLIST) - set(hits))
     assert not stale, f"Allowlist entries that no longer name a production URL: {stale}"
     assert all(reason.strip() for reason in ALLOWLIST.values())
+
+
+def test_new_events_files_may_name_production_hosts_like_events_md(tmp_path, monkeypatch, request):
+    """A new ``events/`` note may name a production host. A note elsewhere may not."""
+    url = f"https://{HUB_HOST}/api/health"
+    note = "events/2026-12-03-1200-branch-slug.md"
+    outside = "notes.md"
+    escaped = "events/../notes.md"
+    (tmp_path / "events").mkdir()
+    (tmp_path / note).write_text(f"see {url}\n", encoding="utf-8")
+    (tmp_path / "events.md").write_text(f"see {url}\n", encoding="utf-8")
+    (tmp_path / outside).write_text(f"see {url}\n", encoding="utf-8")
+    monkeypatch.setattr(request.module, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        request.module,
+        "_tracked_files",
+        lambda: ["events.md", note, outside, escaped],
+    )
+
+    hits = _non_python_hits()
+    unexpected = _unexpected_production_urls(hits)
+
+    assert note in hits and "events.md" in hits
+    assert note not in unexpected and "events.md" not in unexpected
+    assert set(unexpected) == {outside, escaped}
+    assert unexpected[outside] == [HUB_HOST]
+    assert unexpected[escaped] == [HUB_HOST]
 
 
 # ── The detector itself ──────────────────────────────────────────────────

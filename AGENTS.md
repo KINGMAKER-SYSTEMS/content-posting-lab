@@ -49,9 +49,13 @@ smoke check must pass. Procfile and `railway.toml` also start `python main.py`. 
 - Audit files: `logs/agent_renders.jsonl` and `logs/ocean_gate.jsonl` (both gitignored).
 
 **Where the history is.** Dated architecture and the former CLAUDE.md are in
-`docs/claude-md-2026-04-archive.md`. Per-event devlog notes are in `events/`, and
-`events.md` is the append-only ledger. The sections below are the current contracts
-and verification commands; read the relevant one before changing a service.
+`docs/claude-md-2026-04-archive.md`. Log meaningful work as one new file in
+`events/`, named `events/YYYY-MM-DD-HHMM-<branch-slug>.md`, with the same fields
+as today (time in 24-hour `HH:MM`, agent, worktree, type, area). The root
+`events.md` and existing files in `events/` are history. Never edit, append to
+or delete them. Read the log as `events.md` first, then `events/` in filename
+order. The sections below are the current contracts and verification commands;
+read the relevant one before changing a service.
 
 ## Purpose
 
@@ -569,9 +573,11 @@ and verification commands; read the relevant one before changing a service.
   `_patch_page` refuses non-canonical ids before any request. Alias-collision 409s never echo the alias.
 - `burn_server.py` exposes the same typed caption-render route on the posting
   Mac's canonical port-8002 Burn runtime for Rail consumption.
-- The canonical repository root `events.md` is the single append-only
-  chronological ledger. Linked worktrees append there and name their branch/ref
-  in a `worktree:` field. Preserve historical `events/` entries unchanged.
+- Log meaningful work as one new file in `events/`, named
+  `events/YYYY-MM-DD-HHMM-<branch-slug>.md`, with the same fields as today
+  (time in 24-hour `HH:MM`, agent, worktree, type, area). The root `events.md`
+  and existing files in `events/` are history. Never edit, append to or delete
+  them. Read the log as `events.md` first, then `events/` in filename order.
 
 ## Local Contracts
 

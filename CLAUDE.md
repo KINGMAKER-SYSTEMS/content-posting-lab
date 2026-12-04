@@ -49,4 +49,8 @@ System tools on PATH: `ffmpeg`, `yt-dlp`, `tesseract`.
   (dated, partly superseded by AGENTS.md).
 - Runbook pages: `docs/` (for example `post-render-setup.md`, `visual-admission.md`,
   `external-pages.md`, `SCRAMBLER.md`).
-- Append-only event ledger: `events.md`. Older per-event notes live in `events/`.
+- Log meaningful work as one new file in `events/`, named
+  `events/YYYY-MM-DD-HHMM-<branch-slug>.md`, with the same fields as today
+  (time in 24-hour `HH:MM`, agent, worktree, type, area). The root `events.md`
+  and existing files in `events/` are history. Never edit, append to or delete
+  them. Read the log as `events.md` first, then `events/` in filename order.
