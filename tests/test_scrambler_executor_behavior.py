@@ -1040,7 +1040,8 @@ def test_off_enqueue_serialization_matches_base_golden(lab, tmp_path, monkeypatc
         assert captured[phase].pop("sourceClaimVersion") == 1
 
     # Later formats, including the three Good Boy formats and the pool-only
-    # artist-carousel, changed the shared registry. The current capture changes only
+    # artist-carousel, and the POV - Seasonal local-h3-vertical option, changed
+    # the shared registry. The current capture changes only
     # these two stored registry hashes. The fixture page's executor,
     # contract, profile and request hashes remain byte-identical to BASE.
     # Keep the historical golden and apply only the reviewed substitutions
@@ -1050,7 +1051,7 @@ def test_off_enqueue_serialization_matches_base_golden(lab, tmp_path, monkeypatc
             "4c8de21caa2e3fefbfc6b2ba659a3e029321e576ef0291f9213497043a4f31ed"
         )
         golden[phase]["engineRegistryHash"] = (
-            "c60eb3891fe0e2eaca8ed4c87c39c237f16ed797ca9a8fa993d1990f76ee2c76"
+            "e1895a3e8669a2a2f9d87dcfc8bae74d986ead53e32da239995f6cb8b66171fb"
         )
     assert captured == golden
 
