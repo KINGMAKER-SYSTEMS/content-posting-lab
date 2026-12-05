@@ -27,9 +27,12 @@ section of `CLAUDE.md`.
 
 **Test.** Run the narrowest file that covers your change, for example
 `pytest -q tests/test_<area>.py`. The "Verification" section below lists the
-focused commands per area. CI runs the full offline suite (`python tools/ci_gate.py`)
-on each PR; do not run it locally on the shared machine. Frontend: `npm run test`
-in `frontend/`. Add the `npm run build` step before `tests/test_no_shipped_default_password.py`.
+focused commands per area. CI runs the ordinary offline backend suite through
+`python tools/ci_gate.py` and runs the capability performance file separately
+with latency enforcement. The backend check requires both jobs to pass. For a
+PR that only changes `.github/`, CI skips ordinary backend pytest. Run suites
+through CI on the shared machine. Frontend: `npm run test` in `frontend/`. Add
+`npm run build` before `tests/test_no_shipped_default_password.py`.
 
 **Deploy.** Railway builds the `Dockerfile` (`CMD ["python", "main.py"]`, volume at
 `/app/projects`). The Dockerfile copies explicit paths: a new backend module or

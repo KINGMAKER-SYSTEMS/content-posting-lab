@@ -17,8 +17,8 @@ It only calls functions that exist on both: `_jobs_path`, `_update_job`,
 internals (`_save_jobs`, `_jobs_snapshot`, `_JobsSnapshot`, ...) so it
 collects and runs cleanly on base too.
 
-Numbers are both asserted AND written to /tmp/lab_capsnap_perf_report.json so
-they can be read back after a `pytest -q` run that captured stdout.
+The checks write measurements to LAB_PERF_REPORT_PATH when set. The default
+is /tmp/lab_capsnap_perf_report.json, which can be read after a quiet pytest run.
 """
 
 from __future__ import annotations
