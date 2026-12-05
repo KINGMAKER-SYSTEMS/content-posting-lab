@@ -159,7 +159,167 @@ def test_registered_dossier_is_advertised_and_queues_new_media_only(lab, monkeyp
     ).hexdigest()
     assert stored["materialSource"] == "generated_video"
     assert stored["assetType"] == "video/mp4"
-    assert stored["promptCatalogHash"] == "c80cc32e6e762be05e6655190432e945c55afeb196fc488f3b09ad2fad51b9f1"
+    assert stored["promptCatalogHash"] == "2da2ce138f2fbd93944d9f9d63a6fb285b4706f61d1e3ee0532c702126dabede"
+    assert len(stored["promptPlan"]) == 1
+    assert set(stored["promptPlan"][0]) == {"combinationId", "promptHash"}
+
+
+def test_generated_jobs_reserve_fresh_prompt_hashes_across_durable_jobs(lab):
+    client, _, _ = lab
+    first = client.post(
+        "/api/control-plane/v1/jobs", json=job_body(), headers=HEADERS,
+    )
+    assert first.status_code == 200
+    first_job = cp._load_jobs()["jobs"][first.json()["jobId"]]
+    cp._update_job(first.json()["jobId"], status="completed")
+
+    second_headers = {
+        **HEADERS,
+        "Idempotency-Key": "tt-tucker-reeves:policy:fresh-second",
+    }
+    second = client.post(
+        "/api/control-plane/v1/jobs", json=job_body(), headers=second_headers,
+    )
+    assert second.status_code == 200
+    second_job = cp._load_jobs()["jobs"][second.json()["jobId"]]
+    assert {
+        item["promptHash"] for item in first_job["promptPlan"]
+    }.isdisjoint({item["promptHash"] for item in second_job["promptPlan"]})
+
+
+def test_capability_reaches_zero_when_every_fresh_prompt_is_reserved(lab):
+    client, _, started = lab
+    publication = recipes.load_registered_recipe(
+        PAGE_ID,
+        "truck-scenic:master",
+        "ai_video",
+        "dossier-1234567890abcdef",
+    )
+    recipe = cp.resolve_generation_recipe(publication)
+    assert recipe is not None
+    every_prompt = cp.plan_prompt_combinations(
+        recipe,
+        "reserve-the-whole-effective-space",
+        cp.prompt_combination_space(recipe),
+        set(),
+    )
+    assert len(every_prompt) == cp.prompt_combination_space(recipe)
+
+    store = cp._load_jobs()
+    store["jobs"]["cpl-4444444444444444"] = {
+        **current_generation_authority(),
+        "jobId": "cpl-4444444444444444",
+        "pageId": PAGE_ID,
+        "sourceKind": "generated",
+        "status": "completed",
+        "family": recipe.family_name,
+        "promptPlan": every_prompt,
+        "clips": [],
+    }
+    cp.atomic_save(cp._jobs_path(), store)
+
+    capabilities = client.get(
+        "/api/control-plane/v1/capabilities",
+        headers={"X-RT-Page-Id": PAGE_ID},
+    ).json()["capabilities"]
+    assert capabilities == [{
+        "recipeId": "truck-scenic:master",
+        "engine": "ai_video",
+        "recipeVersion": "dossier-1234567890abcdef",
+        "maxQuantity": 0,
+    }]
+
+    response = client.post(
+        "/api/control-plane/v1/jobs",
+        json=job_body(quantity=1),
+        headers={**HEADERS, "Idempotency-Key": "prompt-space-exhausted"},
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == "prompt_inventory_exhausted"
+    assert started == []
+
+
+def test_master_pages_strategy_change_withdraws_old_capability_and_job(lab, monkeypatch):
+    client, _, started = lab
+    prior, _ = master_pages(PAGE_ID, handle="tucker.reeves")
+    changed = {
+        **prior,
+        "contentNiche": "POV — Night Core",
+        "contentEngine": "sourced_video",
+    }
+    bind_current_intent(monkeypatch, cp, changed, recipes.intent_hash(changed))
+
+    capabilities = client.get(
+        "/api/control-plane/v1/capabilities",
+        headers={"X-RT-Page-Id": PAGE_ID},
+    ).json()["capabilities"]
+    assert capabilities == []
+
+    response = client.post(
+        "/api/control-plane/v1/jobs",
+        json=job_body(quantity=1),
+        headers={**HEADERS, "Idempotency-Key": "stale-strategy-job"},
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == (
+        "job Master Pages intent does not match the current roster"
+    )
+    assert started == []
+
+
+@pytest.mark.asyncio
+async def test_queued_generation_fails_before_provider_when_page_strategy_changes(
+    lab, monkeypatch,
+):
+    client, _, _ = lab
+    queued = client.post(
+        "/api/control-plane/v1/jobs", json=job_body(quantity=1), headers=HEADERS,
+    )
+    assert queued.status_code == 200
+    prior, _ = master_pages(PAGE_ID, handle="tucker.reeves")
+    changed = {
+        **prior,
+        "contentNiche": "POV — Night Core",
+        "contentEngine": "sourced_video",
+    }
+    bind_current_intent(monkeypatch, cp, changed, recipes.intent_hash(changed))
+
+    async def fail_generate(*_args, **_kwargs):
+        raise AssertionError("stale strategy reached the provider")
+
+    monkeypatch.setattr(cp, "generate_one", fail_generate)
+    await cp._run_dossier_generation(queued.json()["jobId"])
+    stored = cp._load_jobs()["jobs"][queued.json()["jobId"]]
+    assert stored["status"] == "failed"
+    assert stored["error"] == "master_pages_strategy_changed"
+
+
+def test_prompt_hash_reservation_survives_later_recipe_authority(lab):
+    _, _, _ = lab
+    store = cp._load_jobs()
+    prompt_hash = "a" * 64
+    store["jobs"]["cpl-authority-old000"] = {
+        "jobId": "cpl-authority-old000",
+        "pageId": PAGE_ID,
+        "sourceKind": "generated",
+        "status": "completed",
+        "promptCatalogHash": "b" * 64,
+        "family": "retired-family",
+        "providerModel": "retired-model",
+        "promptPlan": [{"combinationId": 1, "promptHash": prompt_hash}],
+        "clips": [],
+    }
+    cp.atomic_save(cp._jobs_path(), store)
+    publication = recipes.load_registered_recipe(
+        PAGE_ID,
+        "truck-scenic:master",
+        "ai_video",
+        "dossier-1234567890abcdef",
+    )
+    recipe = cp.resolve_generation_recipe(publication)
+    hashes, slots = cp._generated_unavailable_prompts(store, recipe, PAGE_ID)
+    assert prompt_hash in hashes
+    assert slots == set()
 
 
 def test_canonical_page_queues_from_one_exact_notion_bound_operational_publication(
@@ -489,6 +649,60 @@ async def test_generation_runner_lands_treated_artifacts_under_the_isolated_job_
     root = (tmp_path / "generated").resolve()
     assert all(root in (root / PAGE_ID / stored["recipeVersion"] / job_id / clip["path"]).resolve().parents for clip in stored["clips"])
     assert all(clip["sha256"] for clip in stored["clips"])
+
+
+@pytest.mark.asyncio
+async def test_generation_runner_rejects_an_exact_output_hash_from_an_earlier_job(
+    lab, monkeypatch,
+):
+    client, _, _ = lab
+
+    async def fake_generate_one(
+        provider_job_id, index, provider, prompt, aspect_ratio, resolution,
+        duration, image_data_uri, jobs, output_dir, url_prefix, **extra,
+    ):
+        folder = output_dir / provider / provider_job_id
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / "candidate.mp4"
+        path.write_bytes(b"provider-returned-the-exact-same-video")
+        jobs[provider_job_id]["videos"][index].update({
+            "status": "done", "file": str(path.relative_to(output_dir)),
+        })
+
+    async def fake_color_correct(
+        source, destination, color_correction, scale=None, playback_speed=1.0,
+        clip_crop=None,
+    ):
+        shutil.copyfile(source, destination)
+
+    async def fake_thumbnail(job_root, video, index):
+        target = job_root / "thumbnails" / f"{index:04d}.jpg"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"jpeg-thumbnail")
+        return cp._generated_manifest(job_root, target)
+
+    monkeypatch.setattr(cp, "generate_one", fake_generate_one)
+    monkeypatch.setattr(cp, "run_color_correct", fake_color_correct)
+    monkeypatch.setattr(cp, "_thumbnail_manifest", fake_thumbnail)
+    monkeypatch.setattr(cp, "_is_exact_16x9_video", lambda _: False)
+
+    first = client.post(
+        "/api/control-plane/v1/jobs", json=job_body(), headers=HEADERS,
+    )
+    await cp._run_dossier_generation(first.json()["jobId"])
+    assert cp._load_jobs()["jobs"][first.json()["jobId"]]["status"] == "completed"
+
+    second_headers = {
+        **HEADERS,
+        "Idempotency-Key": "tt-tucker-reeves:policy:duplicate-output",
+    }
+    second = client.post(
+        "/api/control-plane/v1/jobs", json=job_body(), headers=second_headers,
+    )
+    await cp._run_dossier_generation(second.json()["jobId"])
+    duplicate = cp._load_jobs()["jobs"][second.json()["jobId"]]
+    assert duplicate["status"] == "failed"
+    assert duplicate["error"] == "duplicate_generated_artifact"
 
 
 @pytest.mark.asyncio
