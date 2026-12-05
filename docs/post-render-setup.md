@@ -215,3 +215,10 @@ created a Lab job. Deploying compatibility alone does not resume that terminal
 Worker preparation. Releases must use the existing authorized refresh/retry
 workflow and verify a fresh successful preparation; this branch performs no
 Worker state changes, render submission, phone action, or deployment.
+
+## Good Boy page crop
+
+The three editable Good Boy pool pages have an explicit crop exception to the
+already-treated-source rule. See [the crop contract](good-boy-crop.md) for exact
+request/receipt binding, source images and the required posting integration.
+The portal crop proof gate stays closed until operator checks pass.

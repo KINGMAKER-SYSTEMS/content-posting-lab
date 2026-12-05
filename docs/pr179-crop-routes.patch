@@ -1,0 +1,22 @@
+--- a/tests/test_route_auth_guard.py
++++ b/tests/test_route_auth_guard.py
+@@ -75,6 +75,8 @@
+     ('POST', '/api/control-plane/v1/post-renders/{job_id}/retire'): ('TOKEN', '', 'CONTROL_PLANE_TOKEN bearer and exact page binding (post_renders; no request body)'),
+     ('POST', '/api/control-plane/v1/post-renders/{job_id}/provenance'): ('WRITE', 'W', 'control-plane machine write; bearer now also a dependency (was 422 to anonymous)'),
+     ('GET', '/api/control-plane/v1/post-renders/{job_id}/artifacts/{kind}'): ('TOKEN', '', 'CONTROL_PLANE_TOKEN bearer (post_renders)'),
++    ('GET', '/api/control-plane/v1/clients/{client_id}/pages/{page_id}/crop-image'): ('TOKEN', '', 'Worker bearer plus configured tenant/page crop principal'),
++    ('PUT', '/api/control-plane/v1/clients/{client_id}/pages/{page_id}/crop-target'): ('TOKEN', '', 'Worker bearer plus configured tenant/page crop principal; before-body check'),
+     ('POST', '/api/control-plane/v1/dossier-ingredients'): ('WRITE', 'W', 'control-plane machine write; bearer as a dependency so auth precedes the body (review D8)'),
+     ('POST', '/api/control-plane/v1/recipes'): ('WRITE', 'W', 'control-plane machine write; bearer now also a dependency (was 422 to anonymous)'),
+     ('GET', '/api/control-plane/v1/source-libraries/{library_id}'): ('TOKEN', '', 'CONTROL_PLANE_TOKEN bearer'),
+--- a/docs/route-auth-table.md
++++ b/docs/route-auth-table.md
+@@ -179,6 +179,8 @@
+ | `POST` | `/api/control-plane/v1/post-renders/{job_id}/retry` | TOKEN | - |  | Worker | CONTROL_PLANE_TOKEN bearer (post_renders) |
+ | `POST` | `/api/control-plane/v1/post-renders/{job_id}/provenance` | WRITE | Worker bearer |  | Worker | control-plane machine write; bearer now also a dependency (was 422 to anonymous) |
+ | `GET` | `/api/control-plane/v1/post-renders/{job_id}/artifacts/{kind}` | TOKEN | - |  | Worker | CONTROL_PLANE_TOKEN bearer (post_renders) |
++| `GET` | `/api/control-plane/v1/clients/{client_id}/pages/{page_id}/crop-image` | TOKEN | - |  | Worker | Worker bearer plus configured tenant/page crop principal |
++| `PUT` | `/api/control-plane/v1/clients/{client_id}/pages/{page_id}/crop-target` | TOKEN | - |  | Worker | Worker bearer plus configured tenant/page crop principal; before-body check |
+ | `POST` | `/api/control-plane/v1/dossier-ingredients` | WRITE | Worker bearer |  | Worker | control-plane machine write; bearer as a dependency so auth precedes the body (review D8) |
+ | `POST` | `/api/control-plane/v1/recipes` | WRITE | Worker bearer |  | Worker | control-plane machine write; bearer now also a dependency (was 422 to anonymous) |
+ | `GET` | `/api/control-plane/v1/source-libraries/{library_id}` | TOKEN | - |  |  | CONTROL_PLANE_TOKEN bearer |
