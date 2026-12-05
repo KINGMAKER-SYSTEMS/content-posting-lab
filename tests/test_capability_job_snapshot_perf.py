@@ -47,7 +47,14 @@ NUM_JOBS = NUM_PAGES * JOBS_PER_PAGE  # 5,000
 # runner 64 paced readers starve the writer thread of the GIL (10 writes in
 # 4 s measured on main, run 47174609389) and the scenario precondition below
 # fires before any latency guarantee is even exercised. Scale with the host.
-READER_THREADS = max(8, min(64, 8 * (os.cpu_count() or 1)))
+def _available_cpus() -> int:
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+# On shared Linux CI, count the cores assigned to this runner.
+READER_THREADS = max(8, min(64, 8 * _available_cpus()))
 LOAD_DURATION_SECONDS = 4.0
 
 REPORT_PATH = Path(os.environ.get("LAB_PERF_REPORT_PATH", "/tmp/lab_capsnap_perf_report.json"))
@@ -322,7 +329,7 @@ def _run_concurrent_capabilities_load(
 def test_capabilities_p95_p99_under_concurrent_writes(
     large_job_path, capabilities_scaffold,
 ):
-    """C5 / the red test proper: 5k jobs, own-process writes at >= 5/s,
+    """C5 / the red test proper: 5k jobs, own-process writes at >= 3/s,
     READER_THREADS concurrent readers (>= 8 floor). p95 < 200ms, p99 < 500ms,
     max < 1s."""
     job_path, store, size_bytes = large_job_path

@@ -1,7 +1,6 @@
 # Tests that fail on a clean checkout of main (CI gate: only NEW failures fail the build).
 # Regenerate with: python tools/ci_gate.py --write-baseline
 # Flaky prefixes (wall-clock sensitive on a shared runner): never gated either way.
-tests/test_capability_job_snapshot_perf.py*
 tests/test_post_render.py::test_class_guard_nothing_missing_from_the_video_passes_and_a_real_render_is_never_not_drawn*
 tests/test_caption_glyph_admission.py::test_real_caption_pool_keeps_ordinary_bytes_and_refuses_emoji*
 # Flaky on CI runners: failed on unrelated PRs and/or main, passed on others (2026-12-02).
