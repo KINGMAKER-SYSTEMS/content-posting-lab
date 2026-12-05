@@ -1022,6 +1022,11 @@ def test_presign_same_filename_gets_distinct_keys(monkeypatch):
         pipeline.r2, "account_key", lambda iid, name: f"accounts/{iid}/{name}"
     )
     monkeypatch.setattr(pipeline.r2, "presign_put", lambda key, content_type: f"https://r2/{key}")
+    upload_ids = iter((
+        pipeline.uuid.UUID("12345678-9abc-4def-8123-456789abcdef"),
+        pipeline.uuid.UUID("12345678-9abc-4def-8123-456789abcdee"),
+    ))
+    monkeypatch.setattr(pipeline.uuid, "uuid4", lambda: next(upload_ids))
 
     req = pipeline.PresignUploadRequest(filename="video.mp4")
     a = _run(pipeline.presign_upload("acct:x", req))
