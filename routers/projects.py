@@ -1,5 +1,6 @@
 """Projects router for managing campaigns and workflows."""
 
+import asyncio
 import logging
 import os
 from datetime import datetime
@@ -70,12 +71,14 @@ def _get_last_activity(project_path: Path) -> str | None:
 @router.get("/")
 async def list_all_projects():
     """List all projects with stats (video count, caption count, burned count)."""
-    projects = list_projects()
+    # Off the event loop: a listing can wait up to SCAN_TIMEOUT_S on a slow
+    # drive, and /api/health must keep answering meanwhile.
+    projects = await asyncio.to_thread(list_projects)
 
     # Auto-create "quick-test" if no projects exist
     if not projects:
-        ensure_default_project()
-        projects = list_projects()
+        await asyncio.to_thread(ensure_default_project)
+        projects = await asyncio.to_thread(list_projects)
 
     return {"projects": projects}
 

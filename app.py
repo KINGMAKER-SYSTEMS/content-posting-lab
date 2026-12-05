@@ -20,7 +20,7 @@ from starlette.staticfiles import NotModifiedResponse
 import uvicorn
 
 import debug_logger
-from project_manager import PROJECTS_DIR, ensure_default_project
+from project_manager import PROJECTS_DIR, ensure_default_project, storage_state
 from providers import PROVIDERS
 from providers.base import API_KEYS
 from routers.control_plane import router as control_plane_router
@@ -400,6 +400,9 @@ async def health_check():
         "status": "ok" if ffmpeg_ok and ytdlp_ok else "degraded",
         "ffmpeg": ffmpeg_ok,
         "ytdlp": ytdlp_ok,
+        # In-memory only: "slow" while a project folder read is stuck. Kept
+        # out of "status" so a slow drive never reads as a dead Lab.
+        "storage": storage_state(),
         "capabilities": {
             "source_duration_repair_v1": source_duration_repair_enabled(),
             # Coarse capability signal (bool) for the UI; no provider or spend
