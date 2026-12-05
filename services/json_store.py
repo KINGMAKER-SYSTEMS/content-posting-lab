@@ -141,29 +141,41 @@ def atomic_save(
     replace) the tmp is removed so it never leaks or poisons a later save; the
     pre-existing ``path`` is left untouched because the write went to tmp first.
 
-    With ``capture_stat``, return metadata from the file descriptor that was
-    actually published. A different writer can replace the path before the
-    caller resumes. Failure to collect metadata leaves the write committed.
+    With ``capture_stat``, verify the renamed file against the serialized
+    bytes and return its metadata. A different writer can replace the path
+    or rewrite the file before the caller resumes. An unavailable or changed
+    file leaves the write committed and returns no metadata.
     """
     p = Path(path)
     tmp = p.with_suffix(f"{p.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w+b") as f:
             # One-shot encoding uses the C encoder instead of millions of
             # Python writes while the growing generation ledger holds the API.
-            f.write(json.dumps(data, ensure_ascii=False, default=default,
-                               separators=(",", ":")))
+            payload = json.dumps(data, ensure_ascii=False, default=default,
+                                 separators=(",", ":")).encode("utf-8")
+            f.write(payload)
             f.flush()
             os.fsync(f.fileno())
-            # Sweep before publication so readers can use the new snapshot
-            # as soon as the writer finishes the rename.
-            _sweep_orphan_tmps(p)
-            os.replace(tmp, p)
             if capture_stat:
+                # Minimize work between rename and snapshot publication.
+                _sweep_orphan_tmps(p)
+                os.replace(tmp, p)
                 try:
-                    return os.fstat(f.fileno())
+                    before = os.fstat(f.fileno())
+                    f.seek(0)
+                    if f.read(len(payload) + 1) != payload:
+                        return None
+                    after = os.fstat(f.fileno())
+                    if (before.st_ctime_ns, before.st_mtime_ns, before.st_size) == (
+                        after.st_ctime_ns, after.st_mtime_ns, after.st_size
+                    ):
+                        return after
                 except OSError:
                     pass
+                return None
+        os.replace(tmp, p)
+        _sweep_orphan_tmps(p)
     except Exception:
         # ponytail: best-effort cleanup; a crash between fsync and replace can
         # still orphan a tmp, but a stale tmp never breaks atomic_load (it reads

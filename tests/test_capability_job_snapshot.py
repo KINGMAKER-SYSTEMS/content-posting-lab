@@ -67,6 +67,25 @@ def test_later_replace_never_gets_the_earlier_writer_snapshot(job_path, monkeypa
     assert cp._read_jobs_snapshot()["jobs"]["one"]["progress"] == 99
 
 
+def test_in_place_edit_during_rename_handoff_never_gets_the_earlier_snapshot(job_path, monkeypatch):
+    cp._read_jobs_snapshot()
+    original_replace = os.replace
+
+    def replace_then_edit(source, destination):
+        original_replace(source, destination)
+        if destination == job_path:
+            previous = job_path.stat()
+            payload = job_path.read_bytes()
+            assert b'"progress":12' in payload
+            job_path.write_bytes(payload.replace(b'"progress":12', b'"progress":99'))
+            os.utime(job_path, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+            assert job_path.stat().st_ino == previous.st_ino
+
+    monkeypatch.setattr(os, "replace", replace_then_edit)
+    assert cp._update_job("one", progress=12)["progress"] == 12
+    assert cp._read_jobs_snapshot()["jobs"]["one"]["progress"] == 99
+
+
 def test_replacement_detected_even_with_same_size_and_mtime(job_path):
     cp._read_jobs_snapshot()
     before = job_path.stat()
