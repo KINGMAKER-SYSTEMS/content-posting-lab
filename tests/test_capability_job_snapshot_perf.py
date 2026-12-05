@@ -227,11 +227,14 @@ def _write_report(key: str, payload: dict) -> None:
     REPORT_PATH.write_text(json.dumps(report, indent=2, sort_keys=True))
 
 
-def _write_external_job_loop(job_path, job_ids, stop, ready, completed_writes):
+def _write_external_job_loop(job_path, job_ids, stop, ready, start_load, load_deadline, completed_writes):
     """Replace the store from a different Python process, as an external writer would."""
     ready.set()
+    if not start_load.wait(timeout=15) or stop.is_set():
+        return
+    deadline = load_deadline.value
     rotation = 0
-    while not stop.is_set():
+    while not stop.is_set() and time.monotonic() < deadline:
         job_id = job_ids[rotation % len(job_ids)]
         rotation += 1
         current = json.loads(job_path.read_text())
@@ -239,7 +242,8 @@ def _write_external_job_loop(job_path, job_ids, stop, ready, completed_writes):
         if job is not None:
             job["progress"] = (job.get("progress", 0) + 1) % 100
         atomic_save(job_path, current)
-        completed_writes.value += 1
+        if time.monotonic() < deadline:
+            completed_writes.value += 1
         stop.wait(0.01)
 
 
@@ -259,38 +263,43 @@ def _run_concurrent_capabilities_load(
     ``external_writer=False``: writes go through `_update_job` (the Lab's
     own writer path) — the read-after-our-own-write case.
     ``external_writer=True``: a separate process atomically replaces the
-    store. Each replacement forces a fresh decode and the writer does
-    not share the readers' Python interpreter lock (T5).
+    store. Readers refresh when they observe a new generation (T5).
+    Both writer modes count only writes completed during the read window.
     """
     stop = threading.Event()
+    start_load = threading.Event()
     job_ids = list(store["jobs"])
     write_count = [0]
 
     def writer_loop():
         # Best-effort, not sleep-throttled: a full read-modify-write cycle
-        # against a multi-MB store already costs tens of ms, and 8 CPU-bound
+        # against a multi-MB store already costs tens of ms, and CPU-bound
         # reader threads compete for the GIL against this thread's own
         # json encode/decode work — throttling further on top of that risks
         # falling under the required >= 3/s floor purely from scheduling,
         # not from anything meaningful about the fix under test. A tiny
         # sleep only avoids a pure busy-loop; actual achieved rate is
         # measured and reported, and only floor-checked.
+        start_load.wait()
         rotation = 0
-        while not stop.is_set():
+        while not stop.is_set() and time.monotonic() < deadline:
             job_id = job_ids[rotation % len(job_ids)]
             rotation += 1
             cp._update_job(job_id, progress=(rotation % 100))
-            write_count[0] += 1
-            time.sleep(0.01)
+            if time.monotonic() < deadline:
+                write_count[0] += 1
+            stop.wait(0.01)
 
     if external_writer:
         context = multiprocessing.get_context("spawn")
         stop = context.Event()
         ready = context.Event()
+        start_load = context.Event()
+        external_deadline = context.Value("d", 0.0)
         external_writes = context.Value("i", 0)
         writer = context.Process(
             target=_write_external_job_loop,
-            args=(job_path, job_ids, stop, ready, external_writes),
+            args=(job_path, job_ids, stop, ready, start_load, external_deadline, external_writes),
             daemon=True,
         )
     else:
@@ -302,7 +311,8 @@ def _run_concurrent_capabilities_load(
     def reader_loop(page_index: int):
         page_id = f"perf-page-{page_index % NUM_PAGES:04d}"
         local: list[float] = []
-        while time.monotonic() < deadline:
+        start_load.wait()
+        while not stop.is_set() and time.monotonic() < deadline:
             start = time.perf_counter()
             result = cp.capabilities(x_rt_page_id=page_id, x_page_id=None)
             elapsed = time.perf_counter() - start
@@ -331,13 +341,22 @@ def _run_concurrent_capabilities_load(
     try:
         if external_writer:
             assert ready.wait(timeout=15), "external writer did not start"
-        deadline = time.monotonic() + duration_seconds
         with ThreadPoolExecutor(max_workers=READER_THREADS) as pool:
-            futures = [pool.submit(reader_loop, i) for i in range(READER_THREADS)]
+            try:
+                futures = [pool.submit(reader_loop, i) for i in range(READER_THREADS)]
+                deadline = time.monotonic() + duration_seconds
+                if external_writer:
+                    external_deadline.value = deadline
+            except BaseException:
+                stop.set()
+                raise
+            finally:
+                start_load.set()
             for future in futures:
                 future.result()
     finally:
         stop.set()
+        start_load.set()
         writer.join(timeout=5)
         if external_writer and writer.is_alive():
             writer.kill()
@@ -349,6 +368,7 @@ def _run_concurrent_capabilities_load(
         completed_writes = external_writes.value
     else:
         completed_writes = write_count[0]
+    assert latencies, "no capability calls were measured during the load window"
     achieved_rate = completed_writes / duration_seconds
     assert achieved_rate >= 3, (
         f"writer only completed {completed_writes} writes in {duration_seconds}s "
@@ -386,22 +406,20 @@ def test_capabilities_p95_p99_with_external_changes(
     large_job_path, capabilities_scaffold, monkeypatch,
 ):
     """T5: the file changes externally (not through this process's writer)
-    at >= 3/s, forcing a real decode on every change, with READER_THREADS concurrent
-    readers. Same p95/p99/max bar, plus: no reader blocked behind a decode
+    at >= 3/s, with READER_THREADS concurrent readers refreshing the snapshot. Same p95/p99/max bar, plus: no reader blocked behind a decode
     for longer than one refresh (single-flight bound)."""
     job_path, store, size_bytes = large_job_path
 
     decode_calls = []
-    if hasattr(cp, "_decode_jobs_snapshot"):
-        real_decode = cp._decode_jobs_snapshot
+    real_decode = cp._decode_jobs_snapshot
 
-        def timed_decode(generation):
-            start = time.perf_counter()
-            result = real_decode(generation)
-            decode_calls.append(time.perf_counter() - start)
-            return result
+    def timed_decode(generation):
+        start = time.perf_counter()
+        result = real_decode(generation)
+        decode_calls.append(time.perf_counter() - start)
+        return result
 
-        monkeypatch.setattr(cp, "_decode_jobs_snapshot", timed_decode)
+    monkeypatch.setattr(cp, "_decode_jobs_snapshot", timed_decode)
 
     latencies, write_count = _run_concurrent_capabilities_load(
         job_path, store, external_writer=True, duration_seconds=LOAD_DURATION_SECONDS,
@@ -413,14 +431,15 @@ def test_capabilities_p95_p99_with_external_changes(
     summary["reader_threads"] = READER_THREADS
     summary["writes"] = write_count
     summary["write_rate_per_s"] = round(write_count / LOAD_DURATION_SECONDS, 2)
+    summary["decode_calls"] = len(decode_calls)
     if decode_calls:
-        summary["decode_calls"] = len(decode_calls)
         summary["decode_p50_ms"] = round(statistics.median(decode_calls) * 1000, 2)
         summary["decode_max_ms"] = round(max(decode_calls) * 1000, 2)
-        # Single-flight bound: no request should be able to wait behind more
-        # than roughly one decode's worth of work.
-        assert summary["max_ms"] < max(1000, summary["decode_max_ms"] * 3), summary
     _write_report("external_change_load", summary)
+
+    assert len(decode_calls) > 1, summary
+    # Single-flight bound: no request should wait behind several decodes.
+    assert summary["max_ms"] < max(1000, summary["decode_max_ms"] * 3), summary
 
     if PERF_LATENCY_ENFORCED:
         assert summary["p95_ms"] < 200, summary
