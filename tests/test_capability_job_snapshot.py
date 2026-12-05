@@ -52,6 +52,21 @@ def test_progress_write_is_fresh_and_does_not_mutate_old_snapshot(job_path):
     assert cp._read_jobs_snapshot()["jobs"]["one"]["status"] == "completed"
 
 
+def test_later_replace_never_gets_the_earlier_writer_snapshot(job_path, monkeypatch):
+    from services import control_plane_job_store as job_store
+
+    cp._read_jobs_snapshot()
+
+    def save_then_replace(path, data, **kwargs):
+        committed = atomic_save(path, data, **kwargs)
+        atomic_save(path, {"jobs": {"one": {"status": "queued", "progress": 99}}, "version": 1})
+        return committed
+
+    monkeypatch.setattr(job_store, "atomic_save", save_then_replace)
+    assert cp._update_job("one", progress=12)["progress"] == 12
+    assert cp._read_jobs_snapshot()["jobs"]["one"]["progress"] == 99
+
+
 def test_replacement_detected_even_with_same_size_and_mtime(job_path):
     cp._read_jobs_snapshot()
     before = job_path.stat()

@@ -103,7 +103,8 @@ def _sweep_orphan_tmps(p: Path) -> None:
         m = _TMP_RE.search(tmp.name)
         if not m:
             continue
-        if _pid_alive(int(m.group(1))):
+        pid = int(m.group(1))
+        if pid == os.getpid() or _pid_alive(pid):
             continue
         try:
             tmp.unlink()
@@ -127,7 +128,8 @@ def atomic_save(
     data: Any,
     *,
     default: Callable[[Any], Any] | None = None,
-) -> None:
+    capture_stat: bool = False,
+) -> os.stat_result | None:
     """Atomically write ``data`` as JSON to ``path`` (tmp file, fsync, then rename).
 
     ``default`` is the json.dump fallback serializer (e.g. ``str`` for datetimes).
@@ -138,6 +140,10 @@ def atomic_save(
     a half-written or already-renamed-away tmp. On any failure (serialize, fsync,
     replace) the tmp is removed so it never leaks or poisons a later save; the
     pre-existing ``path`` is left untouched because the write went to tmp first.
+
+    With ``capture_stat``, return metadata from the file descriptor that was
+    actually published. A different writer can replace the path before the
+    caller resumes. Failure to collect metadata leaves the write committed.
     """
     p = Path(path)
     tmp = p.with_suffix(f"{p.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
@@ -149,9 +155,15 @@ def atomic_save(
                                separators=(",", ":")))
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, p)
-        # Opportunistically reap tmps orphaned by an earlier crash (dead pid).
-        _sweep_orphan_tmps(p)
+            # Sweep before publication so readers can use the new snapshot
+            # as soon as the writer finishes the rename.
+            _sweep_orphan_tmps(p)
+            os.replace(tmp, p)
+            if capture_stat:
+                try:
+                    return os.fstat(f.fileno())
+                except OSError:
+                    pass
     except Exception:
         # ponytail: best-effort cleanup; a crash between fsync and replace can
         # still orphan a tmp, but a stale tmp never breaks atomic_load (it reads
@@ -163,3 +175,4 @@ def atomic_save(
         except OSError:
             pass
         raise
+    return None
