@@ -25,9 +25,13 @@ def isolated_config(monkeypatch, tmp_path):
 def test_assign_pages_to_poster_is_idempotent_and_batched(isolated_config):
     """The batched assign adds every page once, even with overlapping inputs."""
     tg.set_poster("p1", {"name": "Poster One", "chat_id": -100})
+    tg.set_poster("p2", {"page_ids": ["b", "keep"]})
+    tg.set_poster("p3", {"page_ids": ["c", "d"]})
 
     poster = tg.assign_pages_to_poster("p1", ["a", "b", "c"])
     assert poster["page_ids"] == ["a", "b", "c"]
+    assert tg.get_poster("p2")["page_ids"] == ["keep"]
+    assert tg.get_poster("p3")["page_ids"] == ["d"]
 
     # Re-assigning overlapping pages must not duplicate.
     poster = tg.assign_pages_to_poster("p1", ["b", "c", "d"])
@@ -35,6 +39,22 @@ def test_assign_pages_to_poster_is_idempotent_and_batched(isolated_config):
 
     # The persisted config reflects the batch (one write, all pages present).
     assert tg.get_poster("p1")["page_ids"] == ["a", "b", "c", "d"]
+    assert tg.get_poster("p3")["page_ids"] == []
+
+
+def test_assign_page_to_poster_moves_page_from_all_previous_owners(isolated_config):
+    tg.set_poster("p1", {"page_ids": ["a", "keep"]})
+    tg.set_poster("p2", {"page_ids": ["b"]})
+    tg.set_poster("p3", {"page_ids": ["a", "c"]})
+
+    assert tg.assign_page_to_poster("p2", "a")["page_ids"] == ["b", "a"]
+    assert tg.assign_page_to_poster("p2", "a")["page_ids"] == ["b", "a"]
+
+    # Same poster list used by the Email tab to resolve the current owner.
+    owners = [p["poster_id"] for p in tg.list_posters() if "a" in p["page_ids"]]
+    assert owners == ["p2"]
+    assert tg.get_poster("p1")["page_ids"] == ["keep"]
+    assert tg.get_poster("p3")["page_ids"] == ["c"]
 
 
 def test_assign_pages_to_poster_unknown_poster_raises(isolated_config):
