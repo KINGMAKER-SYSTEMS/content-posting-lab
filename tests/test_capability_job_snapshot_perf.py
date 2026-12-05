@@ -1,7 +1,7 @@
 """C5/T5: the performance red test.
 
 Synthetic 5,000-job store, realistic shape, many pages. A background writer
-mutates jobs at >= 5/s while READER_THREADS (>= 8, the C5 floor; set
+mutates jobs at >= 3/s while READER_THREADS (>= 8, the C5 floor; set
 higher below to reproduce realistic multi-page automation-lane contention)
 concurrent threads call `capabilities()`.
 Required (perf gate, LAB_PERF_LATENCY=1): p95 < 200 ms, p99 < 500 ms, no

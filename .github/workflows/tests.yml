@@ -14,16 +14,9 @@ permissions:
   contents: read
 
 jobs:
-  pick-runner:
-    uses: KINGMAKER-SYSTEMS/ci-runners/.github/workflows/pick-runner.yml@main
-    secrets:
-      RUNNER_READ_TOKEN: ${{ secrets.RUNNER_READ_TOKEN }}
-
   backend-suite:
     name: backend suite
-    needs: pick-runner
-    if: ${{ !cancelled() }}
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.linux || '["self-hosted","rt-linux"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -56,11 +49,8 @@ jobs:
       - name: Install Python deps
         if: steps.scope.outputs.ci_only != 'true'
         run: |
-          lab_venv=$(mktemp -d "$RUNNER_TEMP/lab-ci.XXXXXX")
-          python -m venv "$lab_venv"
-          "$lab_venv/bin/python" -m pip install -q uv
-          "$lab_venv/bin/uv" pip install --python "$lab_venv/bin/python" -r requirements.txt pytest pytest-asyncio pytest-xdist pytest-timeout
-          echo "$lab_venv/bin" >> "$GITHUB_PATH"
+          python -m pip install -q uv
+          uv pip install --system -r requirements.txt pytest pytest-asyncio pytest-xdist pytest-timeout
       - name: Offline pytest suite (fails only on regressions)
         if: steps.scope.outputs.ci_only != 'true'
         env:
@@ -77,8 +67,9 @@ jobs:
 
   capabilities-performance:
     name: capabilities performance
-    # Keep the timing assertions on our runner pool even when the regular suite overflows.
-    runs-on: [self-hosted, rt-linux]
+    # Use a separate public-repo VM for the timing assertions, without xdist.
+    # PR workflows cannot call the private runner picker.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -107,9 +98,9 @@ jobs:
 
   backend:
     name: backend (pytest, regressions only)
-    needs: [pick-runner, backend-suite, capabilities-performance]
+    needs: [backend-suite, capabilities-performance]
     if: ${{ always() }}
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.linux || '["self-hosted","rt-linux"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require both backend suites
@@ -120,9 +111,7 @@ jobs:
 
   frontend:
     name: frontend (tsc + vitest)
-    needs: pick-runner
-    if: ${{ !cancelled() }}
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.linux || '["self-hosted","rt-linux"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
       run:
