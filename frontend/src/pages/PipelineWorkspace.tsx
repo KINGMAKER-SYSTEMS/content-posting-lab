@@ -74,7 +74,11 @@ export function PipelineWorkspacePage() {
         const text = await presignResp.text();
         throw new Error(text || 'Failed to get upload URL');
       }
-      const { url } = (await presignResp.json()) as { url: string; key: string };
+      const { url, filename: storedName } = (await presignResp.json()) as {
+        url: string;
+        key: string;
+        filename?: string;
+      };
 
       // Step 2: PUT directly to R2 with progress tracking
       await new Promise<void>((resolve, reject) => {
@@ -94,7 +98,7 @@ export function PipelineWorkspacePage() {
         xhr.send(file);
       });
 
-      addNotification('success', `Uploaded ${file.name}`);
+      addNotification('success', `Uploaded ${storedName || file.name}`);
       await fetchWorkspace();
     } catch (err) {
       addNotification('error', err instanceof Error ? err.message : 'Upload failed');

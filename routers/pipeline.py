@@ -17,6 +17,7 @@ its destination), marked with allow_credential_keys.
 import hashlib
 import logging
 import os
+import uuid
 from datetime import datetime, timezone
 from typing import Any
 
@@ -940,7 +941,10 @@ async def presign_upload(integration_id: str, req: PresignUploadRequest):
             detail="Page has no R2 prefix — run setup first",
         )
 
-    safe_name = req.filename.replace("/", "_").replace("\\", "_") or "video.mp4"
+    base_name = req.filename.replace("/", "_").replace("\\", "_") or "video.mp4"
+    # Phones and editors reuse names ("video.mp4"); a plain PUT would silently
+    # replace the earlier clip, so every upload gets its own random prefix.
+    safe_name = f"{uuid.uuid4().hex[:8]}-{base_name}"
     key = r2.account_key(integration_id, safe_name)
     url = r2.presign_put(key, content_type=req.content_type)
 
