@@ -314,9 +314,9 @@ def _prompt_catalog_freshness_signature() -> tuple[tuple[str, int, int, int, int
         include_overlays = True
     paths = [base]
     if include_overlays:
-        paths.append(base.with_name("silhouette_stills.v1.json"))
-        paths.append(base.with_name("boat_minimax.v1.json"))
-        paths.append(base.with_name("christmas_pov.v1.json"))
+        paths.append(CATALOG_PATH.with_name("silhouette_stills.v1.json"))
+        paths.append(CATALOG_PATH.with_name("boat_minimax.v1.json"))
+        paths.append(CATALOG_PATH.with_name("christmas_pov.v1.json"))
     return tuple(_file_stat_signature(path) for path in paths)
 
 

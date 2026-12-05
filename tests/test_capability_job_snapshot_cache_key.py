@@ -116,6 +116,18 @@ def test_bundled_catalog_tracks_overlays_without_resolving_paths_on_each_read(tm
     monkeypatch.setenv("CONTENT_LAB_PROMPT_CATALOG", str(alias))
     assert inventory._prompt_catalog_freshness_signature() == second
 
+    catalog_dir = tmp_path / "catalog-target"
+    catalog_dir.mkdir()
+    target = catalog_dir / base.name
+    base.rename(target)
+    base.symlink_to(target)
+    third = inventory._prompt_catalog_freshness_signature()
+    overlay.write_text('{"updated":true,"new":1}')
+    fourth = inventory._prompt_catalog_freshness_signature()
+    assert third[0] == fourth[0]
+    assert third[1] != fourth[1]
+    assert fourth[1][0] == str(overlay)
+
 
 def test_prompt_catalog_only_change_is_reflected(job_path, tmp_path, monkeypatch):
     """(b) A prompt-catalog-only change at an unchanged job generation: an
