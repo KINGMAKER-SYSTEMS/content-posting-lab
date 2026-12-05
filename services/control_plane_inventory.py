@@ -303,9 +303,17 @@ def _prompt_catalog_freshness_signature() -> tuple[tuple[str, int, int, int, int
     binding so a catalog change cannot leave stale capabilities in the cache.
     """
     configured = os.environ.get("CONTENT_LAB_PROMPT_CATALOG", "").strip()
-    base = Path(configured).resolve() if configured else CATALOG_PATH
+    # stat() follows links and observes every bundled file on each request.
+    # Resolve a custom path only to decide whether it aliases the bundle and
+    # therefore also reads the overlays. The default always tracks the bundle.
+    if configured:
+        base = Path(configured).resolve()
+        include_overlays = base == CATALOG_PATH.resolve()
+    else:
+        base = CATALOG_PATH
+        include_overlays = True
     paths = [base]
-    if base == CATALOG_PATH.resolve():
+    if include_overlays:
         paths.append(base.with_name("silhouette_stills.v1.json"))
         paths.append(base.with_name("boat_minimax.v1.json"))
         paths.append(base.with_name("christmas_pov.v1.json"))

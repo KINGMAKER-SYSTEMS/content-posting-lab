@@ -20,6 +20,7 @@ import types
 import pytest
 
 from routers import control_plane as cp
+from services import control_plane_inventory as inventory
 from services.json_store import atomic_save
 
 PAGE_ID = "acct:cache-key-page"
@@ -88,6 +89,32 @@ def test_format_contract_only_change_is_reflected(job_path, tmp_path, monkeypatc
     assert second["capabilities"][0]["maxQuantity"] == 9, (
         "served a cached bootstrap entry after a format-contract-only change"
     )
+
+
+def test_bundled_catalog_tracks_overlays_without_resolving_paths_on_each_read(tmp_path, monkeypatch):
+    base = tmp_path.resolve() / "prompt_modules.v1.json"
+    base.write_text("{}")
+    overlay = tmp_path / "silhouette_stills.v1.json"
+    overlay.write_text("{}")
+    monkeypatch.setattr(inventory, "CATALOG_PATH", base)
+    monkeypatch.delenv("CONTENT_LAB_PROMPT_CATALOG", raising=False)
+
+    def unexpected_resolve(*args, **kwargs):
+        pytest.fail("the default catalog only needs fresh file stats")
+
+    with monkeypatch.context() as paths:
+        paths.setattr(type(base), "resolve", unexpected_resolve)
+        first = inventory._prompt_catalog_freshness_signature()
+        overlay.write_text('{"updated":true}')
+        second = inventory._prompt_catalog_freshness_signature()
+    assert len(first) == len(second) == 4
+    assert first[0] == second[0]
+    assert first[1] != second[1]
+
+    alias = tmp_path / "bundle-alias.json"
+    alias.symlink_to(base)
+    monkeypatch.setenv("CONTENT_LAB_PROMPT_CATALOG", str(alias))
+    assert inventory._prompt_catalog_freshness_signature() == second
 
 
 def test_prompt_catalog_only_change_is_reflected(job_path, tmp_path, monkeypatch):
