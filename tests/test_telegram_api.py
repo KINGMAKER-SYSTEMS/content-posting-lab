@@ -225,6 +225,7 @@ def test_assign_pages_404_when_poster_missing(sync_client):
 
 
 def test_assign_pages_persists_ids(sync_client):
+    tg.set_poster("old", {"page_ids": ["ig-a", "keep"]})
     tg.set_poster("p1", {"name": "P", "chat_id": -100})
     r = sync_client.post(
         "/api/telegram/posters/p1/pages", json={"page_ids": ["ig-a", "ig-b"]}
@@ -234,6 +235,12 @@ def test_assign_pages_persists_ids(sync_client):
     assert body["assigned"] == 2
     assert set(body["poster_page_ids"]) == {"ig-a", "ig-b"}
     assert set(tg.get_poster("p1")["page_ids"]) == {"ig-a", "ig-b"}
+    assert tg.get_poster("old")["page_ids"] == ["keep"]
+
+    # The Email tab refetches this list after assigning a page.
+    posters = sync_client.get("/api/telegram/posters")
+    assert posters.status_code == 200
+    assert [p["poster_id"] for p in posters.json() if "ig-a" in p["page_ids"]] == ["p1"]
 
 
 def test_unassign_page_404_when_poster_missing(sync_client):
