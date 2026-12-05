@@ -72,36 +72,24 @@ def _first_collab(artist: str) -> str:
     return parts[0].strip()
 
 
-def _match_keys(artist: str, song: str) -> set[str]:
-    """Generate normalized keys for deterministic matching."""
-    keys = set()
+def _match_keys(artist: str, song: str) -> list[str]:
+    """Generate full-song keys in order from most to least exact."""
     a = _slugify(artist)
     s = _slugify(song)
 
-    if a and s:
-        keys.add(f"{a}|{s}")
-        keys.add(f"{_nospace(a)}|{s}")
-        keys.add(f"{_nospace(a)}|{_nospace(s)}")
-        s1 = s.split()[0] if s.split() else s
-        if len(s1) > 3:
-            keys.add(f"{a}|{s1}")
-            keys.add(f"{_nospace(a)}|{s1}")
-    if a:
-        keys.add(f"artist:{a}")
-        keys.add(f"artist:{_nospace(a)}")
-    fa = _first_collab(a) if a else ""
-    if fa and fa != a:
-        keys.add(f"artist:{fa}")
-        keys.add(f"artist:{_nospace(fa)}")
-        if s:
-            keys.add(f"{fa}|{s}")
+    if not a or not s:
+        return []
+    keys = [f"{a}|{s}", f"{_nospace(a)}|{s}", f"{_nospace(a)}|{_nospace(s)}"]
+    fa = _first_collab(a)
+    if fa != a:
+        keys.append(f"{fa}|{s}")
 
-    return keys
+    return list(dict.fromkeys(keys))
 
 
 # Minimum combined artist|song similarity for the deterministic fuzzy fallback.
-# Tuned so real spelling variants (Nicol/Nichol, Lyn/Lynn, Gregory/Greg) score
-# ~0.91-0.97 while same-artist-different-song or unrelated names stay below ~0.78.
+# Applied only after full-song agreement, so artist spelling variants
+# (Nicol/Nichol, Lyn/Lynn, Gregory/Greg) can match without swapping songs.
 FUZZY_MATCH_THRESHOLD = 0.88
 
 
@@ -116,21 +104,37 @@ def _fuzzy_match_notion(
     that produce zero normalized-key overlap, without paying for an AI call.
     Returns the best Notion entry above FUZZY_MATCH_THRESHOLD, or None.
     """
-    hub_key = f"{_slugify(artist)}|{_slugify(song)}"
-    if not hub_key.strip("|"):
+    hub_song = _slugify(song)
+    if not hub_song:
         return None
+    hub_key = f"{_slugify(artist)}|{hub_song}"
 
     best: dict[str, str] | None = None
     best_ratio = FUZZY_MATCH_THRESHOLD
     for n in notion_entries:
         if not n.get("url"):
             continue
-        notion_key = f"{_slugify(n.get('artist', ''))}|{_slugify(n.get('song', ''))}"
+        notion_song = _slugify(n.get("song", ""))
+        # A long shared artist name can hide a different song in the ratio.
+        if _nospace(hub_song) != _nospace(notion_song):
+            continue
+        notion_key = f"{_slugify(n.get('artist', ''))}|{notion_song}"
         ratio = SequenceMatcher(None, hub_key, notion_key).ratio()
         if ratio >= best_ratio:
             best_ratio = ratio
             best = n
     return best
+
+
+def _ai_song_conflict(campaign: dict[str, str], entry: dict[str, str]) -> bool:
+    """Do not let an AI suggestion undo the same-artist song check."""
+    if _nospace(_slugify(campaign["artist"])) != _nospace(_slugify(entry["artist"])):
+        return False
+    song = _slugify(campaign["song"])
+    # Hub's documented R2 suffix denotes another round of the same campaign.
+    return _nospace(_slugify(entry["song"])) not in {
+        _nospace(song), _nospace(song.removesuffix(" r2")),
+    }
 
 
 def _parse_sound_label(label: str) -> tuple[str, str]:
@@ -338,7 +342,7 @@ async def sync_sound_status(notion_campaigns: list[dict[str, Any]] | None = None
             notion_id = ai_results.get(item["slug"])
             if notion_id and notion_id in notion_by_id:
                 n = notion_by_id[notion_id]
-                if n["url"]:
+                if n["url"] and not _ai_song_conflict(item, n):
                     matched_active.append({
                         "artist": item["artist"],
                         "song": item["song"],

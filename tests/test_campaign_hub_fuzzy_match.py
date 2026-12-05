@@ -53,6 +53,11 @@ def test_fuzzy_rejects_same_artist_different_song():
     assert _fuzzy_match_notion("Alex Nicol", "Falling", notion) is None
 
 
+def test_fuzzy_rejects_same_artist_similar_song_title():
+    notion = [_notion("Artist X", "Song A", "https://tt/wrong")]
+    assert _fuzzy_match_notion("Artist X", "Song C", notion) is None
+
+
 def test_fuzzy_rejects_unrelated_names():
     notion = [_notion("Taylor Swift", "Anti-Hero", "https://tt/ts")]
     assert _fuzzy_match_notion("Alex Nicol", "Falling", notion) is None
@@ -65,6 +70,21 @@ def test_fuzzy_skips_entries_without_url():
 
 def test_fuzzy_handles_empty_input():
     assert _fuzzy_match_notion("", "", [_notion("Alex Nichol", "Falling", "u")]) is None
+
+
+def test_match_keys_prioritize_full_artist_and_song():
+    assert hub._match_keys("Lead Artist feat Guest", "Song B") == [
+        "lead artist feat guest|song b",
+        "leadartistfeatguest|song b",
+        "leadartistfeatguest|songb",
+        "lead artist|song b",
+    ]
+
+
+def test_ai_song_check_allows_documented_round_two_alias():
+    campaign = {"artist": "Artist X", "song": "Song B (R2)"}
+    entry = _notion("Artist X", "Song B", "https://tt/b")
+    assert not hub._ai_song_conflict(campaign, entry)
 
 
 # --------------------------------------------------------------------------- #
@@ -141,3 +161,46 @@ def test_sync_genuinely_missing_link_stays_unmatched(monkeypatch):
 
     assert result["matched_fuzzy"] == 0
     assert result["unmatched"] == ["Ghost Band - Nowhere"]
+
+
+@pytest.mark.parametrize("reverse_rows", [False, True])
+@pytest.mark.parametrize("ai_guess", [None, "n1"])
+def test_sync_keeps_same_artist_songs_separate(monkeypatch, reverse_rows, ai_guess):
+    notion_campaigns = [
+        {"notion_page_id": "n1", "artist": "Artist X", "song": "Song A",
+         "tiktok_url": "https://tt/a"},
+        {"notion_page_id": "n2", "artist": "Artist X", "song": "Song B",
+         "tiktok_url": "https://tt/b"},
+    ]
+    if reverse_rows:
+        notion_campaigns.reverse()
+
+    async def fake_fetch_all():
+        return [
+            {"slug": "a", "artist": "Artist X", "song": "Song A",
+             "completion_status": "completed"},
+            {"slug": "b", "artist": "Artist X", "song": "Song B"},
+            {"slug": "c", "artist": "Artist X", "song": "Song C"},
+        ]
+
+    async def fake_ai(campaigns, entries):
+        assert [c["slug"] for c in campaigns] == ["c"]
+        return {"c": ai_guess}
+
+    added = []
+    toggled = []
+    monkeypatch.setattr(hub, "fetch_all_campaigns", fake_fetch_all)
+    monkeypatch.setattr(hub, "list_sounds", lambda active_only=False: [
+        {"id": "old", "url": "https://tt/a", "active": True},
+    ])
+    monkeypatch.setattr(hub, "add_sound", lambda url, label: added.append((url, label)))
+    monkeypatch.setattr(hub, "toggle_sound", lambda sound_id, active: toggled.append((sound_id, active)))
+    monkeypatch.setattr(hub, "_ai_match_campaigns", fake_ai)
+
+    result = asyncio.run(hub.sync_sound_status(notion_campaigns=notion_campaigns))
+
+    assert added == [("https://tt/b", "Artist X - Song B")]
+    assert toggled == [("old", False)]
+    assert result["matched_deterministic"] == 1
+    assert result["matched_fuzzy"] == result["matched_ai"] == 0
+    assert result["unmatched"] == ["Artist X - Song C"]
