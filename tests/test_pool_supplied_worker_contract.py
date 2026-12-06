@@ -102,7 +102,11 @@ def _enqueue_as_control_plane(tmp_path, body: dict, key: str):
     from services import post_render_jobs as jobs
 
     worker = jobs.PostRenderJobs(tmp_path / "jobs")
-    return worker, worker.enqueue(jobs.RenderJobSubmission.model_validate(body), key)
+    item = jobs.RenderJobSubmission.model_validate(body)
+    if getattr(item.request, "crop", None) is not None:
+        # Crop-enabled posting delivers its committed target before refresh.
+        worker.set_crop_target(item.request.page_id, item.request.crop)
+    return worker, worker.enqueue(item, key)
 
 
 def test_live_worker_receiptless_pool_body_is_queued_for_a_page_not_on_the_list(tmp_path):
@@ -130,9 +134,14 @@ def test_live_worker_body_stripped_of_its_attestation_is_still_refused_off_the_l
     assert accepted["error_code"] == "source_treatment_provenance_missing"
 
 
-def test_every_listed_page_and_an_unlisted_one_render_an_attested_pool_clip(tmp_path):
+@pytest.mark.parametrize('crop_enabled', ['0', '1'])
+def test_every_listed_page_and_an_unlisted_one_render_an_attested_pool_clip(tmp_path, monkeypatch, crop_enabled):
     """No active pool-fed page's supply path may depend on the list: with the
-    Worker's attestation every listed page and an unlisted page are queued."""
+    Worker's attestation every listed page and an unlisted page are queued.
+    The three editable pages also carry their explicit default crop/revision;
+    all other request bodies retain the original Worker contract. With the
+    switch off, every page uses the old caller body."""
+    monkeypatch.setenv('CONTENT_LAB_GOOD_BOY_CROP_ENABLED', crop_enabled)
     body = _live_worker_pool_body()
     for index, page_id in enumerate([*LISTED_PAGES, UNLISTED_PAGE]):
         candidate = json.loads(json.dumps(body))
@@ -143,6 +152,11 @@ def test_every_listed_page_and_an_unlisted_one_render_an_attested_pool_clip(tmp_
         candidate["request"]["slot_payload_sha256"] = hashlib.sha256(candidate["slot_payload_json"].encode()).hexdigest()
         candidate["request"]["slot_id"] = f"slot:origin-guard-{index}"
         slot["slot_id"] = candidate["request"]["slot_id"]
+        if crop_enabled == '1' and page_id in {
+                "acct:user6390595910283", "acct:user8696130597870", "acct:user2524162424686"}:
+            crop = {**json.loads(candidate["request"]["render_treatment_json"])["clipCrop"], "page_revision": 0}
+            candidate["request"]["crop"] = crop
+            slot["crop"] = crop
         candidate["slot_payload_json"] = json.dumps(slot, separators=(",", ":"))
         candidate["request"]["slot_payload_sha256"] = hashlib.sha256(candidate["slot_payload_json"].encode()).hexdigest()
         _worker, accepted = _enqueue_as_control_plane(tmp_path / str(index), candidate, f"origin-guard-{index}")
@@ -170,3 +184,8 @@ def test_worker_accepts_catalog_for_every_listed_and_one_unlisted_page(tmp_path)
             f"{page_id} REJECTED\nstdout={result.stdout}\nstderr={result.stderr}"
         )
         assert f"ACCEPTED {page_id}" in result.stdout
+
+
+@pytest.fixture(autouse=True)
+def crop_release_enabled(monkeypatch):
+    monkeypatch.setenv('CONTENT_LAB_GOOD_BOY_CROP_ENABLED', '1')

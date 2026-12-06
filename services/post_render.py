@@ -29,7 +29,7 @@ from pydantic_core import PydanticCustomError
 
 from burn_quality_gate import overlay_geometry_reasons
 from services.caption_render import CaptionRenderError, CaptionRenderRequest, CaptionStyle, render_caption_with_background
-from services.ffmpeg import (delivery_encode_args, delivery_frame_rate, frame_rate_text, probe_frame_rate,
+from services.ffmpeg import (_clip_crop_filter, delivery_encode_args, delivery_frame_rate, frame_rate_text, probe_frame_rate,
                              probe_variable_frame_rate, with_frame_rate, with_source_timestamps)
 from services.page_frame import frame_band_height, frame_band_rows, frame_fit, letterbox_filter
 from services.pool_supplied_pages import is_pool_supplied
@@ -124,6 +124,35 @@ class PostRenderError(ValueError):
         self.code = code
 
 
+GOOD_BOY_CLIENT_ID = "1c99ba5e"
+EDITABLE_CROP_PAGES = frozenset({
+    "acct:user6390595910283",  # Drop
+    "acct:user8696130597870",  # Off Duty
+    "acct:user2524162424686",  # Glass; Petal deliberately excluded
+})
+
+
+def good_boy_crop_enabled() -> bool:
+    """Operator release gate; enable only after companion work and real proofs."""
+    return os.getenv("CONTENT_LAB_GOOD_BOY_CROP_ENABLED", "") == "1"
+
+
+class PageCrop(BaseModel):
+    """The framing and page revision that this final was requested for."""
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    zoom: float = Field(ge=1, le=3, allow_inf_nan=False)
+    focusX: Literal[0.5]
+    focusY: Literal[0.5]
+    page_revision: int = Field(ge=0)
+
+    @field_validator("zoom", mode="before")
+    @classmethod
+    def numeric_zoom(cls, value):
+        if type(value) not in (int, float):
+            raise ValueError("crop zoom must be a number")
+        return value
+
+
 class PostRenderRequest(BaseModel):
     """Only immutable scalar fields cross this local rendering boundary.
 
@@ -150,6 +179,7 @@ class PostRenderRequest(BaseModel):
     renderer_version: Literal[RENDERER_VERSION]
     created_at_ms: int = Field(ge=0)
     source_duration_repair: dict | None = None
+    crop: PageCrop | None = None
 
     @field_validator("slot_id", "page_id", "program_id", "device_serial", "account")
     @classmethod
@@ -166,6 +196,8 @@ class PostRenderRequest(BaseModel):
             result.pop("source_text_mode", None)
         if self.source_duration_repair is None:
             result.pop("source_duration_repair", None)
+        if self.crop is None:
+            result.pop("crop", None)
         return result
 
     @model_validator(mode="after")
@@ -184,6 +216,23 @@ class PostRenderRequest(BaseModel):
                     getattr(error, "code", None) or "repair_command_invalid",
                     str(error),
                 )
+        return self
+
+    @model_validator(mode="after")
+    def crop_binding(self) -> "PostRenderRequest":
+        if self.crop is not None:
+            if self.page_id not in EDITABLE_CROP_PAGES or self.schema_ != REQUEST_SCHEMA:
+                raise ValueError("crop is only available for editable Good Boy pages")
+            treatment = json.loads(self.render_treatment_json)
+            if not isinstance(treatment, dict) or "clipCrop" not in treatment:
+                raise ValueError("treatment missing clipCrop")
+            desired = normalized_visual_treatment(treatment).get("clipCrop")
+            if desired is None:
+                raise ValueError("treatment missing clipCrop")
+            if desired != self.crop.model_dump(exclude={"page_revision"}):
+                raise ValueError("crop does not match render treatment")
+            if self.source_visual_treatment_json is not None or self.source_duration_repair is not None:
+                raise ValueError("page crop requires an untreated pool source without duration repair")
         return self
 
     @model_validator(mode="after")
@@ -562,10 +611,13 @@ def _repair_frame_rate_cap() -> Fraction:
 
 
 def _video_graph(source_probe: MediaProbe, frame_height: int | None = None, *, in_app: bool = False,
-                 normalize_pair_timing: bool = False, timing: "_FinalRate | None" = None) -> str:
+                 normalize_pair_timing: bool = False, timing: "_FinalRate | None" = None,
+                 clip_crop: dict | None = None) -> str:
     timing = timing or _FinalRate()
     chain = []
-    if (source_probe.width, source_probe.height) != (1080, 1920):
+    if clip_crop is not None and clip_crop["zoom"] != 1:
+        chain.append(_clip_crop_filter(clip_crop))
+    elif (source_probe.width, source_probe.height) != (1080, 1920):
         if abs(source_probe.width * 16 - source_probe.height * 9) <= 32:
             # Chroma alignment can make an exact provider crop a few pixels
             # narrow. Preserve its complete selected frame at delivery size.
@@ -616,11 +668,12 @@ def _video_graph(source_probe: MediaProbe, frame_height: int | None = None, *, i
 def _encode_final(source: Path, overlay: Path | None, final: Path, source_probe: MediaProbe,
                   tools: RenderTools, frame_height: int | None = None, *, in_app: bool = False,
                   normalize_pair_timing: bool = False, max_frame_rate: Fraction | None = None,
-                  end_seconds: Fraction | None = None, pair_timing: PairTiming | None = None) -> MediaProbe:
+                  end_seconds: Fraction | None = None, pair_timing: PairTiming | None = None,
+                  clip_crop: dict | None = None) -> MediaProbe:
     timing = _final_frame_rate(source, tools, pair_timing=pair_timing, max_rate=max_frame_rate)
     frame_rate = timing.rate
     graph = _video_graph(source_probe, frame_height, in_app=in_app, normalize_pair_timing=normalize_pair_timing,
-                         timing=timing)
+                         timing=timing, **({"clip_crop": clip_crop} if clip_crop is not None else {}))
     base = [tools.ffmpeg, "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file,pipe",
             "-noautorotate", "-f", "mov", "-i", str(source)]
     if in_app:
@@ -867,7 +920,8 @@ def _ink_refusal(share: float, pixels: int, box_match: float | None,
 def _check_caption_ink(output_directory: Path, qa_path: Path, qa_at_ms: int, overlay_bytes: bytes,
                        background_png: bytes | None, line_centers: list[int], *, reference_source: Path,
                        frame_height: int | None, normalize_pair_timing: bool, tools: RenderTools,
-                       max_frame_rate: Fraction | None = None, pair_timing: PairTiming | None = None) -> dict:
+                       max_frame_rate: Fraction | None = None, pair_timing: PairTiming | None = None,
+                       clip_crop: dict | None = None) -> dict:
     """Refuse a burned final whose QA frame does not show the caption; return the decode.json facts.
 
     The reference is the same frame of the clip the final was encoded from (the trimmed
@@ -891,17 +945,17 @@ def _check_caption_ink(output_directory: Path, qa_path: Path, qa_at_ms: int, ove
         if background_png is None:
             _run([tools.ffmpeg, *seek, "-filter_complex",
                   _video_graph(clip_probe, frame_height, in_app=True, normalize_pair_timing=normalize_pair_timing,
-                               timing=timing),
+                               timing=timing, **({"clip_crop": clip_crop} if clip_crop is not None else {})),
                   *cut, str(reference_path)], tools, output_file=reference_path, output_limit=MAX_QA_BYTES)
         else:
             background_path.write_bytes(background_png)
             _run([tools.ffmpeg, *seek, "-protocol_whitelist", "file,pipe", "-i", str(background_path), "-filter_complex",
                   _video_graph(clip_probe, frame_height, normalize_pair_timing=normalize_pair_timing,
-                               timing=timing),
+                               timing=timing, **({"clip_crop": clip_crop} if clip_crop is not None else {})),
                   *cut, str(reference_path)], tools, output_file=reference_path, output_limit=MAX_QA_BYTES)
             _run([tools.ffmpeg, *seek, "-filter_complex",
                   _video_graph(clip_probe, frame_height, in_app=True, normalize_pair_timing=normalize_pair_timing,
-                               timing=timing),
+                               timing=timing, **({"clip_crop": clip_crop} if clip_crop is not None else {})),
                   *cut, str(bare_path)], tools, output_file=bare_path, output_limit=MAX_QA_BYTES)
         frames = [Image.open(path) for path in (qa_path, reference_path, bare_path) if path is not None]
         try:
@@ -943,6 +997,10 @@ def source_visual_matches(request: PostRenderRequest, *,
     list, or the Worker's ``source_origin`` attests this exact clip.
     """
     if request.source_visual_treatment_json is None:
+        if (good_boy_crop_enabled() and request.page_id in EDITABLE_CROP_PAGES
+                and normalized_visual_treatment(json.loads(request.render_treatment_json))["clipCrop"]
+                != {"zoom": 1.0, "focusX": 0.5, "focusY": 0.5}):
+            return False  # the source bytes do not yet have this crop
         return allow_pool_supplied_without_provenance and (
             is_pool_supplied(request.page_id) or pool_origin_attests(source_origin, request))
     actual = normalized_visual_treatment(json.loads(request.source_visual_treatment_json))
@@ -964,13 +1022,24 @@ def _render_post_single(source_path: Path, output_directory: Path, request: Post
     Unknown or different treatment provenance requires regeneration.
     This function adds only the typed caption, the page frame's letterbox
     (a centred band on plain black, still 1080x1920) and delivery encoding;
-    it never repeats the source's grade, speed or focal crop. A bound lyric source
+    it never repeats the source's grade or speed. Explicit Good Boy pool crops
+    are applied here. A bound lyric source
     receives delivery encoding only, without new caption pixels or a fallback. A slot whose
     treatment says captionDelivery "in_app" gets no caption drawn at all (the
     phone types it in TikTok); its receipt says caption_delivery "in_app".
     """
     request = PostRenderRequest.model_validate(request.model_dump(by_alias=True))
-    if not source_visual_matches(
+    if request.crop is not None and not good_boy_crop_enabled():
+        raise PostRenderError("crop_disabled", "Good Boy crop is disabled")
+    pool_authorized = (allow_pool_supplied_without_provenance
+                       and request.source_visual_treatment_json is None
+                       and (is_pool_supplied(request.page_id) or pool_origin_attests(source_origin, request)))
+    crop = request.crop.model_dump(exclude={"page_revision"}) if request.crop is not None else None
+    if (good_boy_crop_enabled() and pool_authorized and request.page_id in EDITABLE_CROP_PAGES and crop is None
+            and normalized_visual_treatment(json.loads(request.render_treatment_json))["clipCrop"]
+            != {"zoom": 1.0, "focusX": 0.5, "focusY": 0.5}):
+        raise PostRenderError("crop_metadata_required", "non-default pool crop needs zoom and page revision")
+    if not (pool_authorized and crop is not None) and not source_visual_matches(
             request, allow_pool_supplied_without_provenance=allow_pool_supplied_without_provenance,
             source_origin=source_origin):
         raise PostRenderError("regeneration_required", "source treatment provenance is unknown or differs from the requested treatment")
@@ -1043,7 +1112,7 @@ def _render_post_single(source_path: Path, output_directory: Path, request: Post
         else:
             final_probe = _encode_final(source, overlay_path, final_path, source_probe, tools, band_height,
                                         in_app=no_overlay, normalize_pair_timing=paired_caption,
-                                        pair_timing=pair_timing)
+                                        pair_timing=pair_timing, **({"clip_crop": crop} if crop is not None else {}))
             if (final_probe.width, final_probe.height, final_probe.video_codec, final_probe.pixel_format,
                 final_probe.sample_aspect_ratio, final_probe.rotation) != (1080, 1920, "h264", "yuv420p", "1:1", 0):
                 raise PostRenderError("final_probe_mismatch", "encoded final media facts do not match delivery contract")
@@ -1073,7 +1142,7 @@ def _render_post_single(source_path: Path, output_directory: Path, request: Post
                 reference_source=(output_directory / "repair" / "trimmed.mp4") if repair is not None else source,
                 frame_height=band_height, normalize_pair_timing=paired_caption, tools=tools,
                 max_frame_rate=_repair_frame_rate_cap() if repair is not None else None,
-                pair_timing=pair_timing)
+                pair_timing=pair_timing, **({"clip_crop": crop} if crop is not None else {}))
         final_sha, final_length = _file_hash(final_path, MAX_FINAL_BYTES)
         qa_sha, _ = _file_hash(qa_path, MAX_QA_BYTES)
         if final_sha == request.source_sha256:
@@ -1088,6 +1157,8 @@ def _render_post_single(source_path: Path, output_directory: Path, request: Post
             "final_object_key": f"posting/final/{final_sha}.mp4", "mime_type": "video/mp4",
             "width": final_probe.width, "height": final_probe.height, "duration_ms": final_probe.duration_ms,
             "qa_frame_sha256": qa_sha, "completed_at_ms": completed}
+        if request.crop is not None:
+            receipt["crop"] = request.crop.model_dump()
         if in_app:
             receipt["caption_delivery"] = "in_app"
         if repair is not None:
