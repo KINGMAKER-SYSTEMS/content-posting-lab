@@ -524,6 +524,8 @@ class PostRenderJobs:
                     output_authority_json TEXT,
                     age_out_checked_at_ms INTEGER,
                     UNIQUE(slot_id,slot_hash));
+                CREATE TABLE IF NOT EXISTS crop_backfill_receipts (
+                    job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id) ON DELETE CASCADE);
                 CREATE TABLE IF NOT EXISTS idempotency (
                     key TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), request_hash TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS provenance_updates (
@@ -538,7 +540,7 @@ class PostRenderJobs:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)").fetchall()}
             integer_columns = (
                 "planned_at_ms", "acknowledged_at_ms", "retired_at_ms",
-                "final_byte_length", "age_out_checked_at_ms", "crop_backfill_done",
+                "final_byte_length", "age_out_checked_at_ms",
             )
             text_columns = ("final_sha256", "qa_frame_sha256", "output_authority_json", "crop_json", "crop_page_id")
             for name in integer_columns:
@@ -547,9 +549,15 @@ class PostRenderJobs:
             for name in text_columns:
                 if name not in columns:
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {name} TEXT")
-            db.execute("CREATE INDEX IF NOT EXISTS jobs_crop_backfill_pending "
-                       "ON jobs(id) WHERE crop_backfill_done IS NULL")
-            for row in db.execute("SELECT id,submission_json FROM jobs WHERE crop_backfill_done IS NULL"):
+            if "crop_backfill_done" in columns:
+                db.execute("""
+                    INSERT OR IGNORE INTO crop_backfill_receipts (job_id)
+                    SELECT id FROM jobs WHERE crop_backfill_done=1
+                """)
+            for row in db.execute("""
+                SELECT j.id, j.submission_json FROM jobs AS j
+                WHERE NOT EXISTS (SELECT 1 FROM crop_backfill_receipts AS r WHERE r.job_id=j.id)
+            """):
                 try:
                     saved = json.loads(row["submission_json"])["request"]
                     if not isinstance(saved, dict):
@@ -569,9 +577,9 @@ class PostRenderJobs:
                                    (json.dumps(crop.model_dump(), sort_keys=True), row["id"]))
                 except (ValueError, KeyError, TypeError, RecursionError):
                     log.warning("post render crop backfill skipped invalid row job=%s", row["id"])
-                # Mark successes, unrelated pages and invalid rows in this same
-                # transaction. Preserve saved JSON; restarts never parse them again.
-                db.execute("UPDATE jobs SET crop_backfill_done=1 WHERE id=?", (row["id"],))
+                # Record the scan separately so unrelated job rows stay intact.
+                # The receipt commits with any crop data written above.
+                db.execute("INSERT INTO crop_backfill_receipts (job_id) VALUES (?)", (row["id"],))
             db.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS jobs_final_sha256_authority "
                 "ON jobs(final_sha256) WHERE final_sha256 IS NOT NULL"
