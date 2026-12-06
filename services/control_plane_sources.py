@@ -1422,6 +1422,12 @@ def _plan_source_cuts_base(
         )
 
     def repeats_last_length(row: Row) -> bool:
+        # With one legal length there is nothing to vary to, so repeating it
+        # is not a lapse in variety. Refusing it capped every plan at one
+        # clip: at clip speed 0.6 only 5 s is legal, and bambisrevenge11's
+        # refill jobs each made 1 clip against a 30-clip deficit (12-05).
+        if len(durations) < 2:
+            return False
         lane = lanes[row[3]]
         return bool(lane.recent) and row[5] == lane.recent[0][1]
 
@@ -1431,7 +1437,8 @@ def _plan_source_cuts_base(
         # not fit beside this plan's other cuts ends the plan; the next plan
         # cuts it. The one exception: a window repeating the master's last
         # length is taken only when no finer level offers another length,
-        # and only as a plan's first cut.
+        # and only as a plan's first cut (unless the recipe has one legal
+        # length: then no window counts as a repeat).
         # The flag says the pool still holds a fresh window that only this
         # plan's own cuts block: the pool is not out of footage.
         pick = fallback = None
