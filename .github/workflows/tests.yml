@@ -83,26 +83,95 @@ jobs:
           "$lab_venv/bin/python" -m pip install -q uv
           "$lab_venv/bin/uv" pip install --python "$lab_venv/bin/python" -r requirements.txt pytest pytest-asyncio pytest-xdist pytest-timeout
           echo "$lab_venv/bin" >> "$GITHUB_PATH"
-      - name: Gate capability latency under concurrent writes
+      - name: Gate capability snapshot correctness under load
+        env:
+          LAB_PERF_LATENCY: "0"
+          LAB_PERF_REPORT_PATH: ${{ runner.temp }}/lab_capsnap_correctness_report.json
+        run: python -m pytest -q tests/test_capability_job_snapshot_perf.py
+      - name: Measure capability latency under concurrent writes
         id: latency
-        # Advisory on GitHub-hosted runners until #539 moves this job onto our
-        # own runners: the 2-vCPU hosted VM is too noisy for the p95 bar.
+        # Keep latency advisory on GitHub-hosted runners until #539.
         continue-on-error: true
         env:
           LAB_PERF_LATENCY: "1"
           LAB_PERF_REPORT_PATH: ${{ runner.temp }}/lab_capsnap_perf_report.json
-        run: python -m pytest -q tests/test_capability_job_snapshot_perf.py
-      - name: Warn when the latency bar was missed
+          LATENCY_RESULTS: ${{ runner.temp }}/lab_capsnap_perf_results.xml
+          LATENCY_STATUS: ${{ runner.temp }}/lab_capsnap_perf_exit.txt
+        run: |
+          status=0
+          python -m pytest -q --tb=long --junitxml="$LATENCY_RESULTS" \
+            tests/test_capability_job_snapshot_perf.py::test_capabilities_p95_p99_under_concurrent_writes \
+            tests/test_capability_job_snapshot_perf.py::test_capabilities_p95_p99_with_external_changes \
+            tests/test_capability_job_snapshot_perf.py::test_burst_no_own_write_delayed_beyond_1s || status=$?
+          printf '%s\n' "$status" > "$LATENCY_STATUS"
+          exit "$status"
+      - name: Warn when the advisory latency tests fail
         if: ${{ steps.latency.outcome == 'failure' }}
         run: |
-          echo "::warning title=capability latency::Capability latency bar missed on a GitHub-hosted runner (advisory until issue 539). See the capability-performance artifact."
+          echo "::warning title=Capability latency::The advisory latency tests failed. See the test log and capability-performance artifact."
+      - name: Validate capability performance measurements
+        env:
+          CORRECTNESS_REPORT: ${{ runner.temp }}/lab_capsnap_correctness_report.json
+          LATENCY_REPORT: ${{ runner.temp }}/lab_capsnap_perf_report.json
+          LATENCY_RESULTS: ${{ runner.temp }}/lab_capsnap_perf_results.xml
+          LATENCY_STATUS: ${{ runner.temp }}/lab_capsnap_perf_exit.txt
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import xml.etree.ElementTree as ET
+
+          timing = {"own_write_load", "external_change_load", "burst_bound_1x"}
+          correctness = timing | {"raw_5k_decode", "snapshot_memory", "post_20_writes_memory"}
+          for variable, expected in (("CORRECTNESS_REPORT", correctness), ("LATENCY_REPORT", timing)):
+              path = Path(os.environ[variable])
+              try:
+                  report = json.loads(path.read_text())
+              except (OSError, ValueError):
+                  raise SystemExit(f"Missing or unreadable report {path.name}") from None
+              if not isinstance(report, dict):
+                  raise SystemExit(f"Invalid report {path.name}")
+              missing = sorted(key for key in expected if not isinstance(report.get(key), dict) or not report[key])
+              if missing:
+                  raise SystemExit(f"Incomplete report {path.name}: {', '.join(missing)}")
+
+          expected_tests = {
+              "test_capabilities_p95_p99_under_concurrent_writes",
+              "test_capabilities_p95_p99_with_external_changes",
+              "test_burst_no_own_write_delayed_beyond_1s",
+          }
+          try:
+              cases = list(ET.parse(os.environ["LATENCY_RESULTS"]).iter("testcase"))
+              status = Path(os.environ["LATENCY_STATUS"]).read_text().strip()
+          except (OSError, ValueError, ET.ParseError):
+              raise SystemExit("Missing or unreadable advisory pytest results") from None
+          if len(cases) != len(expected_tests) or {case.get("name") for case in cases} != expected_tests:
+              raise SystemExit("The advisory timing tests did not all report a result")
+          latency_assertion = re.compile(
+              r'^>\s+assert (?:summary\["(?:p95_ms|p99_ms|max_ms)"\] < \d+, summary|worst_ms <= \d+,)',
+              re.MULTILINE,
+          )
+          timing_failures = 0
+          for case in cases:
+              failure = case.find("failure")
+              if (case.find("error") is not None or case.find("skipped") is not None
+                      or (failure is not None and not latency_assertion.search(failure.text or ""))):
+                  raise SystemExit(f"Advisory test did not complete with a timing result: {case.get('name')}")
+              timing_failures += failure is not None
+          if status != ("1" if timing_failures else "0"):
+              raise SystemExit("The advisory pytest exit status did not match its timing results")
+          PY
       - name: Upload capability performance measurements
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: capability-performance
-          path: ${{ runner.temp }}/lab_capsnap_perf_report.json
-          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/lab_capsnap_perf_report.json
+            ${{ runner.temp }}/lab_capsnap_correctness_report.json
+          if-no-files-found: error
 
   backend:
     name: backend (pytest, regressions only)
@@ -112,7 +181,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Require the backend suite
-        # The capability latency job is advisory on hosted runners until #539.
+        # Capability correctness has its own check. Timing assertions are advisory until #539.
         env:
           BACKEND_RESULT: ${{ needs.backend-suite.result }}
         run: test "$BACKEND_RESULT" = success

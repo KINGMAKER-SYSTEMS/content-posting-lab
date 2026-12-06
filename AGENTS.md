@@ -33,8 +33,9 @@ in two steps: first without latency enforcement, blocking, so its memory,
 write-rate and single-flight checks can still fail CI; then its latency
 tests with `LAB_PERF_LATENCY=1`, which are advisory (report-only, with a
 `::warning::` annotation) on GitHub-hosted runners until #539 moves them
-onto our own runners. The backend check requires only the ordinary backend
-suite to pass. For a
+onto our own runners. The job checks both reports before uploading them in the
+`capability-performance` artifact. The backend check requires only the
+ordinary backend suite to pass. For a
 PR that only changes `.github/`, CI skips ordinary backend pytest. Run suites
 through CI on the shared machine. Frontend: `npm run test` in `frontend/`. Add
 `npm run build` before `tests/test_no_shipped_default_password.py`.
