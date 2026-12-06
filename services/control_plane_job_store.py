@@ -176,6 +176,10 @@ _jobs_generation_counter = 0
 # grows past "distinct file versions currently mid-decode" (C7).
 _jobs_decode_dispatch_lock = Lock()
 _jobs_decode_pending: dict[tuple[int, int, int, int], _PendingJobsDecode] = {}
+# Bridge atomic replacement -> direct snapshot publication. Otherwise readers
+# can decode the entire new file while its writer is still publishing the very
+# same in-memory data. Guarded by the dispatch lock, never held across IO.
+_jobs_publish_pending: dict[Path, Event] = {}
 
 
 def _jobs_signature(stat: os.stat_result) -> tuple[int, int, int, int]:
@@ -262,6 +266,9 @@ def _save_jobs(store: dict[str, Any]) -> None:
     function does not change what gets written, only what gets cached after.
     """
     path = _jobs_path()
+    published = Event()
+    with _jobs_decode_dispatch_lock:
+        _jobs_publish_pending[path] = published
     _jobs_writer_enter()
     try:
         atomic_save(path, store)
@@ -276,6 +283,9 @@ def _save_jobs(store: dict[str, Any]) -> None:
         _publish_jobs_snapshot(_JobsSnapshot(signature, generation, store, by_page, by_source_kind))
     finally:
         _jobs_writer_exit()
+        with _jobs_decode_dispatch_lock:
+            _jobs_publish_pending.pop(path, None)
+        published.set()
 
 
 def _decode_jobs_snapshot(generation: int) -> "_JobsSnapshot":
@@ -372,6 +382,21 @@ def _read_jobs_snapshot_object() -> "_JobsSnapshot":
     current = _jobs_snapshot
     if current is not None and current.signature == signature:
         return current
+
+    with _jobs_decode_dispatch_lock:
+        publication = _jobs_publish_pending.get(path)
+    if publication is not None:
+        # Only cache misses wait; reads of the still-current file stay fast.
+        # Do not acquire the mutation lock or serve the previous snapshot:
+        # after publication (even a failed write), recheck durable truth.
+        if not publication.wait(timeout=5):
+            raise _JobsDecodeFailed("timed out waiting for job snapshot publication")
+        try:
+            signature = _jobs_signature(path.stat())
+        except FileNotFoundError:
+            return _JobsSnapshot((0, 0, 0, 0), _next_jobs_generation(), _empty_jobs(), {}, {})
+        except OSError as error:
+            raise _JobsDecodeFailed(str(error)) from error
 
     with _jobs_decode_dispatch_lock:
         current = _jobs_snapshot
