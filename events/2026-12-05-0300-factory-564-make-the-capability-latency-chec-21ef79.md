@@ -1,7 +1,7 @@
 # Make the capability latency check report-only on hosted runners
 
 Time: 03:00
-Agent: ocean-claude (Ocean claude-code/claude-sonnet-5-5)
+Agent: ocean-claude (Ocean claude-code/claude-sonnet-5-5); workflow edit by the Foreman (workers cannot edit .github/workflows)
 Worktree: factory/564-make-the-capability-latency-chec-21ef79
 Type: CI
 Area: Offline verification
