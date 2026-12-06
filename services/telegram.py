@@ -192,31 +192,36 @@ def remove_poster(poster_id: str) -> bool:
 
 
 def assign_page_to_poster(poster_id: str, integration_id: str) -> dict:
-    """Add a page to a poster's page_ids list. Returns updated poster."""
-    with mutate_config() as config:
-        poster = config.get("posters", {}).get(poster_id)
-        if poster is None:
-            raise ValueError(f"Poster {poster_id} not found")
-        if integration_id not in poster.get("page_ids", []):
-            poster.setdefault("page_ids", []).append(integration_id)
-        poster["updated_at"] = _now()
-        return poster
+    """Assign a page exclusively to a poster. Returns updated poster."""
+    return assign_pages_to_poster(poster_id, [integration_id])
 
 
 def assign_pages_to_poster(poster_id: str, integration_ids: list[str]) -> dict:
-    """Add several pages to a poster's page_ids in a SINGLE locked transaction.
+    """Assign several pages exclusively to one poster in a SINGLE locked transaction.
 
     The router used to loop ``assign_page_to_poster`` once per page. Each call
     takes and releases the lock independently, so a concurrent op (an unassign,
     another assign batch, a direct poster edit) can interleave between pages —
     and it does one full config write per page. Batching the whole list under one
     ``mutate_config`` hold makes the assignment atomic and writes the file once.
-    Idempotent: pages already present are skipped. Returns the updated poster.
+    Remove the pages from every other poster in the same transaction.
+    Idempotent: pages already on the target are not added twice.
+    Returns the updated poster.
     """
     with mutate_config() as config:
-        poster = config.get("posters", {}).get(poster_id)
+        posters = config.get("posters", {})
+        poster = posters.get(poster_id)
         if poster is None:
             raise ValueError(f"Poster {poster_id} not found")
+        assigned_ids = set(integration_ids)
+        for other_id, other in posters.items():
+            if other_id == poster_id:
+                continue
+            other_page_ids = other.get("page_ids", [])
+            remaining = [page_id for page_id in other_page_ids if page_id not in assigned_ids]
+            if remaining != other_page_ids:
+                other["page_ids"] = remaining
+                other["updated_at"] = _now()
         page_ids = poster.setdefault("page_ids", [])
         existing = set(page_ids)
         for integration_id in integration_ids:
