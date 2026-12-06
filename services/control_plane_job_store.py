@@ -669,6 +669,22 @@ async def _settle_source_update(job_id: str, **fields: Any) -> dict[str, Any] | 
     return await _settle_source_call(_update_source_job, job_id, **fields)
 
 
+_SETUP_RETRY_DELAY_SECONDS = 1.0
+
+
+def _job_row_is_active(job_id: str) -> bool:
+    with lock_for(_jobs_path()):
+        job = _load_jobs()["jobs"].get(job_id)
+    return isinstance(job, dict) and job.get("status") in GENERATION_ACTIVE_STATUSES
+
+
+async def _job_still_active(job_id: str) -> bool:
+    try:
+        return await asyncio.to_thread(_job_row_is_active, job_id)
+    except Exception:
+        return False
+
+
 async def _guarded_job_runner(runner, job_id: str, setup_error: str) -> None:
     """Terminalize a runner whose setup raised before its own try block.
 
@@ -682,7 +698,19 @@ async def _guarded_job_runner(runner, job_id: str, setup_error: str) -> None:
     terminal state instead of becoming a permanent ghost.
     """
     try:
-        await runner(job_id)
+        try:
+            await runner(job_id)
+        except HTTPException as error:
+            # A "job not found" from the runner's own lookups is not a verdict
+            # on the job: the lookups run before any cut starts, so when the
+            # row is still there and still active, one more attempt is safe.
+            if not (error.status_code == 404 and error.detail == "job not found"
+                    and await _job_still_active(job_id)):
+                raise
+            log.warning("%s runner lost its job lookup for %s; retrying once",
+                        setup_error, job_id)
+            await asyncio.sleep(_SETUP_RETRY_DELAY_SECONDS)
+            await runner(job_id)
     except asyncio.CancelledError:
         raise
     except Exception as error:
@@ -705,6 +733,13 @@ def _get_job_or_404(job_id: str) -> dict[str, Any]:
     if not re.match(rf"^{JOB_ID_PREFIX}[0-9a-f]{{16}}$", job_id or ""):
         raise HTTPException(status_code=404, detail="job not found")
     job = _load_jobs()["jobs"].get(job_id)
+    if job is None:
+        # The read above takes no lock. Before declaring a job lost (which
+        # fails a running refill as ``source_setup_failed:404: job not
+        # found``), read once more behind the writers' lock so a read that
+        # raced a store write cannot report a job that is really there.
+        with lock_for(_jobs_path()):
+            job = _load_jobs()["jobs"].get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="job not found")
     return job
