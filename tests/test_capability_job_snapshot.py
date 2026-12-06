@@ -327,3 +327,75 @@ def test_capabilities_use_snapshot_not_mutable_transaction_load(job_path, monkey
     before = json.dumps(cp._read_jobs_snapshot(), sort_keys=True)
     assert cp.capabilities(x_rt_page_id="acct:page", x_page_id=None)["capabilities"] == []
     assert json.dumps(cp._read_jobs_snapshot(), sort_keys=True) == before
+
+
+@pytest.mark.parametrize("fail_after_replace", [False, True])
+def test_read_during_local_replace_waits_for_publication(
+    job_path, monkeypatch, fail_after_replace,
+):
+    """The rename/publication gap must not trigger a redundant full decode.
+
+    A failed post-replace publish must instead release readers to decode the
+    durable bytes; neither serving the old snapshot nor leaking a waiter is OK.
+    """
+    from concurrent.futures import TimeoutError
+
+    old = cp._read_jobs_snapshot()
+    replaced = Event()
+    release = Event()
+    reader_started = Event()
+    real_save = cp.atomic_save
+    real_decode = cp._decode_jobs_snapshot
+    decodes = []
+
+    def paused_save(path, data):
+        real_save(path, data)
+        replaced.set()
+        assert release.wait(timeout=5)
+        if fail_after_replace:
+            raise OSError("post-replace failure")
+
+    def counted_decode(generation):
+        decodes.append(generation)
+        return real_decode(generation)
+
+    def read():
+        reader_started.set()
+        return cp._read_jobs_snapshot()
+
+    monkeypatch.setattr(cp, "atomic_save", paused_save)
+    monkeypatch.setattr(cp, "_decode_jobs_snapshot", counted_decode)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        writer = pool.submit(cp._update_job, "one", status="completed")
+        try:
+            assert replaced.wait(timeout=5)
+            reader = pool.submit(read)
+            assert reader_started.wait(timeout=5)
+            with pytest.raises(TimeoutError):
+                reader.result(timeout=0.05)
+            assert decodes == []
+        finally:
+            release.set()
+        if fail_after_replace:
+            with pytest.raises(OSError, match="post-replace failure"):
+                writer.result(timeout=5)
+        else:
+            writer.result(timeout=5)
+        assert reader.result(timeout=5)["jobs"]["one"]["status"] == "completed"
+
+    assert len(decodes) == int(fail_after_replace)
+    assert old["jobs"]["one"]["status"] == "queued"
+    assert cp._jobs_publish_pending == {}
+
+
+def test_failed_local_write_releases_publication_ticket(job_path, monkeypatch):
+    old = cp._read_jobs_snapshot()
+
+    def failed_save(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cp, "atomic_save", failed_save)
+    with pytest.raises(OSError, match="disk full"):
+        cp._update_job("one", status="completed")
+    assert cp._jobs_publish_pending == {}
+    assert cp._read_jobs_snapshot() is old

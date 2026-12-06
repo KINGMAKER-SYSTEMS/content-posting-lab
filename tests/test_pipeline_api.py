@@ -1008,9 +1008,32 @@ def test_presign_happy_sanitizes_filename_and_returns_url(monkeypatch):
 
     req = pipeline.PresignUploadRequest(filename="a/b\\c.mp4")
     out = _run(pipeline.presign_upload("acct:x", req))
-    assert out["filename"] == "a_b_c.mp4"
-    assert "a_b_c.mp4" in out["key"]
+    assert out["filename"].endswith("-a_b_c.mp4")
+    assert "/" not in out["filename"]
+    assert out["key"] == f"accounts/acct:x/{out['filename']}"
     assert out["url"].startswith("https://r2/")
+
+
+def test_presign_same_filename_gets_distinct_keys(monkeypatch):
+    """Two uploads named video.mp4 must not share an R2 key (no overwrite)."""
+    monkeypatch.setattr(pipeline, "get_page", lambda iid: {"r2_prefix": "accounts/acct-x/"})
+    monkeypatch.setattr(pipeline.r2, "is_configured", lambda: True)
+    monkeypatch.setattr(
+        pipeline.r2, "account_key", lambda iid, name: f"accounts/{iid}/{name}"
+    )
+    monkeypatch.setattr(pipeline.r2, "presign_put", lambda key, content_type: f"https://r2/{key}")
+    upload_ids = iter((
+        pipeline.uuid.UUID("12345678-9abc-4def-8123-456789abcdef"),
+        pipeline.uuid.UUID("12345678-9abc-4def-8123-456789abcdee"),
+    ))
+    monkeypatch.setattr(pipeline.uuid, "uuid4", lambda: next(upload_ids))
+
+    req = pipeline.PresignUploadRequest(filename="video.mp4")
+    a = _run(pipeline.presign_upload("acct:x", req))
+    b = _run(pipeline.presign_upload("acct:x", req))
+    assert a["key"] != b["key"]
+    assert a["filename"].endswith("-video.mp4")
+    assert b["filename"].endswith("-video.mp4")
 
 
 # ── page_health ──────────────────────────────────────────────────────────────
