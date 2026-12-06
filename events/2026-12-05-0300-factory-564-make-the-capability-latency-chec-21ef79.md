@@ -14,3 +14,9 @@ The "Gate capability latency under concurrent writes" step keeps running with
 `continue-on-error: true` and emits a `::warning::` when it fails. The
 `backend` aggregate job requires only `backend-suite` to succeed. The 200 ms
 bar and product code are unchanged.
+
+Review follow-up: the advisory step no longer covers the whole file. A
+blocking step first runs the full perf file without `LAB_PERF_LATENCY`, so
+the snapshot memory-retention, write-rate and single-flight assertions still
+fail CI; the advisory step then runs only the latency tests
+(`-k "p95_p99 or burst"`) with `LAB_PERF_LATENCY=1`.
