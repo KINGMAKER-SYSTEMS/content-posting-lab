@@ -431,68 +431,111 @@ async def test_source_runner_holds_claim_until_cancelled_write_settles(lab, monk
         assert (await cp.job_status(job_id, x_rt_page_id=PAGE_ID, authorization=f'Bearer {TOKEN}'))['status'] == 'failed'
 
 
+@pytest.mark.parametrize("setup_error", ["source_setup_failed", "generation_setup_failed"])
 @pytest.mark.asyncio
-async def test_setup_job_not_found_is_retried_once_while_the_job_is_active(lab, monkeypatch):
+async def test_runner_404_with_side_effect_is_not_replayed(lab, monkeypatch, tmp_path, setup_error):
+    from fastapi import HTTPException
+    from services import control_plane_job_store as store
+
+    client, _, _ = lab
+    response = client.post('/api/control-plane/v1/jobs', json=job_body(1), headers=headers(setup_error))
+    assert response.status_code == 200
+    job_id = response.json()['jobId']
+    monkeypatch.setattr(store, '_SETUP_RETRY_DELAY_SECONDS', 0)
+    effects = tmp_path / 'runner-effects'
+
+    async def runner(target):
+        with effects.open('a') as handle:
+            handle.write(f"{target}\n")
+        raise HTTPException(status_code=404, detail='job not found')
+
+    await cp._guarded_job_runner(runner, job_id, setup_error)
+    assert effects.read_text().splitlines() == [job_id]
+    row = cp._load_jobs()['jobs'][job_id]
+    assert row['status'] == 'failed'
+    assert row['error'] == f'{setup_error}:404: job not found'
+
+
+@pytest.mark.asyncio
+async def test_source_lookup_retries_under_the_same_runner_claim(lab, monkeypatch):
     from fastapi import HTTPException
     from services import control_plane_job_store as store
 
     client, _, _ = lab
     response = client.post('/api/control-plane/v1/jobs', json=job_body(1), headers=headers('source-404-retry'))
+    assert response.status_code == 200
     job_id = response.json()['jobId']
     monkeypatch.setattr(store, '_SETUP_RETRY_DELAY_SECONDS', 0)
-    calls = []
+    lookup = store._get_job_or_404
+    claim_observations = []
+    executions = []
 
-    async def flaky(target):
-        calls.append(target)
-        if len(calls) == 1:
+    def flaky(target):
+        with cp.runner_lock(cp._jobs_path(), target) as acquired:
+            claim_observations.append(acquired)
+        if len(claim_observations) == 2:
             raise HTTPException(status_code=404, detail='job not found')
+        return lookup(target)
 
-    await cp._guarded_job_runner(flaky, job_id, 'source_setup_failed')
-    assert calls == [job_id, job_id]
-    assert cp._load_jobs()['jobs'][job_id]['status'] == 'queued'
+    async def finish(target):
+        executions.append(target)
+        await cp._settle_source_update(target, status='completed', clips=[{'proof': 'delivered'}])
+
+    monkeypatch.setattr(store, '_get_job_or_404', flaky)
+    monkeypatch.setattr(cp, '_run_owned_dossier_source', finish)
+    await cp._guarded_job_runner(cp._run_dossier_source, job_id, 'source_setup_failed')
+    assert claim_observations == [True, False, False]
+    assert executions == [job_id]
+    assert cp._load_jobs()['jobs'][job_id]['status'] == 'completed'
 
 
 @pytest.mark.asyncio
-async def test_setup_job_not_found_twice_fails_the_job_with_the_named_error(lab, monkeypatch):
+async def test_source_lookup_missing_twice_fails_the_job_with_the_named_error(lab, monkeypatch):
     from fastapi import HTTPException
     from services import control_plane_job_store as store
 
     client, _, _ = lab
     response = client.post('/api/control-plane/v1/jobs', json=job_body(1), headers=headers('source-404-twice'))
+    assert response.status_code == 200
     job_id = response.json()['jobId']
     monkeypatch.setattr(store, '_SETUP_RETRY_DELAY_SECONDS', 0)
     calls = []
 
-    async def lost(target):
+    def lost(target):
         calls.append(target)
         raise HTTPException(status_code=404, detail='job not found')
 
-    await cp._guarded_job_runner(lost, job_id, 'source_setup_failed')
-    assert len(calls) == 2
+    monkeypatch.setattr(store, '_get_job_or_404', lost)
+    await cp._guarded_job_runner(cp._run_dossier_source, job_id, 'source_setup_failed')
+    assert calls == [job_id, job_id]
     job = cp._load_jobs()['jobs'][job_id]
     assert job['status'] == 'failed'
     assert job['error'] == 'source_setup_failed:404: job not found'
 
 
+@pytest.mark.parametrize("terminal", ["completed", "failed"])
 @pytest.mark.asyncio
-async def test_setup_job_not_found_is_not_retried_for_a_terminal_job(lab, monkeypatch):
+async def test_source_lookup_does_not_retry_for_a_terminal_job(lab, monkeypatch, terminal):
     from fastapi import HTTPException
     from services import control_plane_job_store as store
 
     client, _, _ = lab
     response = client.post('/api/control-plane/v1/jobs', json=job_body(1), headers=headers('source-404-terminal'))
+    assert response.status_code == 200
     job_id = response.json()['jobId']
-    cp._update_job(job_id, status='completed', clips=[{'proof': 'delivered'}])
+    cp._update_job(job_id, status=terminal, clips=[{'proof': 'unchanged'}], error='fixture')
+    saved = cp._load_jobs()['jobs'][job_id]
     monkeypatch.setattr(store, '_SETUP_RETRY_DELAY_SECONDS', 0)
     calls = []
 
-    async def lost(target):
+    def lost(target):
         calls.append(target)
         raise HTTPException(status_code=404, detail='job not found')
 
-    await cp._guarded_job_runner(lost, job_id, 'source_setup_failed')
+    monkeypatch.setattr(store, '_get_job_or_404', lost)
+    await cp._guarded_job_runner(cp._run_dossier_source, job_id, 'source_setup_failed')
     assert calls == [job_id]
-    assert cp._load_jobs()['jobs'][job_id]['status'] == 'completed'
+    assert cp._load_jobs()['jobs'][job_id] == saved
 
 
 def test_job_lookup_rereads_behind_the_store_lock_before_answering_404(lab, monkeypatch):

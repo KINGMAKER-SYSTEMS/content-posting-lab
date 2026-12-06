@@ -723,19 +723,7 @@ async def _guarded_job_runner(runner, job_id: str, setup_error: str) -> None:
     terminal state instead of becoming a permanent ghost.
     """
     try:
-        try:
-            await runner(job_id)
-        except HTTPException as error:
-            # A "job not found" from the runner's own lookups is not a verdict
-            # on the job: the lookups run before any cut starts, so when the
-            # row is still there and still active, one more attempt is safe.
-            if not (error.status_code == 404 and error.detail == "job not found"
-                    and await _job_still_active(job_id)):
-                raise
-            log.warning("%s runner lost its job lookup for %s; retrying once",
-                        setup_error, job_id)
-            await asyncio.sleep(_SETUP_RETRY_DELAY_SECONDS)
-            await runner(job_id)
+        await runner(job_id)
     except asyncio.CancelledError:
         raise
     except Exception as error:
@@ -773,6 +761,19 @@ def _get_job_or_404(job_id: str) -> dict[str, Any]:
 async def _get_job_or_404_async(job_id: str) -> dict[str, Any]:
     """`_get_job_or_404` with the store decode off the event loop."""
     return await asyncio.to_thread(_get_job_or_404, job_id)
+
+
+async def _get_source_job_or_404(job_id: str) -> dict[str, Any]:
+    """Retry an early source job read once without replaying the runner."""
+    try:
+        return await _get_job_or_404_async(job_id)
+    except HTTPException as error:
+        if not (error.status_code == 404 and error.detail == "job not found"
+                and await _job_still_active(job_id)):
+            raise
+        log.warning("source runner lost its job lookup for %s; retrying the read once", job_id)
+        await asyncio.sleep(_SETUP_RETRY_DELAY_SECONDS)
+        return await _get_job_or_404_async(job_id)
 
 
 def _get_job_snapshot_or_404(job_id: str) -> dict[str, Any]:
