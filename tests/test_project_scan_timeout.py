@@ -75,6 +75,41 @@ def test_a_stuck_folder_holds_one_read_however_often_projects_are_listed(monkeyp
     assert len(stall.stalled_reads) == 1
 
 
+def test_next_listing_uses_a_late_result_before_reading_again(monkeypatch):
+    monkeypatch.setattr(project_manager, "SCAN_TIMEOUT_S", 0.1)
+    project = create_project("slow-one")
+    release_first = threading.Event()
+    release_following = threading.Event()
+    scan = project_manager._scan_project
+    reads = []
+
+    def scan_with_delay(path):
+        if path == project:
+            reads.append(path)
+            release = release_first if len(reads) == 1 else release_following
+            release.wait(STALL_S)
+        return scan(path)
+
+    monkeypatch.setattr(project_manager, "_scan_project", scan_with_delay)
+    try:
+        assert list_projects() == []
+        assert storage_state() == "slow"
+        release_first.set()
+
+        deadline = time.monotonic() + 2
+        while storage_state() == "slow" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert storage_state() == "ok"
+        assert [entry["name"] for entry in list_projects()] == ["slow-one"]
+        assert reads == [project]
+        release_following.set()
+        assert [entry["name"] for entry in list_projects()] == ["slow-one"]
+        assert reads == [project, project]
+    finally:
+        release_first.set()
+        release_following.set()
+
+
 def test_startup_and_health_answer_while_a_project_folder_is_stalled(monkeypatch, stall):
     import app as app_module
 

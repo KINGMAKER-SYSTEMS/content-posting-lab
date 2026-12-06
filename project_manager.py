@@ -59,18 +59,16 @@ class _FolderRead:
         self.thread: threading.Thread | None = None
 
 
-_reads: dict[str, _FolderRead] = {}
+_reads: dict[Path, _FolderRead] = {}
 _reads_lock = threading.Lock()
 
 
-def _begin_read(key: str, read_folder, deadline: float) -> _FolderRead:
-    """Start ``read_folder`` in a daemon thread, or join the read of ``key``
-    that is still running. A stuck folder therefore holds at most one thread,
-    however often the projects are listed."""
+def _begin_read(path: Path, read_folder, deadline: float) -> _FolderRead:
+    """Share an in-flight read or deliver its result to a later listing."""
     with _reads_lock:
-        running = _reads.get(key)
-        if running is not None and running.thread.is_alive():
-            return running
+        existing = _reads.get(path)
+        if existing is not None:
+            return existing
         read = _FolderRead(deadline)
 
         def run():
@@ -79,16 +77,21 @@ def _begin_read(key: str, read_folder, deadline: float) -> _FolderRead:
             except Exception as error:  # handed back to the caller
                 read.error = error
 
-        read.thread = threading.Thread(target=run, name=f"project-scan {key}", daemon=True)
-        _reads[key] = read
+        read.thread = threading.Thread(target=run, name=f"project-scan {path}", daemon=True)
         read.thread.start()
+        _reads[path] = read
     return read
 
 
-def _wait_read(read: _FolderRead, deadline: float) -> bool:
-    """True when the read finished by ``deadline``."""
+def _wait_read(path: Path, read: _FolderRead, deadline: float) -> bool:
+    """Take a finished result, or leave the read available to the next listing."""
     read.thread.join(max(0.0, deadline - time.monotonic()))
-    return not read.thread.is_alive()
+    if read.thread.is_alive():
+        return False
+    with _reads_lock:
+        if _reads.get(path) is read:
+            del _reads[path]
+    return True
 
 
 def storage_state() -> str:
@@ -96,9 +99,7 @@ def storage_state() -> str:
     ``"ok"``. Reads only memory, never the volume, so health can call it."""
     now = time.monotonic()
     with _reads_lock:
-        for key in [k for k, r in _reads.items() if not r.thread.is_alive()]:
-            del _reads[key]
-        return "slow" if any(now >= r.deadline for r in _reads.values()) else "ok"
+        return "slow" if any(now >= r.deadline and r.thread.is_alive() for r in _reads.values()) else "ok"
 
 
 def is_reserved_volume_dir(name: str) -> bool:
@@ -273,8 +274,8 @@ def list_projects() -> list[dict]:
     deadline = time.monotonic() + SCAN_TIMEOUT_S
     root = PROJECTS_DIR
 
-    read = _begin_read(str(root), partial(_read_projects_root, root), deadline)
-    if not _wait_read(read, deadline):
+    read = _begin_read(root, partial(_read_projects_root, root), deadline)
+    if not _wait_read(root, read, deadline):
         log.warning(
             "projects root did not answer within %.1fs, listing none (storage slow)",
             SCAN_TIMEOUT_S,
@@ -287,15 +288,24 @@ def list_projects() -> list[dict]:
     if read.error is not None:
         raise read.error
 
+    entries = [path for path in read.result if not is_reserved_volume_dir(path.name)]
+    present = set(entries)
+    with _reads_lock:
+        # A late result for a deleted project will never be consumed.
+        removed = [
+            path for path, read in _reads.items()
+            if path.parent == root and path not in present and not read.thread.is_alive()
+        ]
+        for path in removed:
+            del _reads[path]
     pending = [
-        (project_dir, _begin_read(str(project_dir), partial(_scan_project, project_dir), deadline))
-        for project_dir in read.result
-        if not is_reserved_volume_dir(project_dir.name)
+        (project_dir, _begin_read(project_dir, partial(_scan_project, project_dir), deadline))
+        for project_dir in entries
     ]
 
     projects = []
     for project_dir, read in pending:
-        if not _wait_read(read, deadline):
+        if not _wait_read(project_dir, read, deadline):
             # A stalled folder is skipped for now, never waited on or fatal.
             log.warning(
                 "project %s did not answer within %.1fs, skipped (storage slow)",
