@@ -271,15 +271,19 @@ def _save_jobs(store: dict[str, Any]) -> None:
         _jobs_publish_pending[path] = published
     _jobs_writer_enter()
     try:
-        atomic_save(path, store)
+        by_page, by_source_kind = _build_jobs_indices(store)
+        committed = atomic_save(path, store, capture_stat=True)
+        if committed is None:
+            return
+        signature = _jobs_signature(committed)
+        generation = _next_jobs_generation()
         try:
-            signature = _jobs_signature(path.stat())
+            if _jobs_signature(path.stat()) != signature:
+                return
         except OSError:
             # Publish is best-effort: the next reader's own stat()+decode
             # will resync regardless.
             return
-        generation = _next_jobs_generation()
-        by_page, by_source_kind = _build_jobs_indices(store)
         _publish_jobs_snapshot(_JobsSnapshot(signature, generation, store, by_page, by_source_kind))
     finally:
         _jobs_writer_exit()
