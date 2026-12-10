@@ -378,22 +378,15 @@ async def _video_geometry_for_delivery(path: Path) -> tuple[int, int]:
     return width, height
 
 
-def _cut_recency(completed_at: Any, job_id: Any) -> tuple[str, str]:
-    """ONE total order shared by the live scan and the archived seed: the
-    (completedAt, jobId) string pair, compared lexicographically, max wins.
-    Two cuts completed at the same instant therefore never answer differently
-    because one of them was archived (a tie breaks by jobId, in both places)."""
-    return (str(completed_at or ""), str(job_id or ""))
-
-
 def _latest_page_cut(page_id: str, job_id: str, jobs: dict | None = None,
                      archived_cut: dict | None = None) -> dict | None:
     """This page's most recent delivered source cut (its manifest), or None.
 
     Live candidates and the archived seed compete under the SAME total order
-    (``_cut_recency``): the max (completedAt, jobId) wins, so a tie on the
-    exact same completedAt breaks by jobId instead of by dict insertion order,
-    and the answer is the same whichever of the tied cuts was archived.
+    (services/job_store_compaction.py cut_is_newer): the later completedAt
+    wins and, on a tie, the cut inserted first (earliest createdAt), which is
+    the answer this scan always gave from dict order, now the same whichever
+    of the tied cuts was archived.
 
     ``archived_cut`` is the page's compact index entry for cuts already
     archived out of the store (``archiveIndex["latestSourceCut"][page_id]``,
@@ -403,20 +396,26 @@ def _latest_page_cut(page_id: str, job_id: str, jobs: dict | None = None,
     ArchiveIndexUnreadable (the caller terminalizes the job, fail closed).
     """
     latest = None
-    latest_key: tuple[str, str] | None = None
+    latest_rank: tuple[Any, Any, Any] | None = None
     for other_id, other in (jobs if jobs is not None else _load_jobs()["jobs"]).items():
         if (other_id == job_id or other.get("pageId") != page_id or other.get("status") != "completed"
                 or other.get("sourceKind") != "dossier_source_dna" or not other.get("clips")):
             continue
-        key = _cut_recency(other.get("completedAt"), other_id)
-        if latest is None or key > latest_key:
-            latest, latest_key = other, key
+        rank = (other.get("completedAt"), other.get("createdAt"), other_id)
+        if latest is None or compaction.cut_is_newer(rank, latest_rank):
+            latest, latest_rank = other, rank
     if archived_cut is not None:
         if not isinstance(archived_cut, dict):
             raise compaction.ArchiveIndexUnreadable(
                 f"latest_source_cut_not_a_dict type={type(archived_cut).__name__}")
-        if latest is None or _cut_recency(archived_cut.get("completedAt"),
-                                          archived_cut.get("jobId")) > latest_key:
+        for field in ("completedAt", "jobId"):
+            if not isinstance(archived_cut.get(field), str) or not archived_cut[field]:
+                # An entry that cannot be ranked (an empty dict included) is
+                # corruption: refuse, never answer "no look".
+                raise compaction.ArchiveIndexUnreadable(f"latest_source_cut_missing_{field}")
+        if latest is None or compaction.cut_is_newer(
+                (archived_cut["completedAt"], archived_cut.get("createdAt"), archived_cut["jobId"]),
+                latest_rank):
             return {"clipSpeed": archived_cut.get("clipSpeed"),
                     "clipCrop": archived_cut.get("clipCrop"),
                     "clipTransforms": archived_cut.get("clipTransforms")}

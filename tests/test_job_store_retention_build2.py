@@ -432,44 +432,49 @@ def test_run_compaction_once_logs_line_even_when_it_archives_nothing(job_path, c
 
 # ── r2 fix 1: ONE total order for the latest-cut seed (completedAt, jobId) ──
 
-def test_completedAt_tie_breaks_by_job_id_across_the_archive_boundary():
-    """Two cuts A,B completed at the same instant (A first in the store): the
-    seed must be the same from the full store, after archiving A only, and
-    after archiving B only. The max (completedAt, jobId) wins everywhere; a
-    live tie breaks by jobId (it used to break by dict order, so archiving A
-    flipped the answer A -> B)."""
+def test_completedAt_tie_keeps_the_first_inserted_cut_across_the_archive_boundary():
+    """Two cuts A,B completed at the same instant, A inserted first (A is
+    first in the store and has the earlier createdAt, as the creators stamp it
+    under the store lock). The store has always answered A (its scan kept the
+    first job on a tie). It must still answer A from the full store, after
+    archiving A only, after archiving B only, and after archiving both."""
     now = _now()
     tied = _ago(now, 15)
-    job_a = _completed("job-a", PAGE, now, 15, clips=[dict(LOOK_A)])
-    job_b = _completed("job-b", PAGE, now, 15, clips=[dict(LOOK_B)])
-    job_a["completedAt"] = job_a["createdAt"] = tied
-    job_b["completedAt"] = job_b["createdAt"] = tied
+    job_a = _completed("job-a-first", PAGE, now, 15, clips=[dict(LOOK_A)])
+    job_b = _completed("job-b-second", PAGE, now, 15, clips=[dict(LOOK_B)])
+    job_a["completedAt"] = job_b["completedAt"] = tied
+    job_a["createdAt"] = _ago(now, 16)
+    job_b["createdAt"] = _ago(now, timedelta(days=16) - timedelta(seconds=1))
+    look_a = (LOOK_A["clipSpeed"], LOOK_A["clipCrop"])
 
-    full = _latest_page_cut_look(PAGE, "self", {"job-a": job_a, "job-b": job_b})
-    # The live answer no longer depends on dict insertion order either.
-    assert full == _latest_page_cut_look(PAGE, "self", {"job-b": job_b, "job-a": job_a})
-    # "job-b" > "job-a": the tie breaks by jobId, in the full store too.
-    assert full == (0.9, {"zoom": 1.6, "focusX": 0.48, "focusY": 0.52})
+    # The old (completedAt, jobId) max picked B; insertion order picks A.
+    full = _latest_page_cut_look(PAGE, "self", {"job-a-first": job_a, "job-b-second": job_b})
+    assert full == look_a
 
-    def _after_archiving(archived_job, live_job):
+    def _after_archiving(archived_jobs, live_jobs):
         index = c.empty_index()
-        c.fold_into_index(index, archived_job)
+        for job in archived_jobs:
+            c.fold_into_index(index, job)
         return _latest_page_cut_look(
-            PAGE, "self", {live_job["jobId"]: live_job}, index["latestSourceCut"][PAGE])
+            PAGE, "self", {job["jobId"]: job for job in live_jobs}, index["latestSourceCut"][PAGE])
 
-    assert _after_archiving(job_a, job_b) == full
-    assert _after_archiving(job_b, job_a) == full
+    assert _after_archiving([job_a], [job_b]) == look_a
+    assert _after_archiving([job_b], [job_a]) == look_a
+    assert _after_archiving([job_a, job_b], []) == look_a
+    assert _after_archiving([job_b, job_a], []) == look_a
 
 
 def test_latest_source_cut_fold_order_does_not_matter():
     """The same total order in the folder: folding A then B or B then A leaves
-    the identical seed (jobId b wins the completedAt tie both ways)."""
+    the identical seed (the first-inserted job a wins the completedAt tie
+    both ways, though its jobId sorts first)."""
     now = _now()
     tied = _ago(now, 15)
     job_a = _completed("job-a", PAGE, now, 15, clips=[dict(LOOK_A)])
     job_b = _completed("job-b", PAGE, now, 15, clips=[dict(LOOK_B)])
-    job_a["completedAt"] = job_a["createdAt"] = tied
-    job_b["completedAt"] = job_b["createdAt"] = tied
+    job_a["completedAt"] = job_b["completedAt"] = tied
+    job_a["createdAt"] = _ago(now, 17)
+    job_b["createdAt"] = _ago(now, 16)
 
     index_ab, index_ba = c.empty_index(), c.empty_index()
     c.fold_into_index(index_ab, job_a)
@@ -478,7 +483,7 @@ def test_latest_source_cut_fold_order_does_not_matter():
     c.fold_into_index(index_ba, job_a)
 
     assert index_ab["latestSourceCut"] == index_ba["latestSourceCut"]
-    assert index_ab["latestSourceCut"][PAGE]["jobId"] == "job-b"
+    assert index_ab["latestSourceCut"][PAGE]["jobId"] == "job-a"
 
 
 # ── r2 fix 2: malformed archive data refuses, never answers live-only ──────
@@ -814,3 +819,100 @@ def test_a_newest_cut_whose_last_clip_is_not_a_dict_answers_the_same_after_archi
     compact = _latest_page_cut_look(PAGE, "self", {}, c.page_seed(index, "latestSourceCut", PAGE))
     assert full is None
     assert compact == full
+
+
+# r4: malformed archived history refuses instead of reading as empty; corrupt
+# rows are kept as evidence; an index without the coverage stamp is rebuilt.
+
+@pytest.mark.parametrize("entry", [
+    {"fingerprint": [1, 2], "clipId": "j/0"},                       # no completedAt
+    {"fingerprint": [1, 2], "completedAt": "", "clipId": "j/0"},    # empty completedAt
+    {"fingerprint": [1, 2], "completedAt": "2026-12-01T00:00:00+00:00"},  # no clipId
+])
+def test_recent_fingerprints_refuses_entry_it_cannot_place(entry):
+    with pytest.raises(c.ArchiveIndexUnreadable):
+        clip_similarity.recent_fingerprints({}, PAGE, "self", _now(), archived=[entry])
+
+
+@pytest.mark.parametrize("cut", [{}, {"jobId": "j"}, {"completedAt": "2026-12-01T00:00:00+00:00"}])
+def test_latest_page_cut_refuses_an_entry_it_cannot_rank(cut):
+    with pytest.raises(c.ArchiveIndexUnreadable):
+        _latest_page_cut_look(PAGE, "self", {}, cut)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("latestSourceCut", None), ("latestSourceCut", []), ("clipFingerprints", None), ("clipFingerprints", {}),
+])
+def test_page_seed_refuses_a_stored_value_of_the_wrong_shape(key, value):
+    index = c.empty_index()
+    index[key][PAGE] = value
+    with pytest.raises(c.ArchiveIndexUnreadable):
+        c.page_seed(index, key, PAGE)
+    assert c.page_seed(index, key, "another-page") is None  # absent = known-empty
+
+
+def test_page_seed_refuses_an_index_without_the_coverage_stamp():
+    index = c.empty_index()
+    del index[c.SEED_COVERAGE_KEY]
+    for key in ("latestSourceCut", "clipFingerprints"):
+        with pytest.raises(c.ArchiveIndexUnreadable):
+            c.page_seed(index, key, PAGE)
+    assert c.rebuild_wanted(index, {}) is True
+
+
+def test_prune_keeps_corrupt_fingerprint_rows_and_marks_the_page_unknown(job_path, caplog):
+    now = _now()
+    store = _empty()
+    index = c.empty_index()
+    good = {"clipId": "ok/0", "completedAt": _ago(now, 3), "fingerprint": FP1}
+    corrupt = [good, {"clipId": "bad/0", "fingerprint": FP2}]   # no completedAt
+    index["clipFingerprints"] = {PAGE: corrupt, "other-page": [dict(good)]}
+    store["archiveIndex"] = index
+    cp.atomic_save(job_path, store)
+    cp._jobs_snapshot = None
+
+    with caplog.at_level(logging.WARNING):
+        cp.run_compaction_once(job_path, now, batch_size=0)
+
+    saved = json.loads(job_path.read_text())["archiveIndex"]
+    assert saved["clipFingerprints"][PAGE] == corrupt            # evidence kept
+    assert PAGE in saved[c.SEED_UNKNOWN_PAGES_KEY]
+    assert "other-page" not in saved[c.SEED_UNKNOWN_PAGES_KEY]
+    with pytest.raises(c.ArchiveIndexUnreadable):
+        c.page_seed(saved, "clipFingerprints", PAGE)
+    assert c.page_seed(saved, "clipFingerprints", "other-page") == [good]
+    assert any("ALERT-LABJOBSTORE" in r.getMessage() and PAGE in r.getMessage() for r in caplog.records)
+
+
+def test_falsely_complete_sections_without_the_stamp_are_rebuilt_on_the_forced_boot_pass(job_path, monkeypatch):
+    """An index an earlier build wrote from a PARTIAL batch: both sections
+    present, but missing the archived page's newest cut. The forced first
+    pass after boot (maybe_compact_jobs(force=True), what _compaction_loop
+    runs before anything else) rebuilds both from the archive files and
+    stamps them; before that, page_seed refuses."""
+    from routers import control_plane_maintenance as maint
+
+    monkeypatch.setattr(maint, "_jobs_path", lambda: job_path)
+    now = _now()
+    archived_jobs = [
+        _completed("cut-15d", PAGE, now, 15, clips=[_look_clip(LOOK_A, FP1)]),
+        _completed("cut-20d", PAGE, now, 20, clips=[_look_clip(LOOK_B, FP2)]),
+    ]
+    partial = c.empty_index()
+    del partial[c.SEED_COVERAGE_KEY]
+    c.fold_into_index(partial, archived_jobs[1])        # only the OLDER cut made it in
+    store = _empty()
+    store["jobs"]["live"] = _completed("live", "elsewhere", now, 1, clips=[dict(LOOK_C)])
+    store["archiveIndex"] = partial
+    cp.atomic_save(job_path, store)
+    c.append_archive_records(job_path, archived_jobs, now)
+    cp._jobs_snapshot = None
+    with pytest.raises(c.ArchiveIndexUnreadable):
+        c.page_seed(partial, "latestSourceCut", PAGE)
+
+    maint.maybe_compact_jobs(now, force=True)
+
+    saved = json.loads(job_path.read_text())["archiveIndex"]
+    assert c.seed_coverage_current(saved)
+    assert c.page_seed(saved, "latestSourceCut", PAGE)["jobId"] == "cut-15d"
+    assert sorted(row["clipId"] for row in c.page_seed(saved, "clipFingerprints", PAGE)) == ["cut-15d/0", "cut-20d/0"]

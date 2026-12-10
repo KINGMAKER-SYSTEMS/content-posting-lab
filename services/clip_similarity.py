@@ -104,8 +104,13 @@ def recent_fingerprints(jobs: dict, page_id: str, job_id: str, now: datetime,
             value = entry.get("fingerprint")
             if not isinstance(value, list) or not value:
                 raise ArchiveIndexUnreadable("clip_fingerprint_entry_has_no_fingerprint")
-            if str(entry.get("completedAt") or "") >= cutoff:
-                found.append((str(entry.get("clipId")), value))
+            for field in ("completedAt", "clipId"):
+                if not isinstance(entry.get(field), str) or not entry[field]:
+                    # Without a time it cannot be windowed, without an id it
+                    # cannot be named: corruption, never silently skipped.
+                    raise ArchiveIndexUnreadable(f"clip_fingerprint_entry_missing_{field}")
+            if entry["completedAt"] >= cutoff:
+                found.append((entry["clipId"], value))
     return found
 
 
