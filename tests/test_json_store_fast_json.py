@@ -17,8 +17,8 @@ def _sample_payload():
         "schema": "content-lab.response.v1",
         "name": "café 🎬 naïve",  # non-ASCII, preserved raw on disk
         "nested": {"jobs": {"cpl-1": {"pageId": "p1", "cuts": [1, 2, 3]}}},
-        "counts": [0, -1, 2**62, 10**30],  # big-ish ints within orjson range
-        "floats": [0.5, -1.25, 1e300],
+        "counts": [0, -1, 2**62],  # within orjson's 64-bit range: stays on orjson
+        "floats": [0.5, -1.25, 1.05],
         "none": None,
         "flags": [True, False],
         "empty": {"d": {}, "l": []},
@@ -83,3 +83,58 @@ def test_a_datetime_still_needs_default_like_the_stdlib_encoder(tmp_path):
         atomic_save(tmp_path / "x.json", {"at": when})
     atomic_save(tmp_path / "y.json", {"at": when}, default=str)
     assert json.loads((tmp_path / "y.json").read_text()) == {"at": str(when)}
+
+
+def _stdlib_bytes(data):
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def test_the_sample_really_goes_through_orjson(tmp_path, monkeypatch):
+    """The fast path is what the other tests exercise: with the stdlib encoder
+    made to fail, the sample still saves (so it never took the fallback)."""
+    import services.json_store as js
+
+    def no_stdlib(*args, **kwargs):
+        raise AssertionError("stdlib encoder used")
+
+    monkeypatch.setattr(js.json, "dumps", no_stdlib)
+    p = tmp_path / "jobs.json"
+    atomic_save(p, _sample_payload())
+    assert json.loads(p.read_bytes()) == _sample_payload()
+
+
+def test_sample_bytes_equal_stdlib(tmp_path):
+    p = tmp_path / "jobs.json"
+    atomic_save(p, _sample_payload())
+    assert p.read_bytes() == _stdlib_bytes(_sample_payload())
+
+
+def test_nan_and_infinity_keep_their_stdlib_bytes(tmp_path):
+    """orjson would write null; a store holding NaN/Infinity is saved by the
+    stdlib encoder, byte-identical, and reads back as NaN/Infinity, not None."""
+    import math
+    p = tmp_path / "jobs.json"
+    store = {"jobs": {"a": {"speed": float("nan"), "limits": [float("inf"), -float("inf")], "ok": 1.5}}}
+    atomic_save(p, store)
+    assert p.read_bytes() == _stdlib_bytes(store)
+    back = load_mapping(p, missing=lambda: {})
+    assert math.isnan(back["jobs"]["a"]["speed"])
+    assert back["jobs"]["a"]["limits"] == [math.inf, -math.inf]
+
+
+def test_exponent_floats_keep_their_values(tmp_path):
+    """orjson spells exponents shorter than stdlib (1e-7 vs 1e-07); the values
+    read back identical."""
+    p = tmp_path / "jobs.json"
+    store = {"f": [1e-07, 1e300, -2.5e-12, 1.05]}
+    atomic_save(p, store)
+    assert json.loads(p.read_bytes()) == store
+
+
+def test_saves_and_reads_work_without_orjson(tmp_path, monkeypatch):
+    import services.json_store as js
+    monkeypatch.setattr(js, "orjson", None)
+    p = tmp_path / "jobs.json"
+    atomic_save(p, _sample_payload())
+    assert p.read_bytes() == _stdlib_bytes(_sample_payload())
+    assert load_mapping(p, missing=lambda: {}) == _sample_payload()

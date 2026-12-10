@@ -15,13 +15,59 @@ crashed mid-write (a P0). Do not weaken it.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import threading
 from pathlib import Path
 from typing import Any, Callable
 
-import orjson
+try:
+    import orjson
+except ImportError:  # the wheel missing must never stop saves or reads: stdlib only
+    orjson = None
+
+def _has_non_finite_float(data: Any) -> bool:
+    """True when ``data`` holds NaN or +-Infinity anywhere (iterative walk,
+    ~0.3 s on the 114 MB job store)."""
+    stack = [data]
+    isfinite = math.isfinite
+    while stack:
+        item = stack.pop()
+        kind = type(item)
+        if kind is dict:
+            stack.extend(item.values())
+        elif kind is list or kind is tuple:
+            stack.extend(item)
+        elif kind is float and not isfinite(item):
+            return True
+    return False
+
+
+def _encode(data: Any, default: Callable[[Any], Any] | None) -> bytes:
+    """The bytes atomic_save writes: compact UTF-8 JSON, unicode raw, insertion
+    order. orjson encodes ~10x faster (114 MB job store: 0.59 s -> 0.06 s);
+    the stdlib encoder is used whenever orjson would write something else:
+    - a NaN/Infinity anywhere (orjson writes null; stdlib writes NaN/Infinity,
+      which the readers tell apart from None), checked before encoding;
+    - anything orjson refuses (non-str keys, ints beyond 64 bits, dict
+      subclasses): TypeError;
+    - orjson not installed.
+    The PASSTHROUGH options send datetime/dataclass to ``default`` exactly like
+    the stdlib encoder. Every value reads back the same either way. The bytes
+    are the stdlib's except that orjson spells float exponents shorter
+    (1e-07 -> 1e-7, 1e+300 -> 1e300): same number, different text."""
+    if orjson is not None and not _has_non_finite_float(data):
+        try:
+            return orjson.dumps(
+                data,
+                default=default,
+                option=orjson.OPT_PASSTHROUGH_DATETIME | orjson.OPT_PASSTHROUGH_DATACLASS,
+            )
+        except TypeError:
+            pass
+    return json.dumps(data, ensure_ascii=False, default=default, separators=(",", ":")).encode("utf-8")
+
 
 # Matches the tmp sidecars atomic_save creates: ``<name>.<pid>.<tid>.tmp``.
 # Used to find orphans left by a crash between fsync and os.replace.
@@ -152,24 +198,7 @@ def atomic_save(
     tmp = p.with_suffix(f"{p.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         with open(tmp, "w+b") as f:
-            # One-shot encoding instead of millions of Python writes while the
-            # growing generation ledger holds the API. orjson writes the same
-            # compact UTF-8 JSON ~10x faster (114 MB job store: 0.59 s -> 0.06 s,
-            # byte-identical on the live file). The PASSTHROUGH options send
-            # datetime/dataclass to ``default`` exactly like the stdlib encoder.
-            # Anything orjson refuses (non-str keys, ints beyond 64 bits, dict
-            # subclasses) raises TypeError and takes the unchanged stdlib line.
-            # Known gap: orjson writes a non-finite float as null where stdlib
-            # writes NaN/Infinity; no store holds one (checked 2026-12-10).
-            try:
-                payload = orjson.dumps(
-                    data,
-                    default=default,
-                    option=orjson.OPT_PASSTHROUGH_DATETIME | orjson.OPT_PASSTHROUGH_DATACLASS,
-                )
-            except TypeError:
-                payload = json.dumps(data, ensure_ascii=False, default=default,
-                                     separators=(",", ":")).encode("utf-8")
+            payload = _encode(data, default)
             f.write(payload)
             f.flush()
             os.fsync(f.fileno())
