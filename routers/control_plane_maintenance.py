@@ -162,9 +162,14 @@ def run_compaction_once(
             # index that this pass changed (per-clip source record added or
             # rebuilt, or a rebuild attempt remembered) is written now rather
             # than waiting for a pass that archives something.
-            if compaction.read_archive_index(store) and (
+            sequence_migrated = (
+                new_store.get(compaction.NEXT_INSERT_SEQ_KEY)
+                != store.get(compaction.NEXT_INSERT_SEQ_KEY)
+                or new_store.get("jobs") != store.get("jobs")
+            )
+            if sequence_migrated or (compaction.read_archive_index(store) and (
                 compaction.read_archive_index(new_store) != compaction.read_archive_index(store)
-            ):
+            )):
                 _save_jobs(new_store)
                 _log_size_state(store.get("jobs", {}))
                 return {"archived": 0, "jobs_before": before, "jobs_after": before,

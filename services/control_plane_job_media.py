@@ -384,7 +384,7 @@ def _latest_page_cut(page_id: str, job_id: str, jobs: dict | None = None,
 
     Live candidates and the archived seed compete under the SAME total order
     (services/job_store_compaction.py cut_is_newer): the later completedAt
-    wins and, on a tie, the cut inserted first (earliest createdAt), which is
+    wins and, on a tie, the cut inserted first (smallest durable insertSeq), which is
     the answer this scan always gave from dict order, now the same whichever
     of the tied cuts was archived.
 
@@ -401,7 +401,7 @@ def _latest_page_cut(page_id: str, job_id: str, jobs: dict | None = None,
         if (other_id == job_id or other.get("pageId") != page_id or other.get("status") != "completed"
                 or other.get("sourceKind") != "dossier_source_dna" or not other.get("clips")):
             continue
-        rank = (other.get("completedAt"), other.get("createdAt"), other_id)
+        rank = (other.get("completedAt"), other.get(compaction.INSERT_SEQ_KEY), other_id)
         if latest is None or compaction.cut_is_newer(rank, latest_rank):
             latest, latest_rank = other, rank
     if archived_cut is not None:
@@ -414,7 +414,7 @@ def _latest_page_cut(page_id: str, job_id: str, jobs: dict | None = None,
                 # corruption: refuse, never answer "no look".
                 raise compaction.ArchiveIndexUnreadable(f"latest_source_cut_missing_{field}")
         if latest is None or compaction.cut_is_newer(
-                (archived_cut["completedAt"], archived_cut.get("createdAt"), archived_cut["jobId"]),
+                (archived_cut["completedAt"], archived_cut.get(compaction.INSERT_SEQ_KEY), archived_cut["jobId"]),
                 latest_rank):
             return {"clipSpeed": archived_cut.get("clipSpeed"),
                     "clipCrop": archived_cut.get("clipCrop"),

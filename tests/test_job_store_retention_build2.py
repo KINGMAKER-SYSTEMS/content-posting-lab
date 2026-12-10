@@ -445,6 +445,7 @@ def test_completedAt_tie_keeps_the_first_inserted_cut_across_the_archive_boundar
     job_a["completedAt"] = job_b["completedAt"] = tied
     job_a["createdAt"] = _ago(now, 16)
     job_b["createdAt"] = _ago(now, timedelta(days=16) - timedelta(seconds=1))
+    job_a[c.INSERT_SEQ_KEY], job_b[c.INSERT_SEQ_KEY] = 1, 2
     look_a = (LOOK_A["clipSpeed"], LOOK_A["clipCrop"])
 
     # The old (completedAt, jobId) max picked B; insertion order picks A.
@@ -475,6 +476,7 @@ def test_latest_source_cut_fold_order_does_not_matter():
     job_a["completedAt"] = job_b["completedAt"] = tied
     job_a["createdAt"] = _ago(now, 17)
     job_b["createdAt"] = _ago(now, 16)
+    job_a[c.INSERT_SEQ_KEY], job_b[c.INSERT_SEQ_KEY] = 1, 2
 
     index_ab, index_ba = c.empty_index(), c.empty_index()
     c.fold_into_index(index_ab, job_a)
@@ -484,6 +486,42 @@ def test_latest_source_cut_fold_order_does_not_matter():
 
     assert index_ab["latestSourceCut"] == index_ba["latestSourceCut"]
     assert index_ab["latestSourceCut"][PAGE]["jobId"] == "job-a"
+
+
+def test_completedAt_tie_uses_persisted_insertion_not_createdAt():
+    """Wall clocks may be out of order; the first persisted insertion wins."""
+    now = _now()
+    tied = _ago(now, 15)
+    first = _completed("z-first", PAGE, now, 15, clips=[dict(LOOK_A)])
+    second = _completed("a-second", PAGE, now, 15, clips=[dict(LOOK_B)])
+    first["completedAt"] = second["completedAt"] = tied
+    first["createdAt"] = _ago(now, 14)
+    second["createdAt"] = _ago(now, 16)
+    first["insertSeq"], second["insertSeq"] = 41, 42
+
+    index = c.empty_index()
+    c.fold_into_index(index, second)
+    c.fold_into_index(index, first)
+
+    assert index["latestSourceCut"][PAGE]["jobId"] == "z-first"
+
+
+def test_legacy_migration_preserves_archive_then_live_mapping_order():
+    now = _now()
+    archived = _completed("archived-first", PAGE, now, 15, clips=[dict(LOOK_A)])
+    live = _completed("live-second", PAGE, now, 15, clips=[dict(LOOK_B)])
+    archived["completedAt"] = live["completedAt"] = _ago(now, 15)
+    archived["createdAt"] = _ago(now, 14)
+    live["createdAt"] = _ago(now, 16)
+    scan = c.ArchiveScan(records=[archived])
+    store = _empty()
+    store["jobs"]["live-second"] = live
+
+    migrated, _ = c.compact_job_store(store, now, batch_size=0, archive_scan=scan)
+
+    assert archived[c.INSERT_SEQ_KEY] == 1
+    assert migrated["jobs"]["live-second"][c.INSERT_SEQ_KEY] == 2
+    assert migrated[c.NEXT_INSERT_SEQ_KEY] == 3
 
 
 # ── r2 fix 2: malformed archive data refuses, never answers live-only ──────
@@ -603,7 +641,8 @@ def test_backfill_rebuilds_missing_sections_from_archive_records(job_path):
     assert summary["archived"] == 0
     rebuilt = json.loads(job_path.read_text())["archiveIndex"]
     expected = c.empty_index()
-    for record in archived_jobs:
+    for seq, record in enumerate(archived_jobs, 1):
+        record[c.INSERT_SEQ_KEY] = seq
         c.fold_into_index(expected, record)
     assert rebuilt["latestSourceCut"] == expected["latestSourceCut"]
     # Same 30-day prune as a fold at archive time: the 40-day fingerprints are
