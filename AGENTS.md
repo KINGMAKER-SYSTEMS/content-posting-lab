@@ -186,9 +186,10 @@ read the relevant one before changing a service.
 
 - `providers/backend_order.py` and `providers/backend_order.json` own which
   backend serves a generation. Off by default: with `CONTENT_LAB_BACKEND_ORDER`
-  unset every job uses exactly the provider it asked for. With it `on` (or set
-  to another order file), `generate_one` walks the first chain naming the
-  requested provider: a `billing: local` engine is tried only when its ComfyUI
+  unset every job uses exactly the provider it asked for. Production therefore
+  reports `generate_path.default_engine: replicate` until an operator turns ordering on.
+  With it `on` (or set to another order file), `generate_one` walks the first
+  chain naming the requested provider: a `billing: local` engine is tried only when its ComfyUI
   `/queue` answers within `local.probe_timeout_s` with fewer than
   `local.max_queue` jobs (counting this process's jobs waiting for the render
   lock), or, in worker mode, when a worker checked in within
@@ -1434,8 +1435,21 @@ read the relevant one before changing a service.
   without launching their own commands. A failed or missing tool, including
   an executable permission error, reports degraded after the refresh and
   records a fresh check time so repeated probes cannot spin new checks.
-  Keep the anonymous provider and budget fields
-  unchanged; readiness remains a separate endpoint.
+  The additive `generate_path` object has `default_engine` (`comfyui` or
+  `replicate`) and `replicate_fallback_enabled` (boolean). It is a pure
+  configuration read of `CONTENT_LAB_BACKEND_ORDER`, the selected order file
+  (`providers/backend_order.json` when `on`), and the ComfyUI target
+  (`COMFYUI_URL` or the `LOCAL_WORKER_KEY` worker queue). Never add a network
+  probe on the event loop or block the 60-second tool-refresh contract in
+  `tests/test_health_tool_latency.py`. It describes the DEFAULT Generate
+  provider (`POST /api/video/generate` with no `provider` form field,
+  `wan-t2v`), not per-job routing; per-job truth stays in the job entry's
+  `served_provider`, `billing` and `backend_attempts`. Agent renders and other
+  `local_only` requests never fall back to paid providers, regardless of this
+  flag. This anonymous object exposes no URL or key. See
+  `docs/generate-path-status.md` for the HQ collector contract and examples.
+  Keep the existing anonymous provider and budget fields unchanged;
+  readiness remains a separate endpoint.
 
 ## Work Guidance
 
