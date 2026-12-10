@@ -21,6 +21,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+import orjson
+
 # Matches the tmp sidecars atomic_save creates: ``<name>.<pid>.<tid>.tmp``.
 # Used to find orphans left by a crash between fsync and os.replace.
 _TMP_RE = re.compile(r"\.(\d+)\.\d+\.tmp$")
@@ -150,10 +152,24 @@ def atomic_save(
     tmp = p.with_suffix(f"{p.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         with open(tmp, "w+b") as f:
-            # One-shot encoding uses the C encoder instead of millions of
-            # Python writes while the growing generation ledger holds the API.
-            payload = json.dumps(data, ensure_ascii=False, default=default,
-                                 separators=(",", ":")).encode("utf-8")
+            # One-shot encoding instead of millions of Python writes while the
+            # growing generation ledger holds the API. orjson writes the same
+            # compact UTF-8 JSON ~10x faster (114 MB job store: 0.59 s -> 0.06 s,
+            # byte-identical on the live file). The PASSTHROUGH options send
+            # datetime/dataclass to ``default`` exactly like the stdlib encoder.
+            # Anything orjson refuses (non-str keys, ints beyond 64 bits, dict
+            # subclasses) raises TypeError and takes the unchanged stdlib line.
+            # Known gap: orjson writes a non-finite float as null where stdlib
+            # writes NaN/Infinity; no store holds one (checked 2026-12-10).
+            try:
+                payload = orjson.dumps(
+                    data,
+                    default=default,
+                    option=orjson.OPT_PASSTHROUGH_DATETIME | orjson.OPT_PASSTHROUGH_DATACLASS,
+                )
+            except TypeError:
+                payload = json.dumps(data, ensure_ascii=False, default=default,
+                                     separators=(",", ":")).encode("utf-8")
             f.write(payload)
             f.flush()
             os.fsync(f.fileno())

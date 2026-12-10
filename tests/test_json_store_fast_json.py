@@ -1,0 +1,85 @@
+"""atomic_save encodes with orjson and falls back to the stdlib encoder.
+
+The Lab rewrites a 100 MB+ control_plane_jobs.json on every job write, inside
+one uvicorn process. Encoding goes through orjson, but the bytes and the
+contract stay the stdlib ones: compact UTF-8, unicode kept raw, insertion
+order; data orjson refuses (non-str keys, ints beyond 64 bits) still saves via
+the stdlib line; datetimes still need ``default``. Decoding is unchanged.
+"""
+
+import json
+
+from services.json_store import atomic_save, load_mapping
+
+
+def _sample_payload():
+    return {
+        "schema": "content-lab.response.v1",
+        "name": "café 🎬 naïve",  # non-ASCII, preserved raw on disk
+        "nested": {"jobs": {"cpl-1": {"pageId": "p1", "cuts": [1, 2, 3]}}},
+        "counts": [0, -1, 2**62, 10**30],  # big-ish ints within orjson range
+        "floats": [0.5, -1.25, 1e300],
+        "none": None,
+        "flags": [True, False],
+        "empty": {"d": {}, "l": []},
+    }
+
+
+def test_round_trip_via_atomic_save_and_load_mapping(tmp_path):
+    p = tmp_path / "jobs.json"
+    payload = _sample_payload()
+    atomic_save(p, payload)
+    assert load_mapping(p, missing=lambda: {}) == payload
+
+
+def test_round_trip_bytes_are_stdlib_json(tmp_path):
+    p = tmp_path / "jobs.json"
+    payload = _sample_payload()
+    atomic_save(p, payload)
+    # The written bytes must be plain JSON any stdlib reader understands,
+    # not something only orjson can read back.
+    assert json.loads(p.read_bytes().decode("utf-8")) == payload
+    # Compact separators, no ASCII escaping: raw unicode on disk, no spaces.
+    raw = p.read_bytes()
+    assert b"caf\xc3\xa9" in raw
+    assert b", " not in raw
+
+
+
+def test_fallback_encode_int_key_and_big_int(tmp_path):
+    # Non-str dict keys and ints beyond 64 bits make orjson.dumps raise
+    # TypeError; atomic_save must fall back to the stdlib encoder and the
+    # result must match a pure-stdlib round trip (stdlib stringifies non-str
+    # keys; big ints survive exactly).
+    p = tmp_path / "odd.json"
+    payload = {1: "int-key", "big": 2**70, "nested": {2: [2**70]}}
+    atomic_save(p, payload)
+    reference = json.loads(json.dumps(payload))
+    assert load_mapping(p, missing=lambda: {}) == reference
+    assert json.loads(p.read_bytes().decode("utf-8")) == reference
+
+
+
+def test_orjson_and_stdlib_bytes_match_for_a_job_shaped_store(tmp_path):
+    p = tmp_path / "jobs.json"
+    store = {
+        "version": 1,
+        "jobs": {f"cpl-{i}": {"jobId": f"cpl-{i}", "status": "completed", "pageId": "p1",
+                              "completedAt": "2026-12-10T12:00:00+00:00", "speed": 1.05,
+                              "clips": [{"sha256": "a" * 64, "durationMs": 7500, "crop": {"zoom": 1.1}}],
+                              "note": "naïve ✓"} for i in range(50)},
+        "byIdempotency": {"k": "cpl-1"},
+    }
+    atomic_save(p, store)
+    expected = json.dumps(store, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assert p.read_bytes() == expected
+
+
+def test_a_datetime_still_needs_default_like_the_stdlib_encoder(tmp_path):
+    from datetime import datetime, timezone
+    import pytest
+    when = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    with pytest.raises(TypeError):
+        atomic_save(tmp_path / "x.json", {"at": when})
+    atomic_save(tmp_path / "y.json", {"at": when}, default=str)
+    assert json.loads((tmp_path / "y.json").read_text()) == {"at": str(when)}
