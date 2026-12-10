@@ -382,12 +382,15 @@ def test_read_during_local_replace_waits_for_publication(
     real_decode = cp._decode_jobs_snapshot
     decodes = []
 
-    def paused_save(path, data):
-        real_save(path, data)
+    def paused_save(path, data, **kwargs):
+        # Same signature as atomic_save: the writer passes capture_stat=True
+        # (#560) and publishes from the stat it returns.
+        committed = real_save(path, data, **kwargs)
         replaced.set()
         assert release.wait(timeout=5)
         if fail_after_replace:
             raise OSError("post-replace failure")
+        return committed
 
     def counted_decode(generation):
         decodes.append(generation)
@@ -425,7 +428,7 @@ def test_read_during_local_replace_waits_for_publication(
 def test_failed_local_write_releases_publication_ticket(job_path, monkeypatch):
     old = cp._read_jobs_snapshot()
 
-    def failed_save(*args):
+    def failed_save(*args, **kwargs):  # atomic_save's signature, incl. capture_stat (#560)
         raise OSError("disk full")
 
     monkeypatch.setattr(cp, "atomic_save", failed_save)
