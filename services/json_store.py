@@ -28,17 +28,24 @@ except ImportError:  # the wheel missing must never stop saves or reads: stdlib 
     orjson = None
 
 def _has_non_finite_float(data: Any) -> bool:
-    """True when ``data`` holds NaN or +-Infinity anywhere, including inside
-    dict/list/tuple subclasses, which orjson also writes (iterative walk,
-    ~0.3 s on the 114 MB job store)."""
+    """True when the stdlib encoder must write ``data``: a NaN or +-Infinity
+    anywhere (including inside dict/list/tuple subclasses, which orjson also
+    writes), or a container reached twice. Reached twice covers a cycle
+    (``x = []; x.append(x)``), which must raise the stdlib's
+    ValueError("Circular reference") as before instead of looping here; a
+    plain shared sub-object takes the stdlib line too, which writes the same
+    bytes. Iterative, ~0.3 s on the 114 MB job store."""
     stack = [data]
+    seen: set[int] = set()
     isfinite = math.isfinite
     while stack:
         item = stack.pop()
-        if isinstance(item, dict):
-            stack.extend(item.values())
-        elif isinstance(item, (list, tuple)):
-            stack.extend(item)
+        if isinstance(item, (dict, list, tuple)):
+            key = id(item)
+            if key in seen:
+                return True
+            seen.add(key)
+            stack.extend(item.values() if isinstance(item, dict) else item)
         elif isinstance(item, float) and not isfinite(item):
             return True
     return False

@@ -169,3 +169,45 @@ def test_nan_returned_by_default_keeps_stdlib_bytes(tmp_path):
     atomic_save(p, store, default=default)
     assert p.read_bytes() == json.dumps(store, ensure_ascii=False, default=default,
                                         separators=(",", ":")).encode("utf-8")
+
+
+def test_self_referencing_list_and_dict_raise_circular_reference_and_release_the_lock(tmp_path):
+    """A cycle raises the stdlib's ValueError as before (the scan must not spin),
+    the file is untouched, and the path lock is free afterwards."""
+    import threading
+    from services.json_store import lock_for
+
+    p = tmp_path / "jobs.json"
+    atomic_save(p, {"ok": 1})
+    before = p.read_bytes()
+    loop_list: list = []
+    loop_list.append(loop_list)
+    loop_dict: dict = {}
+    loop_dict["self"] = loop_dict
+    for store in ({"jobs": loop_list}, {"jobs": loop_dict}):
+        done = []
+
+        def save():
+            try:
+                with lock_for(p):
+                    atomic_save(p, store)
+            except ValueError as exc:
+                done.append(str(exc))
+
+        worker = threading.Thread(target=save, daemon=True)
+        worker.start()
+        worker.join(10)
+        assert not worker.is_alive(), "save of a cyclic store never returned"
+        assert done and "Circular reference" in done[0]
+        assert p.read_bytes() == before
+        got = lock_for(p).acquire(timeout=1)
+        assert got
+        lock_for(p).release()
+
+
+def test_a_shared_sub_object_saves_the_same_bytes(tmp_path):
+    shared = {"k": [1, 2.5]}
+    store = {"a": shared, "b": shared}
+    p = tmp_path / "jobs.json"
+    atomic_save(p, store)
+    assert p.read_bytes() == _stdlib_bytes(store)
