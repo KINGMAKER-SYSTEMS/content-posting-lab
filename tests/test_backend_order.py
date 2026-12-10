@@ -608,6 +608,22 @@ def test_generate_path_status_reports_effective_default_and_fallback(monkeypatch
     }
 
 
+def test_generate_path_fallback_follows_any_local_to_replicate_chain(tmp_path, monkeypatch):
+    monkeypatch.setitem(base.API_KEYS, "comfyui", "http://comfy.test")
+    cases = [
+        ({"video-i2v": [["local-wan-i2v", "wan-i2v-fast"]]}, True, True),
+        ({"video-i2v": [["local-h3-vertical", "h3-highspeed"]]}, True, True),
+        ({"video-i2v": [["local-wan-i2v", "wan-i2v-fast"]]}, False, False),
+        ({"video-i2v": [["local-wan-i2v"]], "still": [["flux-image"]]}, True, False),
+        ({"still": [["flux-image"]]}, True, False),
+    ]
+    for chains, paid_fallback, expected in cases:
+        local = {**json.loads(backend_order.DEFAULT_PATH.read_text())["local"],
+                 "paid_fallback": paid_fallback}
+        _order_file(tmp_path, monkeypatch, chains=chains, local=local)
+        assert backend_order.generate_path_status()["replicate_fallback_enabled"] is expected, chains
+
+
 def _order_file(tmp_path, monkeypatch, **overrides):
     data = json.loads(backend_order.DEFAULT_PATH.read_text())
     data.update(overrides)

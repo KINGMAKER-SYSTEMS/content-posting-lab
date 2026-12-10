@@ -106,18 +106,27 @@ def studio_first(provider: str) -> bool:
     return len(chain) > 1 and (PROVIDERS.get(chain[0]) or {}).get("billing") == "local"
 
 
+def _falls_back_to_replicate(cfg: dict) -> bool:
+    """Does any configured chain step from a local engine to a Replicate one?"""
+    from . import PROVIDERS, replicate
+
+    for _kind, chain in cfg.get("chains", []):
+        seen_local = False
+        for backend in chain:
+            info = PROVIDERS.get(backend) or {}
+            if info.get("billing") == "local":
+                seen_local = True
+            elif seen_local and info.get("module") is replicate:
+                return True
+    return False
+
+
 def generate_path_status() -> dict[str, Any]:
     """Describe the effective default and paid fallback for video Generate."""
     from . import PROVIDERS
     from .base import API_KEYS
 
     cfg = config()
-    local_engines = {
-        backend
-        for _, chain in (cfg or {}).get("chains", [])
-        for backend in chain
-        if (PROVIDERS.get(backend) or {}).get("billing") == "local"
-    }
     local_first = bool(
         cfg
         and (API_KEYS.get("comfyui") or "").strip()
@@ -130,13 +139,7 @@ def generate_path_status() -> dict[str, Any]:
     return {
         "default_engine": "comfyui" if local_first else "replicate",
         "replicate_fallback_enabled": bool(
-            cfg
-            and cfg["local"]["paid_fallback"]
-            and local_engines
-            and any(
-                len(chain) > 1 and chain[-1] == "wan-t2v"
-                for _, chain in cfg.get("chains", [])
-            )
+            cfg and cfg["local"]["paid_fallback"] and _falls_back_to_replicate(cfg)
         ),
     }
 
