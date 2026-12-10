@@ -304,6 +304,9 @@ read the relevant one before changing a service.
   range; a speed no length satisfies (about below 0.56x or above 1.8x) keeps
   the earlier 6-11 second delivered vocabulary. Jobs queued under the earlier
   lengths still verify. Preserve the saved speed and video treatment.
+  Prefer a different length when an unused window permits it, but use a
+  remaining disjoint window at the prior length when no alternative fits;
+  this never relaxes the no-overlap repeat check.
   Normalize cut timestamps and extend a fractional missing tail frame to the
   planned output duration; source-window provenance remains unchanged.
 - Per-cut brightness jitter quantizes downward to 0.001 from the page look,
