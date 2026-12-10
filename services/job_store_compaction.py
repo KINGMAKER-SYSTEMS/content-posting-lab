@@ -357,6 +357,10 @@ def rebuild_wanted(index: dict[str, Any], fingerprint: dict[str, list[int]]) -> 
         return False
     if "latestSourceCut" not in index or "clipFingerprints" not in index:
         return True
+    if index.get(SEED_UNKNOWN_PAGES_KEY) and index.get(SEED_BACKFILL_TRIED_KEY) != fingerprint:
+        # Pages left unknown by an unreadable archived record: try again once
+        # the archive files changed (a repaired or new file), not every pass.
+        return True
     clips_by_page = index.get("sourceDnaClips")
     if not isinstance(clips_by_page, dict):
         return True
@@ -583,17 +587,24 @@ def extract_index_entries(job: dict[str, Any]) -> dict[str, Any]:
     # survives the job leaving the live store.
     if kind == "dossier_source_dna" and job.get("status") == "completed" and job.get("clips"):
         last_clip = job["clips"][-1]
-        if isinstance(last_clip, dict):
-            entries["latestSourceCut"].append((page_id, {
-                "jobId": job.get("jobId"),
-                # The reader ranks entries by (completedAt, jobId) exactly like
-                # _fold_latest_source_cuts ("" sorts earliest, so a job without
-                # a completedAt never wins; the tie breaks by jobId).
-                "completedAt": job.get("completedAt") or "",
-                "clipSpeed": last_clip.get("clipSpeed"),
-                "clipCrop": last_clip.get("clipCrop"),
-                "clipTransforms": last_clip.get("clipTransforms"),
-            }))
+        if not job.get("completedAt"):
+            # The seed is ranked by completedAt; a completed cut without one
+            # cannot be placed, so the record is unreadable, never dropped.
+            raise ValueError("completed source cut has no completedAt")
+        # The live reader takes the newest job's last clip whatever it is, and a
+        # last clip that is not a dict gives "no look". The archived entry keeps
+        # that: same rank, look fields None, so archiving never brings back an
+        # older cut's look in its place.
+        last_look = last_clip if isinstance(last_clip, dict) else {}
+        entries["latestSourceCut"].append((page_id, {
+            "jobId": job.get("jobId"),
+            # The reader ranks entries by (completedAt, jobId) exactly like
+            # _fold_latest_source_cuts (the tie breaks by jobId).
+            "completedAt": job["completedAt"],
+            "clipSpeed": last_look.get("clipSpeed"),
+            "clipCrop": last_look.get("clipCrop"),
+            "clipTransforms": last_look.get("clipTransforms"),
+        }))
 
     # TRIAL similarity fingerprints (services/clip_similarity.py): every
     # completed clip that carries one keeps it with its completedAt, so the
@@ -603,6 +614,10 @@ def extract_index_entries(job: dict[str, Any]) -> dict[str, Any]:
         for clip_index, clip in enumerate(job["clips"]):
             value = (clip.get("similarity") or {}).get("fingerprint") if isinstance(clip, dict) else None
             if isinstance(value, list) and value:
+                if not job.get("completedAt"):
+                    # The similarity window is read from completedAt; without
+                    # it the fingerprint cannot be placed: unreadable record.
+                    raise ValueError("completed clip fingerprint has no completedAt")
                 entries["clipFingerprints"].append((page_id, {
                     "clipId": f"{job.get('jobId')}/{clip_index}",
                     "completedAt": job.get("completedAt") or "",
@@ -685,7 +700,13 @@ def _latest_source_cut_key(entry: dict[str, Any]) -> tuple[str, str]:
 
 
 def _fold_latest_source_cuts(index: dict[str, Any], records: list[tuple[str, dict[str, Any]]]) -> None:
-    cuts_by_page = index.setdefault("latestSourceCut", {})
+    # A missing section is UNKNOWN coverage (an index from before this record).
+    # Folding one batch must not create it: that would make every older,
+    # never-read archived job look like "known: nothing there". Only the
+    # backfill, which read the whole archive, creates the section.
+    cuts_by_page = index.get("latestSourceCut")
+    if not isinstance(cuts_by_page, dict):
+        return
     for (pid, entry) in records:
         if not isinstance(pid, str):
             continue
@@ -697,11 +718,37 @@ def _fold_latest_source_cuts(index: dict[str, Any], records: list[tuple[str, dic
 
 
 def _fold_clip_fingerprints(index: dict[str, Any], records: list[tuple[str, dict[str, Any]]]) -> None:
-    fingerprints_by_page = index.setdefault("clipFingerprints", {})
+    fingerprints_by_page = index.get("clipFingerprints")
+    if not isinstance(fingerprints_by_page, dict):
+        return  # missing = unknown coverage; see _fold_latest_source_cuts
     for (pid, entry) in records:
         if not isinstance(pid, str):
             continue
-        fingerprints_by_page.setdefault(pid, []).append(entry)
+        rows = fingerprints_by_page.setdefault(pid, [])
+        # The same job archived twice (a crash between the archive append and
+        # the store save) must not count its clips twice.
+        if any(isinstance(row, dict) and row.get("clipId") == entry.get("clipId") for row in rows):
+            continue
+        rows.append(entry)
+
+
+SEED_UNKNOWN_PAGES_KEY = "seedUnknownPages"
+SEED_BACKFILL_TRIED_KEY = "seedBackfillTried"
+
+
+def page_seed(index: dict[str, Any], key: str, page_id: Any) -> Any:
+    """One page's archived seed from a section (latestSourceCut,
+    clipFingerprints), or None when nothing of that page was archived. A page
+    whose archived history could not be fully read during the backfill is
+    UNKNOWN for both sections: ArchiveIndexUnreadable, so that page's jobs fail
+    closed while every other page keeps working."""
+    section = index_section(index, key)
+    unknown = index.get(SEED_UNKNOWN_PAGES_KEY) or []
+    if not isinstance(unknown, list):
+        raise ArchiveIndexUnreadable(f"seed_unknown_pages_not_a_list type={type(unknown).__name__}")
+    if page_id in unknown:
+        raise ArchiveIndexUnreadable(f"page_seed_unknown key={key} page={page_id}")
+    return section.get(page_id)
 
 
 def index_section(index: dict[str, Any], key: str) -> dict[str, Any]:
@@ -948,22 +995,44 @@ def compact_job_store(
         # seeds until a pass that actually read the archives fills them. An
         # empty scan (no archive files) leaves both keys present and empty:
         # known-empty, not unknown.
+        #
+        # A record that cannot be read makes ITS page unknown for both seeds
+        # (seedUnknownPages; page_seed refuses that page), never a silent gap:
+        # it may have held the page's newest cut or fingerprints. A record
+        # without a string pageId contributes to no page's seed, so it changes
+        # nothing. Unknown pages are retried when the archive files change.
         missing_sections = [
             key for key in ("latestSourceCut", "clipFingerprints") if key not in index
         ]
-        if missing_sections and archive_scan is not None:
-            for key in missing_sections:
-                index[key] = {}
+        retry_unknown = bool(index.get(SEED_UNKNOWN_PAGES_KEY)) and (
+            archive_scan is not None and index.get(SEED_BACKFILL_TRIED_KEY) != archive_scan.files)
+        if (missing_sections or retry_unknown) and archive_scan is not None:
+            rebuilt: dict[str, Any] = {"latestSourceCut": {}, "clipFingerprints": {}}
+            unknown_pages: set[str] = set()
             for record in archive_scan.records:
                 try:
                     entries = extract_index_entries(record)
                 except ValueError as error:
+                    page = record.get("pageId") if isinstance(record, dict) else None
+                    if isinstance(page, str):
+                        unknown_pages.add(page)
                     log.warning(
-                        "ALERT-LABJOBSTORE compaction backfill skipped unreadable archived job %s: %s",
-                        record.get("jobId"), error)
+                        "ALERT-LABJOBSTORE compaction backfill could not read archived job %s (page %s now "
+                        "UNKNOWN for look and similarity seeds; its dossier jobs fail until repaired): %s",
+                        record.get("jobId") if isinstance(record, dict) else None, page, error)
                     continue
-                _fold_latest_source_cuts(index, entries["latestSourceCut"])
-                _fold_clip_fingerprints(index, entries["clipFingerprints"])
+                _fold_latest_source_cuts(rebuilt, entries["latestSourceCut"])
+                _fold_clip_fingerprints(rebuilt, entries["clipFingerprints"])
+            # The archive files hold every archived job, including any this
+            # index folded since it was written, so the rebuild replaces both.
+            index["latestSourceCut"] = rebuilt["latestSourceCut"]
+            index["clipFingerprints"] = rebuilt["clipFingerprints"]
+            if unknown_pages:
+                index[SEED_UNKNOWN_PAGES_KEY] = sorted(unknown_pages)
+                index[SEED_BACKFILL_TRIED_KEY] = json.loads(json.dumps(archive_scan.files))
+            else:
+                index.pop(SEED_UNKNOWN_PAGES_KEY, None)
+                index.pop(SEED_BACKFILL_TRIED_KEY, None)
         tried = index.setdefault("sourceDnaClipsTried", {})
         if archive_scan is not None:
             retry = [

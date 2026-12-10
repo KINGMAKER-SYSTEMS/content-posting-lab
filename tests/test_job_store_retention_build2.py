@@ -695,3 +695,122 @@ def test_run_compaction_once_logs_state_unknown_when_stat_fails(job_path, caplog
     assert "state UNKNOWN" in message
     assert f"jobs {summary['jobs_after']}" in message
     assert "state OK" not in message and "state STUCK" not in message
+
+
+# ── r3 (review of r2): unreadable archived records, legacy folds, dedupe ─────
+
+def _legacy_index():
+    index = c.empty_index()
+    del index["latestSourceCut"]
+    del index["clipFingerprints"]
+    return index
+
+
+def test_backfill_with_one_unreadable_record_marks_only_that_page_unknown(job_path, caplog):
+    """One archived record that cannot be read (a completed cut without a
+    completedAt) must not leave a silent gap: its page becomes UNKNOWN for both
+    seeds (its jobs refuse) while another page's seeds are rebuilt and readable."""
+    now = _now()
+    bad = _completed("bad-cut", PAGE, now, 15, clips=[_look_clip(LOOK_A, FP1)])
+    del bad["completedAt"]
+    good = _completed("other-cut", OTHER, now, 15, clips=[_look_clip(LOOK_B, FP2)])
+    store = _empty()
+    store["jobs"]["live"] = _completed("live", PAGE, now, 2, clips=[dict(LOOK_C)])
+    store["archiveIndex"] = _legacy_index()
+    cp.atomic_save(job_path, store)
+    c.append_archive_records(job_path, [bad, good], now)
+    cp._jobs_snapshot = None
+
+    with caplog.at_level(logging.WARNING):
+        cp.run_compaction_once(job_path, now, batch_size=0)
+
+    index = json.loads(job_path.read_text())["archiveIndex"]
+    assert index[c.SEED_UNKNOWN_PAGES_KEY] == [PAGE]
+    with pytest.raises(c.ArchiveIndexUnreadable, match="page_seed_unknown"):
+        c.page_seed(index, "latestSourceCut", PAGE)
+    with pytest.raises(c.ArchiveIndexUnreadable, match="page_seed_unknown"):
+        c.page_seed(index, "clipFingerprints", PAGE)
+    assert c.page_seed(index, "latestSourceCut", OTHER)["jobId"] == "other-cut"
+    assert [row["clipId"] for row in c.page_seed(index, "clipFingerprints", OTHER)] == ["other-cut/0"]
+    assert any("ALERT-LABJOBSTORE" in r.getMessage() and "bad-cut" in r.getMessage() for r in caplog.records)
+
+
+def test_unknown_pages_are_retried_only_when_the_archive_files_change():
+    index = c.empty_index()
+    index[c.SEED_UNKNOWN_PAGES_KEY] = [PAGE]
+    index[c.SEED_BACKFILL_TRIED_KEY] = {"a.jsonl": [1, 2]}
+    assert c.rebuild_wanted(index, {"a.jsonl": [1, 2]}) is False
+    assert c.rebuild_wanted(index, {"a.jsonl": [1, 3]}) is True
+
+
+def test_a_repaired_archive_clears_the_unknown_page(job_path):
+    now = _now()
+    good = _completed("cut-15d", PAGE, now, 15, clips=[_look_clip(LOOK_A, FP1)])
+    store = _empty()
+    index = c.empty_index()
+    index[c.SEED_UNKNOWN_PAGES_KEY] = [PAGE]
+    index[c.SEED_BACKFILL_TRIED_KEY] = {"stale": [0]}
+    store["archiveIndex"] = index
+    cp.atomic_save(job_path, store)
+    c.append_archive_records(job_path, [good], now)
+    cp._jobs_snapshot = None
+
+    cp.run_compaction_once(job_path, now, batch_size=0)
+
+    rebuilt = json.loads(job_path.read_text())["archiveIndex"]
+    assert c.SEED_UNKNOWN_PAGES_KEY not in rebuilt
+    assert c.page_seed(rebuilt, "latestSourceCut", PAGE)["jobId"] == "cut-15d"
+
+
+def test_folding_a_batch_into_a_legacy_index_never_creates_the_sections():
+    """A legacy index compacted without an archive scan (archive_scan=None) that
+    archives one job must keep both sections MISSING: creating them from one
+    batch would make all older archived history read as known-empty."""
+    now = _now()
+    store = _empty()
+    store["jobs"]["old"] = _completed("old", PAGE, now, 40, clips=[_look_clip(LOOK_A, FP1)])
+    store["archiveIndex"] = _legacy_index()
+
+    compacted, archived = c.compact_job_store(store, now)
+
+    assert [job["jobId"] for job in archived] == ["old"]
+    assert "latestSourceCut" not in compacted["archiveIndex"]
+    assert "clipFingerprints" not in compacted["archiveIndex"]
+    with pytest.raises(c.ArchiveIndexUnreadable, match="index_section_missing"):
+        c.page_seed(compacted["archiveIndex"], "latestSourceCut", PAGE)
+
+
+def test_the_same_job_folded_twice_keeps_its_fingerprints_once():
+    now = _now()
+    index = c.empty_index()
+    job = _completed("twice", PAGE, now, 3, clips=[_look_clip(LOOK_A, FP1), _look_clip(LOOK_B, FP2)])
+    c.fold_into_index(index, job)
+    c.fold_into_index(index, job)
+    assert [row["clipId"] for row in index["clipFingerprints"][PAGE]] == ["twice/0", "twice/1"]
+
+
+def test_a_completed_cut_or_fingerprint_without_completedAt_is_unreadable():
+    now = _now()
+    cut = _completed("no-time", PAGE, now, 3, clips=[_look_clip(LOOK_A)])
+    del cut["completedAt"]
+    with pytest.raises(ValueError, match="completedAt"):
+        c.extract_index_entries(cut)
+    fingerprinted = _completed("no-time-fp", PAGE, now, 3, kind="generated", clips=[_clip(fingerprint=FP1)])
+    del fingerprinted["completedAt"]
+    with pytest.raises(ValueError, match="completedAt"):
+        c.extract_index_entries(fingerprinted)
+
+
+def test_a_newest_cut_whose_last_clip_is_not_a_dict_answers_the_same_after_archiving():
+    """Live: the newest cut's last clip is not a dict, so there is no look.
+    Archived: the same answer (no look), never the older cut's look."""
+    now = _now()
+    older = _completed("older", PAGE, now, 20, clips=[_look_clip(LOOK_A)])
+    newest = _completed("newest", PAGE, now, 15, clips=["not-a-clip"])
+    full = _latest_page_cut_look(PAGE, "self", {"older": older, "newest": newest})
+    index = c.empty_index()
+    c.fold_into_index(index, older)
+    c.fold_into_index(index, newest)
+    compact = _latest_page_cut_look(PAGE, "self", {}, c.page_seed(index, "latestSourceCut", PAGE))
+    assert full is None
+    assert compact == full

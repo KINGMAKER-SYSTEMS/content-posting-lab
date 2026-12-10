@@ -1408,10 +1408,10 @@ async def _run_dossier_source_inner(job_id: str) -> None:
             page_jobs = jobs_store["jobs"]
             archive_index = compaction.read_archive_index(jobs_store)
             if archive_index:
-                page_archived_cut = compaction.index_section(
-                    archive_index, "latestSourceCut").get(job["pageId"])
-                page_archived_fingerprints = compaction.index_section(
-                    archive_index, "clipFingerprints").get(job["pageId"])
+                page_archived_cut = compaction.page_seed(
+                    archive_index, "latestSourceCut", job["pageId"])
+                page_archived_fingerprints = compaction.page_seed(
+                    archive_index, "clipFingerprints", job["pageId"])
             else:
                 # No archiveIndex at all: nothing has ever been archived.
                 page_archived_cut = None
