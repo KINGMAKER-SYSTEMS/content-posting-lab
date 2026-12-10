@@ -107,6 +107,24 @@ def test_one_multi_clip_plan_is_itself_spread_out():
                         and right.start_ms < left.start_ms + left.duration_ms)
 
 
+def test_batch_uses_remaining_disjoint_window_when_only_last_length_fits():
+    recipe, master = _recipe()
+    master = replace(master, duration_ms=15_000)
+    recipe = replace(recipe, masters=(master,))
+    sha = master.sha256
+    # Leave two 5 s regions, with the middle 5 s already cut. The latest
+    # length is 5 s, and no other legal length fits either remaining region.
+    served = {f"{sha}:5000:5000"}
+    history = {f"{sha}:5000:5000": CutUse(1.0, 0)}
+
+    cuts = plan_source_cuts(recipe, 2, served, history=history)
+
+    assert len(cuts) == 2
+    assert all(cut.duration_ms == 5_000 for cut in cuts)
+    _assert_no_window_twice(cuts)
+    assert {cut.start_ms for cut in cuts} == {0, 10_000}
+
+
 def test_the_last_cut_is_read_from_its_timestamp_not_from_set_order():
     recipe, master = _recipe()
     sha = master.sha256
