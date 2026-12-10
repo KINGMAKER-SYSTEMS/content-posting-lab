@@ -557,8 +557,9 @@ async def generate_video(
     project = _require_project(project)
     if provider not in PROVIDERS:
         raise HTTPException(status_code=400, detail=f"Unknown provider: {provider}")
+    is_local = generation_budget.is_local_provider(provider)
     key_id = PROVIDERS[provider]["key_id"]
-    if not API_KEYS.get(key_id):
+    if not is_local and not API_KEYS.get(key_id):
         raise HTTPException(
             status_code=400, detail=f"API key not configured for {provider}"
         )
@@ -617,7 +618,6 @@ async def generate_video(
 
     # A local engine has no paid admission step, so its workflow builder is the
     # one place a bad request (missing image, unsupported size) is refused.
-    is_local = generation_budget.is_local_provider(provider)
     if is_local:
         info = PROVIDERS[provider]
         try:
