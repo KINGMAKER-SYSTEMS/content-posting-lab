@@ -116,7 +116,7 @@ def _exhaust_bound_master(client) -> str:
     assert created.status_code == 200, created.text
     job_id = created.json()["jobId"]
     assert cp._load_jobs()["jobs"][job_id]["sourceCuts"][0]["masterSha256"] == MASTER_SHA
-    cp._update_job(job_id, status="completed", completedAt="2026-11-21T12:00:00+00:00")
+    cp._update_job(job_id, status="completed", completedAt="2026-12-05T12:00:00+00:00")
     return job_id
 
 

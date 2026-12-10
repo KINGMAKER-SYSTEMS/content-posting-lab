@@ -73,11 +73,10 @@ def _attempt(call_key, outcome, klass, at):
 
 # ── retention boundary ───────────────────────────────────────────────────
 # The brief's boundary (9 d stays, 11 d archives) is proven at
-# ``retention_days=10``, the value the K3 folds make safe. The DEFAULT stays
-# 30 for now (see the module docstring): nine date-pinned tests in
-# tests/test_page_source_library.py fixture around the 30-day boundary and
-# may not be edited from this build, so lowering is left to the change that
-# refreshes those fixtures.
+# ``retention_days=10``, the value the K3 folds make safe. Build 3
+# (2026-12-10) refreshed the date-pinned fixtures in
+# tests/test_page_source_library.py and lowered DEFAULT_RETENTION_DAYS to
+# 10; test_default_retention_stays_10 pins it.
 
 def test_job_9_days_old_stays_11_days_old_archives():
     now = _now()
@@ -103,14 +102,14 @@ def test_retention_boundary_is_strict_at_10_days():
     assert set(new_store["jobs"]) == {"at"}
 
 
-def test_default_retention_stays_30():
-    """The delivered default is still 30 (see the module docstring for why),
+def test_default_retention_stays_10():
+    """The delivered default is 10 (lowered from 30 by build 3, 2026-12-10),
     with its own boundary intact."""
-    assert c.DEFAULT_RETENTION_DAYS == 30
+    assert c.DEFAULT_RETENTION_DAYS == 10
     now = _now()
     store = _empty()
-    store["jobs"]["fresh"] = _completed("fresh", PAGE, now, 29)
-    store["jobs"]["stale"] = _completed("stale", PAGE, now, 31)
+    store["jobs"]["fresh"] = _completed("fresh", PAGE, now, 9)
+    store["jobs"]["stale"] = _completed("stale", PAGE, now, 11)
 
     new_store, archived = c.compact_job_store(store, now)
 
