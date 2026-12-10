@@ -1,0 +1,430 @@
+"""Build 2: retention 30 -> 10 with the K3 folds, and the size STUCK line.
+
+Brief test list (2026-12-10):
+* the retention boundary (a 9-day-old job stays, an 11-day-old job archives);
+* full-vs-compact equality for the K1 readers with a window longer than 10
+  days that did not already read the archiveIndex (K1-READERS.md A1 the TRIAL
+  similarity window, A2 the never-the-same-look seed) and for the §42
+  provider self-report (byte-identical after compaction);
+* the size STUCK line text for over- and under-cap passes.
+"""
+
+import json
+import logging
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from routers import control_plane as cp
+from services import clip_similarity
+from services import job_store_compaction as c
+from services.control_plane_job_media import (
+    _latest_page_cut_look,
+    _latest_page_cut_transforms,
+)
+
+SHA = "a" * 64
+FP1 = [["%016x" % i, "%016x" % (255 - i)] for i in range(8)]
+FP2 = [["%016x" % (i + 1), "%016x" % (254 - i)] for i in range(8)]
+FP3 = [["%016x" % (i + 2), "%016x" % (253 - i)] for i in range(8)]
+
+PAGE = "acct:p"
+OTHER = "acct:other"
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _ago(now, days):
+    if isinstance(days, timedelta):
+        return (now - days).isoformat()
+    return (now - timedelta(days=days)).isoformat()
+
+
+def _empty():
+    return {"version": 1, "jobs": {}, "byIdempotency": {}, "served": {}}
+
+
+def _clip(sha=SHA, fingerprint=None, speed=1.0, zoom=1.5):
+    clip = {"sha256": sha, "clipSpeed": speed,
+            "clipCrop": {"zoom": zoom, "focusX": 0.5, "focusY": 0.5}}
+    if fingerprint is not None:
+        clip["similarity"] = {"fingerprint": fingerprint}
+    return clip
+
+
+def _completed(job_id, page_id, now, days, *, kind="dossier_source_dna", clips=None, attempts=None):
+    job = {
+        "jobId": job_id, "pageId": page_id, "sourceKind": kind,
+        "status": "completed", "createdAt": _ago(now, days), "completedAt": _ago(now, days),
+    }
+    if clips is not None:
+        job["clips"] = clips
+    if attempts is not None:
+        job["generationAttempts"] = attempts
+    return job
+
+
+def _attempt(call_key, outcome, klass, at):
+    return {"attempt": 0, "at": at, "outcome": outcome, "class": klass,
+            "promptHash": SHA, "promptVariant": None}
+
+
+# ── retention boundary ───────────────────────────────────────────────────
+# The brief's boundary (9 d stays, 11 d archives) is proven at
+# ``retention_days=10``, the value the K3 folds make safe. The DEFAULT stays
+# 30 for now (see the module docstring): nine date-pinned tests in
+# tests/test_page_source_library.py fixture around the 30-day boundary and
+# may not be edited from this build, so lowering is left to the change that
+# refreshes those fixtures.
+
+def test_job_9_days_old_stays_11_days_old_archives():
+    now = _now()
+    store = _empty()
+    store["jobs"]["fresh"] = _completed("fresh", PAGE, now, 9)
+    store["jobs"]["stale"] = _completed("stale", PAGE, now, 11)
+
+    new_store, archived = c.compact_job_store(store, now, retention_days=10)
+
+    assert [job["jobId"] for job in archived] == ["stale"]
+    assert set(new_store["jobs"]) == {"fresh"}
+
+
+def test_retention_boundary_is_strict_at_10_days():
+    now = _now()
+    store = _empty()
+    store["jobs"]["at"] = _completed("at", PAGE, now, 10)
+    store["jobs"]["past"] = _completed("past", PAGE, now, 11)
+
+    new_store, archived = c.compact_job_store(store, now, retention_days=10)
+
+    assert [job["jobId"] for job in archived] == ["past"]
+    assert set(new_store["jobs"]) == {"at"}
+
+
+def test_default_retention_stays_30():
+    """The delivered default is still 30 (see the module docstring for why),
+    with its own boundary intact."""
+    assert c.DEFAULT_RETENTION_DAYS == 30
+    now = _now()
+    store = _empty()
+    store["jobs"]["fresh"] = _completed("fresh", PAGE, now, 29)
+    store["jobs"]["stale"] = _completed("stale", PAGE, now, 31)
+
+    new_store, archived = c.compact_job_store(store, now)
+
+    assert [job["jobId"] for job in archived] == ["stale"]
+    assert set(new_store["jobs"]) == {"fresh"}
+
+
+# ── K1 reader A1: the TRIAL similarity window (30 days) ──────────────────
+
+def _similarity_store(now):
+    """A real-shaped store: three completed cuts of the page (15 d, 40 d, 2 d),
+    one of them with a clip that carries no fingerprint, one completed cut of
+    another page, one running job with a fingerprint, and a failed job."""
+    store = _empty()
+    store["jobs"]["cut-15d"] = _completed(
+        "cut-15d", PAGE, now, 15, clips=[_clip(sha=SHA, fingerprint=FP1), _clip(sha=SHA)])
+    store["jobs"]["cut-40d"] = _completed(
+        "cut-40d", PAGE, now, 40, clips=[_clip(sha=SHA, fingerprint=FP2)])
+    store["jobs"]["cut-2d"] = _completed(
+        "cut-2d", PAGE, now, 2, clips=[_clip(sha=SHA, fingerprint=FP3)])
+    store["jobs"]["other-page"] = _completed(
+        "other-page", OTHER, now, 5, clips=[_clip(sha=SHA, fingerprint=FP1)])
+    running = _completed("running", PAGE, now, 3, clips=[_clip(sha=SHA, fingerprint=FP2)])
+    running["status"] = "running"
+    running["completedAt"] = None
+    store["jobs"]["running"] = running
+    failed = _completed(
+        "failed", PAGE, now, 20, kind="dossier_source_dna", clips=[_clip(sha=SHA, fingerprint=FP3)])
+    failed["status"] = "failed"
+    store["jobs"]["failed"] = failed
+    return store
+
+
+def test_similarity_window_answer_full_equals_compact_plus_index():
+    now = _now()
+    store = _similarity_store(now)
+
+    full = clip_similarity.recent_fingerprints(store["jobs"], PAGE, "self", now)
+
+    new_store, archived = c.compact_job_store(store, now, retention_days=10)
+    # 15 d and 40 d leave the live store; 2 d stays.
+    assert {job["jobId"] for job in archived} == {"cut-15d", "cut-40d", "failed"}
+    index_entries = new_store["archiveIndex"]["clipFingerprints"].get(PAGE)
+
+    compact = clip_similarity.recent_fingerprints(
+        new_store["jobs"], PAGE, "self", now, index_entries)
+
+    # The 15-day cut's fingerprint comes back only through the index; the
+    # 40-day one is outside the 30-day window in BOTH answers.
+    assert sorted(compact) == sorted(full)
+    assert sorted(compact) == sorted([("cut-15d/0", FP1), ("cut-2d/0", FP3)])
+
+
+def test_similarity_window_answer_ignores_window_expired_index_entries():
+    # Compaction pruned the 40-day fingerprints out of the index entirely, and
+    # the reader itself refuses an expired entry should one still exist (an
+    # index written before pruning existed). Positive control: an entry inside
+    # the window IS included, so the refusal is not vacuous.
+    now = _now()
+    store = _similarity_store(now)
+    new_store, _ = c.compact_job_store(store, now, retention_days=10)
+    index_entries = new_store["archiveIndex"]["clipFingerprints"].get(PAGE)
+    assert all(entry["clipId"] != "cut-40d/0" for entry in index_entries)
+
+    stale = clip_similarity.recent_fingerprints(
+        new_store["jobs"], PAGE, "self", now,
+        [{"clipId": "cut-40d/0", "completedAt": _ago(now, 40), "fingerprint": FP2}])
+    assert ("cut-40d/0", FP2) not in stale
+
+    in_window = clip_similarity.recent_fingerprints(
+        new_store["jobs"], PAGE, "self", now,
+        [{"clipId": "cut-40d/0", "completedAt": _ago(now, 29), "fingerprint": FP2}])
+    assert ("cut-40d/0", FP2) in in_window
+
+
+def test_clip_fingerprints_pruned_outside_the_window():
+    now = _now()
+    store = _empty()
+    store["jobs"]["old"] = _completed("old", PAGE, now, 31, clips=[_clip(fingerprint=FP1)])
+    store["jobs"]["young"] = _completed("young", PAGE, now, 12, clips=[_clip(sha=SHA, fingerprint=FP2)])
+    store["jobs"]["only-old"] = _completed("only-old", OTHER, now, 31, clips=[_clip(fingerprint=FP3)])
+
+    new_store, archived = c.compact_job_store(store, now, retention_days=10)
+
+    assert {job["jobId"] for job in archived} == {"old", "young", "only-old"}
+    fingerprints = new_store["archiveIndex"]["clipFingerprints"]
+    # The 31-day entries are outside the 30-day window forever: pruned, and a
+    # page with nothing left has no key. The 12-day entry stays until its
+    # window passes.
+    assert fingerprints[PAGE] == [{"clipId": "young/0", "completedAt": _ago(now, 12),
+                                   "fingerprint": FP2}]
+    assert OTHER not in fingerprints
+
+
+# ── K1 reader A2: the never-the-same-look seed ───────────────────────────
+
+LOOK_A = {"clipSpeed": 0.8, "clipCrop": {"zoom": 1.5, "focusX": 0.5, "focusY": 0.5},
+          "clipTransforms": {"mirror": True, "motion": "pan", "reverse": False, "loop_swap": False}}
+LOOK_B = {"clipSpeed": 0.9, "clipCrop": {"zoom": 1.6, "focusX": 0.48, "focusY": 0.52},
+          "clipTransforms": {"mirror": False, "motion": "zoom", "reverse": True, "loop_swap": False}}
+LOOK_C = {"clipSpeed": 1.1, "clipCrop": {"zoom": 1.4, "focusX": 0.51, "focusY": 0.49},
+          "clipTransforms": {"mirror": False, "motion": None, "reverse": False, "loop_swap": True}}
+
+
+def _look_store(now):
+    """A page whose newest cut (2 d) stays live and whose two older cuts
+    (15 d, 40 d) archive; the newest ARCHIVED cut is the 15-day one."""
+    store = _empty()
+    store["jobs"]["cut-15d"] = _completed("cut-15d", PAGE, now, 15, clips=[dict(LOOK_A)])
+    store["jobs"]["cut-40d"] = _completed("cut-40d", PAGE, now, 40, clips=[dict(LOOK_B)])
+    store["jobs"]["cut-2d"] = _completed("cut-2d", PAGE, now, 2, clips=[dict(LOOK_C)])
+    return store
+
+
+def test_look_seed_full_equals_compact_plus_index_when_page_still_cuts():
+    now = _now()
+    store = _look_store(now)
+    full_look = _latest_page_cut_look(PAGE, "self", store["jobs"])
+    full_transforms = _latest_page_cut_transforms(PAGE, "self", store["jobs"])
+
+    new_store, archived = c.compact_job_store(store, now, retention_days=10)
+    assert {job["jobId"] for job in archived} == {"cut-15d", "cut-40d"}
+
+    index = new_store["archiveIndex"]
+    archived_cut = index["latestSourceCut"].get(PAGE)
+    compact_look = _latest_page_cut_look(PAGE, "self", new_store["jobs"], archived_cut)
+    compact_transforms = _latest_page_cut_transforms(PAGE, "self", new_store["jobs"], archived_cut)
+
+    # A live newer cut wins in both; the archived seed changes nothing.
+    assert compact_look == full_look == (1.1, {"zoom": 1.4, "focusX": 0.51, "focusY": 0.49})
+    assert compact_transforms == full_transforms
+
+
+def test_look_seed_full_equals_compact_plus_index_when_page_stopped_cutting():
+    """The page's newest cut is 15 days old: compaction archives it and the
+    index entry IS the seed — exactly what the full store answered."""
+    now = _now()
+    store = _empty()
+    store["jobs"]["cut-15d"] = _completed("cut-15d", PAGE, now, 15, clips=[dict(LOOK_A)])
+    store["jobs"]["cut-40d"] = _completed("cut-40d", PAGE, now, 40, clips=[dict(LOOK_B)])
+    store["jobs"]["other"] = _completed("other", OTHER, now, 1, clips=[dict(LOOK_B)])
+
+    full_look = _latest_page_cut_look(PAGE, "self", store["jobs"])
+    full_transforms = _latest_page_cut_transforms(PAGE, "self", store["jobs"])
+
+    new_store, archived = c.compact_job_store(store, now, retention_days=10)
+    assert {job["jobId"] for job in archived} == {"cut-15d", "cut-40d"}
+
+    archived_cut = new_store["archiveIndex"]["latestSourceCut"].get(PAGE)
+    compact_look = _latest_page_cut_look(PAGE, "self", new_store["jobs"], archived_cut)
+    compact_transforms = _latest_page_cut_transforms(PAGE, "self", new_store["jobs"], archived_cut)
+
+    assert compact_look == full_look == (0.8, {"zoom": 1.5, "focusX": 0.5, "focusY": 0.5})
+    assert compact_transforms == full_transforms
+
+
+def test_look_seed_index_mutation_red():
+    """Dropping the index entry changes the answer a page without live cuts
+    gets: the seed would read as 'never cut' and the same look could repeat."""
+    now = _now()
+    store = _empty()
+    store["jobs"]["cut-15d"] = _completed("cut-15d", PAGE, now, 15, clips=[dict(LOOK_A)])
+    new_store, _ = c.compact_job_store(store, now, retention_days=10)
+    archived_cut = new_store["archiveIndex"]["latestSourceCut"].get(PAGE)
+    assert _latest_page_cut_look(PAGE, "self", new_store["jobs"], archived_cut) == (
+        0.8, {"zoom": 1.5, "focusX": 0.5, "focusY": 0.5})
+    assert _latest_page_cut_look(PAGE, "self", new_store["jobs"], None) is None
+
+
+def test_look_seed_index_entry_never_beats_a_newer_live_cut():
+    # With a real live candidate (2 d) the index entry (15 d) must lose, so a
+    # stale archived seed can never overwrite the live one.
+    now = _now()
+    store = _look_store(now)
+    new_store, _ = c.compact_job_store(store, now, retention_days=10)
+    archived_cut = new_store["archiveIndex"]["latestSourceCut"].get(PAGE)
+    assert archived_cut["jobId"] == "cut-15d"
+    assert _latest_page_cut_look(PAGE, "self", new_store["jobs"], archived_cut) == (
+        1.1, {"zoom": 1.4, "focusX": 0.51, "focusY": 0.49})
+
+
+# ── §42: provider-health byte-identical after compaction ─────────────────
+
+def test_provider_health_byte_identical_after_compaction():
+    now = _now()
+    store = _empty()
+    # Two attempts on a key whose streak spans the archive boundary: the old
+    # job (11 d) archives, the recent one (2 d) stays.
+    old = _completed("old-j", PAGE, now, 11, kind="generated",
+                     attempts={"0": [_attempt("0", "refused", "insufficient_credit", _ago(now, 11)),
+                                     _attempt("0", "succeeded", None, _ago(now, 10))]})
+    old["engine"] = "hailuo"
+    store["jobs"]["old-j"] = old
+    recent = _completed("recent-j", PAGE, now, 2, kind="generated",
+                        attempts={"0": [_attempt("0", "refused", "insufficient_credit", _ago(now, 1))]})
+    recent["engine"] = "hailuo"
+    store["jobs"]["recent-j"] = recent
+
+    def _report(live_jobs, carried):
+        return json.dumps(
+            c.provider_health_merge(carried, c.provider_records_from_jobs(live_jobs)),
+            sort_keys=True, separators=(",", ":"))
+
+    full = _report(store["jobs"].values(), {})
+
+    new_store, archived = c.compact_job_store(store, now, retention_days=10)
+    assert [job["jobId"] for job in archived] == ["old-j"]
+    carried = new_store["archiveIndex"]["providerHealth"]
+
+    compact = _report(new_store["jobs"].values(), carried)
+
+    # Byte-identical: the streak, credit_streak_started_at, last_success_at,
+    # last_attempt_at and the failure class all survive the archive boundary.
+    assert compact == full
+
+
+# ── the size STUCK line ──────────────────────────────────────────────────
+
+def test_state_line_text_over_cap():
+    line = c.state_line(114 * 1024 * 1024, c.SIZE_CAP_BYTES, 5, 40,
+                        "2026-12-10T09:30:00+00:00", stuck=True)
+    assert line == ("job-store 114.0/60.0 cap, jobs 5, oldest terminal 40 d, "
+                    "last compaction 2026-12-10T09:30:00+00:00, state STUCK")
+
+
+def test_state_line_text_under_cap():
+    line = c.state_line(59 * 1024 * 1024, c.SIZE_CAP_BYTES, 1204, 9,
+                        "2026-12-10T09:30:00+00:00", stuck=False)
+    assert line == ("job-store 59.0/60.0 cap, jobs 1204, oldest terminal 9 d, "
+                    "last compaction 2026-12-10T09:30:00+00:00, state OK")
+
+
+def test_state_line_cap_boundary_is_ok_not_stuck():
+    line = c.state_line(c.SIZE_CAP_BYTES, c.SIZE_CAP_BYTES, 1, 0,
+                        "2026-12-10T09:30:00+00:00", stuck=False)
+    assert line.endswith("state OK")
+
+
+def test_oldest_terminal_age_days():
+    now = _now()
+    jobs = {
+        "old": {"jobId": "old", "status": "completed",
+                "completedAt": _ago(now, timedelta(days=40, minutes=10))},
+        "younger": {"jobId": "younger", "status": "failed", "completedAt": _ago(now, 3)},
+        "active": {"jobId": "active", "status": "running", "completedAt": _ago(now, 100)},
+        "unparsable": {"jobId": "unparsable", "status": "completed", "completedAt": "not-a-date"},
+        "broken": "not-a-job",
+    }
+    assert c.oldest_terminal_age_days(jobs, now) == 40
+    assert c.oldest_terminal_age_days({}, now) == 0
+
+
+@pytest.fixture
+def job_path(tmp_path, monkeypatch):
+    path = tmp_path / "jobs.json"
+    monkeypatch.setattr(cp, "_jobs_path", lambda: path)
+    cp._jobs_snapshot = None
+    return path
+
+
+def _stuck_lines(caplog):
+    return [record for record in caplog.records
+            if record.getMessage().startswith("ALERT-LABJOBSTORE job-store ")]
+
+
+def test_run_compaction_once_logs_ok_under_cap(job_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    now = _now()
+    store = _empty()
+    store["jobs"]["fresh"] = _completed("fresh", PAGE, now, 2)
+    store["archiveIndex"] = c.empty_index()
+    cp.atomic_save(job_path, store)
+    cp._jobs_snapshot = None
+
+    cp.run_compaction_once(job_path, now)
+
+    lines = _stuck_lines(caplog)
+    assert len(lines) == 1
+    assert lines[0].levelname == "INFO"
+    assert "state OK" in lines[0].getMessage()
+    assert f"/{c.SIZE_CAP_BYTES / (1024 * 1024):.1f} cap" in lines[0].getMessage()
+
+
+def test_run_compaction_once_logs_stuck_over_cap(job_path, caplog, monkeypatch):
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(c, "SIZE_CAP_BYTES", 1)  # any file is over this cap
+    now = _now()
+    store = _empty()
+    store["jobs"]["stale"] = _completed("stale", PAGE, now, 11)
+    store["jobs"]["fresh"] = _completed("fresh", PAGE, now, 2)
+    store["archiveIndex"] = c.empty_index()
+    cp.atomic_save(job_path, store)
+    cp._jobs_snapshot = None
+
+    summary = cp.run_compaction_once(job_path, now, retention_days=10)
+
+    lines = _stuck_lines(caplog)
+    assert len(lines) == 1
+    assert lines[0].levelname == "WARNING"
+    message = lines[0].getMessage()
+    assert "state STUCK" in message
+    assert f"jobs {summary['jobs_after']}" in message
+    assert "oldest terminal 2 d" in message
+
+
+def test_run_compaction_once_logs_line_even_when_it_archives_nothing(job_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    now = _now()
+    store = _empty()
+    store["jobs"]["fresh"] = _completed("fresh", PAGE, now, 2)
+    store["archiveIndex"] = c.empty_index()
+    cp.atomic_save(job_path, store)
+    cp._jobs_snapshot = None
+
+    cp.run_compaction_once(job_path, now)
+
+    assert len(_stuck_lines(caplog)) == 1  # a no-archive pass still reports

@@ -377,8 +377,16 @@ async def _video_geometry_for_delivery(path: Path) -> tuple[int, int]:
     return width, height
 
 
-def _latest_page_cut(page_id: str, job_id: str, jobs: dict | None = None) -> dict | None:
-    """This page's most recent delivered source cut (its manifest), or None."""
+def _latest_page_cut(page_id: str, job_id: str, jobs: dict | None = None,
+                     archived_cut: dict | None = None) -> dict | None:
+    """This page's most recent delivered source cut (its manifest), or None.
+
+    ``archived_cut`` is the page's compact index entry for cuts already
+    archived out of the store (``archiveIndex["latestSourceCut"][page_id]``,
+    folded by services/job_store_compaction.py). It carries the exact fields
+    this function's readers use and wins when it is newer than every live
+    candidate, so the seed survives compaction unchanged.
+    """
     latest = None
     for other_id, other in (jobs if jobs is not None else _load_jobs()["jobs"]).items():
         if (other_id == job_id or other.get("pageId") != page_id or other.get("status") != "completed"
@@ -386,12 +394,18 @@ def _latest_page_cut(page_id: str, job_id: str, jobs: dict | None = None) -> dic
             continue
         if latest is None or str(other.get("completedAt") or "") > str(latest.get("completedAt") or ""):
             latest = other
+    if (isinstance(archived_cut, dict)
+            and (latest is None or str(archived_cut.get("completedAt") or "") > str(latest.get("completedAt") or ""))):
+        return {"clipSpeed": archived_cut.get("clipSpeed"),
+                "clipCrop": archived_cut.get("clipCrop"),
+                "clipTransforms": archived_cut.get("clipTransforms")}
     return latest["clips"][-1] if latest else None
 
 
-def _latest_page_cut_look(page_id: str, job_id: str, jobs: dict | None = None) -> tuple[float, dict[str, float]] | None:
+def _latest_page_cut_look(page_id: str, job_id: str, jobs: dict | None = None,
+                          archived_cut: dict | None = None) -> tuple[float, dict[str, float]] | None:
     """The speed and crop of this page's most recent delivered source cut."""
-    clip = _latest_page_cut(page_id, job_id, jobs)
+    clip = _latest_page_cut(page_id, job_id, jobs, archived_cut)
     try:
         return (float(clip["clipSpeed"]), {name: float(clip["clipCrop"][name]) for name in ("zoom", "focusX", "focusY")})
     except (TypeError, KeyError, ValueError):
@@ -415,9 +429,10 @@ async def _similarity_trial(job, destination, duration_s, transforms, recent, si
     return record
 
 
-def _latest_page_cut_transforms(page_id: str, job_id: str, jobs: dict | None = None):
+def _latest_page_cut_transforms(page_id: str, job_id: str, jobs: dict | None = None,
+                                archived_cut: dict | None = None):
     """The transforms of this page's most recent delivered source cut."""
-    clip = _latest_page_cut(page_id, job_id, jobs)
+    clip = _latest_page_cut(page_id, job_id, jobs, archived_cut)
     return transforms_from_manifest(clip.get("clipTransforms")) if clip else None
 
 

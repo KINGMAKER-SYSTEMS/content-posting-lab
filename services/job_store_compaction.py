@@ -8,10 +8,22 @@ side; this module fixes the FILE side.
 Design (see zcode/lab-jobstore-compaction-criteria.md, K1-K8):
 
 * Only terminal jobs (completed/failed/cancelled) older than ``retention_days``
-  are archived. ``retention_days`` (30) is the stated max of every K1 reader's
-  minimum window plus margin: the Worker polls status then downloads artifacts
-  soon after terminal (no long poll), and the §42 provider self-report needs
-  >=8 days of attempt rows; 30 covers both with room.
+  are archived. ``retention_days`` (30) covers every K1 reader's stated minimum
+  window with margin (re-inventoried 2026-12-10, see K1-READERS.md): the Worker
+  polls status then downloads artifacts soon after terminal (no long poll), and
+  the §42 provider self-report needs >=8 days of attempt rows. The two readers
+  with a window longer than 10 days — the TRIAL similarity gate's 30-day
+  fingerprint window and the "never the same look twice" most-recent-cut seed —
+  now also read their compact facts from ``archiveIndex``
+  (``clipFingerprints``, ``latestSourceCut``), so retention 10 is proven safe
+  (tests/test_job_store_retention_build2.py passes the boundary and
+  full-vs-compact equality at ``retention_days=10``). The default stays 30
+  for now: lowering it archives the 19-day-old bound cut that nine
+  date-pinned tests in tests/test_page_source_library.py fixture around
+  ("not today's bound cut"), and those tests may not be edited from this
+  build. Refresh those fixtures' bound-cut dates, set
+  ``DEFAULT_RETENTION_DAYS = 10``, and update
+  test_retention_default_stays_30 in the same change.
 * Archived jobs are appended, one JSON object per line, to an append-only
   ``control_plane_jobs.archive-<YYYYMM>.jsonl`` on the same volume. Complete
   records are never deleted or rewritten; a torn final frame is truncated
@@ -45,6 +57,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from services.clip_similarity import SIMILARITY_WINDOW_DAYS
+
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 # Shared with every live no-repeat reader. Because archived jobs are terminal,
 # membership in this set is effectively completed-only during index folding.
@@ -56,6 +70,10 @@ COMPACTION_SCAN_NEXT_KEY = "compactionScanNextJobId"
 DEFAULT_RETENTION_DAYS = 30
 DEFAULT_BATCH_SIZE = 2000
 DEFAULT_SIZE_THRESHOLD_BYTES = 50 * 1024 * 1024
+# Size STUCK line (house rule: every queue/store states its own state). After
+# each compaction pass the store logs one line naming its size against this
+# cap; STUCK when the file is still over cap after the pass.
+SIZE_CAP_BYTES = 60 * 1024 * 1024
 # §42 (lab-provider-selfreport-criteria.md) needs at least 8 days of per-attempt
 # rows. The default retention above comfortably exceeds this; the constant is
 # kept here to document the floor the compaction must never drop below.
@@ -118,6 +136,45 @@ def archive_path_for(store_path: Path, when: datetime) -> Path:
     return store_path.with_name(f"{store_path.name}.archive-{when:%Y%m}.jsonl")
 
 
+def oldest_terminal_age_days(jobs: Any, now: datetime) -> int:
+    """Age in whole days of the oldest terminal job still in the live store.
+
+    Non-terminal jobs, malformed rows and rows without a readable timestamp
+    are not terminal jobs and do not count. An empty store reads as 0.
+    """
+    if isinstance(jobs, dict):
+        jobs = jobs.values()
+    oldest: float | None = None
+    for job in jobs:
+        if not isinstance(job, dict) or job.get("status") not in TERMINAL_STATUSES:
+            continue
+        stamped = terminal_timestamp(job)
+        if stamped is None:
+            continue
+        age = max(0.0, (now - stamped).total_seconds())
+        if oldest is None or age > oldest:
+            oldest = age
+    return int(oldest // 86400) if oldest is not None else 0
+
+
+def state_line(
+    size_bytes: int,
+    cap_bytes: int,
+    jobs_count: int,
+    oldest_age_days: int,
+    last_compaction_iso: str,
+    *,
+    stuck: bool,
+) -> str:
+    """The one line a compaction pass logs about the store's own state."""
+    state = "STUCK" if stuck else "OK"
+    return (
+        f"job-store {size_bytes / (1024 * 1024):.1f}/{cap_bytes / (1024 * 1024):.1f} cap, "
+        f"jobs {jobs_count}, oldest terminal {oldest_age_days} d, "
+        f"last compaction {last_compaction_iso}, state {state}"
+    )
+
+
 def read_archive_index(store: Any) -> dict[str, Any]:
     """The one reader of a store's archive index (tests/test_archive_index_single_reader.py
     fails if any other code reads the key). A missing key means nothing has been
@@ -158,6 +215,14 @@ def empty_index() -> dict[str, Any]:
         # rebuild attempt that left the page unknown; retried on a change only
         "sourceDnaClipsTried": {},
         "providerHealth": {},         # key_id -> carried-forward streak/last-* state
+        # pageId -> {jobId, completedAt, clipSpeed, clipCrop, clipTransforms}
+        # of the newest archived completed source cut: the "never the same
+        # look twice" seed (services/control_plane_job_media.py reads it)
+        "latestSourceCut": {},
+        # pageId -> [{clipId, completedAt, fingerprint}] for archived
+        # completed clips that carry a TRIAL similarity fingerprint
+        # (services/clip_similarity.py reads them through its 30-day window)
+        "clipFingerprints": {},
     }
 
 
@@ -431,6 +496,8 @@ def extract_index_entries(job: dict[str, Any]) -> dict[str, Any]:
         "usedClipSha256": [],         # (pageId, sha256)
         "sourceDnaClips": [],         # (pageId, {sha256, jobId, masterSha256, cutRows, keys})
         "providerAttempts": [],       # (key_id, engine, row)
+        "latestSourceCut": [],        # (pageId, newest-cut entry)
+        "clipFingerprints": [],       # (pageId, {clipId, completedAt, fingerprint})
     }
     page_id = job.get("pageId")
     kind = job.get("sourceKind")
@@ -503,6 +570,37 @@ def extract_index_entries(job: dict[str, Any]) -> dict[str, Any]:
                 entries["sourceDnaClips"].append((page_id, {
                     "sha256": digest, "jobId": job.get("jobId"),
                     "masterSha256": master_sha, "cutRows": cut_rows, "keys": keys,
+                }))
+
+    # The "never the same look twice" seed (services/control_plane_job_media.py
+    # reads the page's most recent delivered source cut): the newest archived
+    # completed source cut keeps the exact fields its readers use, so the seed
+    # survives the job leaving the live store.
+    if kind == "dossier_source_dna" and job.get("status") == "completed" and job.get("clips"):
+        last_clip = job["clips"][-1]
+        if isinstance(last_clip, dict):
+            entries["latestSourceCut"].append((page_id, {
+                "jobId": job.get("jobId"),
+                # The reader compares completedAt strings exactly like this
+                # ("" sorts earliest), so a job without one never wins.
+                "completedAt": job.get("completedAt") or "",
+                "clipSpeed": last_clip.get("clipSpeed"),
+                "clipCrop": last_clip.get("clipCrop"),
+                "clipTransforms": last_clip.get("clipTransforms"),
+            }))
+
+    # TRIAL similarity fingerprints (services/clip_similarity.py): every
+    # completed clip that carries one keeps it with its completedAt, so the
+    # reader's 30-day window spans the archive boundary unchanged. The reader
+    # applies the same window to these entries as it does to live jobs.
+    if job.get("status") == "completed" and isinstance(page_id, str) and isinstance(job.get("clips"), list):
+        for clip_index, clip in enumerate(job["clips"]):
+            value = (clip.get("similarity") or {}).get("fingerprint") if isinstance(clip, dict) else None
+            if isinstance(value, list) and value:
+                entries["clipFingerprints"].append((page_id, {
+                    "clipId": f"{job.get('jobId')}/{clip_index}",
+                    "completedAt": job.get("completedAt") or "",
+                    "fingerprint": value,
                 }))
 
     # Completed generated truck renders remain live re-crop candidates; keep the
@@ -606,6 +704,22 @@ def fold_into_index(index: dict[str, Any], job: dict[str, Any], *, entries: dict
         if key_id is None:
             continue
         fold_provider_attempt(index, key_id, engine, call_key, row)
+
+    cuts_by_page = index.setdefault("latestSourceCut", {})
+    for (pid, entry) in e["latestSourceCut"]:
+        if not isinstance(pid, str):
+            continue
+        current = cuts_by_page.get(pid)
+        # The same strictly-newer rule the reader applies; ties keep the first
+        # folded job, which is the first in the store's insertion order.
+        if current is None or str(entry.get("completedAt") or "") > str(current.get("completedAt") or ""):
+            cuts_by_page[pid] = entry
+
+    fingerprints_by_page = index.setdefault("clipFingerprints", {})
+    for (pid, entry) in e["clipFingerprints"]:
+        if not isinstance(pid, str):
+            continue
+        fingerprints_by_page.setdefault(pid, []).append(entry)
 
 
 # ── provider self-report carry-forward (per §42 + its Tides rulings) ─────
@@ -816,6 +930,25 @@ def compact_job_store(
         fold_into_index(index, job, entries=entries)
         archived.append(job)
         del jobs[job_id]
+
+    # Fingerprints only matter inside the similarity reader's window: entries
+    # older than it can never change that reader's answer again (its own
+    # cutoff filters them out), so they are dropped here instead of growing
+    # the index forever. Entries at or newer than the window stay, so a job
+    # archived young keeps contributing until its window passes.
+    prune_cutoff = (now - timedelta(days=SIMILARITY_WINDOW_DAYS)).isoformat()
+    fingerprints_by_page = index.get("clipFingerprints")
+    if isinstance(fingerprints_by_page, dict):
+        for pid in list(fingerprints_by_page):
+            rows = fingerprints_by_page[pid]
+            if not isinstance(rows, list):
+                continue
+            kept = [row for row in rows
+                    if isinstance(row, dict) and str(row.get("completedAt") or "") >= prune_cutoff]
+            if kept:
+                fingerprints_by_page[pid] = kept
+            else:
+                fingerprints_by_page.pop(pid)
 
     # Normalize lists for deterministic on-disk shape.
     for page in index["sourceIdentities"]:

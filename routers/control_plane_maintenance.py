@@ -87,6 +87,26 @@ def run_compaction_once(
     expected_path = _jobs_path()
     assert path == expected_path, "compaction path must be the canonical jobs store"
     now = now or datetime.now(timezone.utc)
+
+    def _log_size_state(jobs_after: dict[str, Any]) -> None:
+        """House rule: the store states its own state once per pass.
+
+        STUCK when the file is still over the size cap after this pass; logged
+        at WARNING then, INFO otherwise. ``last compaction`` is this pass's
+        instant — the pass that emits the line is the compaction it names.
+        """
+        try:
+            size = path.stat().st_size
+        except OSError:
+            return
+        stuck = size > compaction.SIZE_CAP_BYTES
+        line = compaction.state_line(
+            size, compaction.SIZE_CAP_BYTES, len(jobs_after),
+            compaction.oldest_terminal_age_days(jobs_after, now),
+            now.astimezone(timezone.utc).isoformat(),
+            stuck=stuck,
+        )
+        (log.warning if stuck else log.info)("ALERT-LABJOBSTORE %s", line)
     # Pages whose per-clip source record is unknown get it rebuilt from the
     # whole archived records. The archives are read OUTSIDE the writer lock
     # (a read-only pass over the month files), and only when the index asks
@@ -134,6 +154,7 @@ def run_compaction_once(
                 compaction.read_archive_index(new_store) != compaction.read_archive_index(store)
             ):
                 _save_jobs(new_store)
+                _log_size_state(store.get("jobs", {}))
                 return {"archived": 0, "jobs_before": before, "jobs_after": before,
                         "index_updated": True, "tmp_swept": _sweep_stale_compaction_tmps(path)}
             cursor_key = compaction.COMPACTION_SCAN_NEXT_KEY
@@ -144,10 +165,12 @@ def run_compaction_once(
                 else:
                     cursor_only.pop(cursor_key, None)
                 _save_jobs(cursor_only)
+            _log_size_state(store.get("jobs", {}))
             return {"archived": 0, "jobs_before": before, "jobs_after": before,
                     "tmp_swept": _sweep_stale_compaction_tmps(path)}
         compaction.append_archive_records(path, archived, now)
         _save_jobs(new_store)  # #185 C1: publish the compacted snapshot too
+        _log_size_state(new_store.get("jobs", {}))
         return {
             "archived": len(archived),
             "jobs_before": before,
