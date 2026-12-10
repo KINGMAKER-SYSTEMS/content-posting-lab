@@ -428,3 +428,270 @@ def test_run_compaction_once_logs_line_even_when_it_archives_nothing(job_path, c
     cp.run_compaction_once(job_path, now)
 
     assert len(_stuck_lines(caplog)) == 1  # a no-archive pass still reports
+
+
+# ── r2 fix 1: ONE total order for the latest-cut seed (completedAt, jobId) ──
+
+def test_completedAt_tie_breaks_by_job_id_across_the_archive_boundary():
+    """Two cuts A,B completed at the same instant (A first in the store): the
+    seed must be the same from the full store, after archiving A only, and
+    after archiving B only. The max (completedAt, jobId) wins everywhere; a
+    live tie breaks by jobId (it used to break by dict order, so archiving A
+    flipped the answer A -> B)."""
+    now = _now()
+    tied = _ago(now, 15)
+    job_a = _completed("job-a", PAGE, now, 15, clips=[dict(LOOK_A)])
+    job_b = _completed("job-b", PAGE, now, 15, clips=[dict(LOOK_B)])
+    job_a["completedAt"] = job_a["createdAt"] = tied
+    job_b["completedAt"] = job_b["createdAt"] = tied
+
+    full = _latest_page_cut_look(PAGE, "self", {"job-a": job_a, "job-b": job_b})
+    # The live answer no longer depends on dict insertion order either.
+    assert full == _latest_page_cut_look(PAGE, "self", {"job-b": job_b, "job-a": job_a})
+    # "job-b" > "job-a": the tie breaks by jobId, in the full store too.
+    assert full == (0.9, {"zoom": 1.6, "focusX": 0.48, "focusY": 0.52})
+
+    def _after_archiving(archived_job, live_job):
+        index = c.empty_index()
+        c.fold_into_index(index, archived_job)
+        return _latest_page_cut_look(
+            PAGE, "self", {live_job["jobId"]: live_job}, index["latestSourceCut"][PAGE])
+
+    assert _after_archiving(job_a, job_b) == full
+    assert _after_archiving(job_b, job_a) == full
+
+
+def test_latest_source_cut_fold_order_does_not_matter():
+    """The same total order in the folder: folding A then B or B then A leaves
+    the identical seed (jobId b wins the completedAt tie both ways)."""
+    now = _now()
+    tied = _ago(now, 15)
+    job_a = _completed("job-a", PAGE, now, 15, clips=[dict(LOOK_A)])
+    job_b = _completed("job-b", PAGE, now, 15, clips=[dict(LOOK_B)])
+    job_a["completedAt"] = job_a["createdAt"] = tied
+    job_b["completedAt"] = job_b["createdAt"] = tied
+
+    index_ab, index_ba = c.empty_index(), c.empty_index()
+    c.fold_into_index(index_ab, job_a)
+    c.fold_into_index(index_ab, job_b)
+    c.fold_into_index(index_ba, job_b)
+    c.fold_into_index(index_ba, job_a)
+
+    assert index_ab["latestSourceCut"] == index_ba["latestSourceCut"]
+    assert index_ab["latestSourceCut"][PAGE]["jobId"] == "job-b"
+
+
+# ── r2 fix 2: malformed archive data refuses, never answers live-only ──────
+
+def test_recent_fingerprints_refuses_non_list_archived():
+    with pytest.raises(c.ArchiveIndexUnreadable):
+        clip_similarity.recent_fingerprints({}, PAGE, "self", _now(),
+                                            {"clipId": "x", "fingerprint": FP1})
+
+
+def test_recent_fingerprints_refuses_non_dict_entry():
+    with pytest.raises(c.ArchiveIndexUnreadable):
+        clip_similarity.recent_fingerprints({}, PAGE, "self", _now(), ["not-a-dict"])
+
+
+def test_recent_fingerprints_refuses_entry_without_fingerprint():
+    now = _now()
+    entry = {"clipId": "cut/0", "completedAt": _ago(now, 1)}  # fingerprint missing
+    with pytest.raises(c.ArchiveIndexUnreadable):
+        clip_similarity.recent_fingerprints({}, PAGE, "self", now, [entry])
+
+
+def test_recent_fingerprints_refuses_non_list_fingerprint():
+    now = _now()
+    entry = {"clipId": "cut/0", "completedAt": _ago(now, 1), "fingerprint": "abc"}
+    with pytest.raises(c.ArchiveIndexUnreadable):
+        clip_similarity.recent_fingerprints({}, PAGE, "self", now, [entry])
+
+
+def test_latest_page_cut_refuses_non_dict_archived_cut():
+    with pytest.raises(c.ArchiveIndexUnreadable):
+        _latest_page_cut_look(PAGE, "self", {}, "junk")
+    with pytest.raises(c.ArchiveIndexUnreadable):
+        _latest_page_cut_transforms(PAGE, "self", {}, ["junk"])
+
+
+def test_index_section_refuses_a_missing_section():
+    """An index written before latestSourceCut / clipFingerprints existed is
+    UNKNOWN coverage: the read refuses (the job fails, retryable), it never
+    reads as 'nothing archived'."""
+    with pytest.raises(c.ArchiveIndexUnreadable):
+        c.index_section({"version": 1, "clipFingerprints": {}}, "latestSourceCut")
+    with pytest.raises(c.ArchiveIndexUnreadable):
+        c.index_section({"version": 1, "latestSourceCut": {}}, "clipFingerprints")
+
+
+def test_index_section_refuses_a_non_dict_section():
+    with pytest.raises(c.ArchiveIndexUnreadable):
+        c.index_section({"latestSourceCut": []}, "latestSourceCut")
+
+
+def test_index_section_allows_known_empty():
+    assert c.index_section({"latestSourceCut": {}, "clipFingerprints": {}},
+                           "latestSourceCut") == {}
+
+
+def test_archive_index_unreadable_fails_the_job():
+    """routers/control_plane.py runs the seed reads inside the try whose
+    ``except Exception`` terminalizes the job as failed. ArchiveIndexUnreadable
+    is a RuntimeError, so corrupt or unknown archive history fails the job
+    (fail closed) instead of cutting with a half-read seed."""
+    assert issubclass(c.ArchiveIndexUnreadable, RuntimeError)
+
+
+# ── r2 fix 3: indexes written before latestSourceCut / clipFingerprints ────
+
+def _look_clip(look, fingerprint=None):
+    """A completed source clip carrying its look (the seed's fields) and
+    optionally its TRIAL fingerprint, so the newest clip IS the looked-at one."""
+    clip = dict(look)
+    clip["sha256"] = SHA
+    if fingerprint is not None:
+        clip["similarity"] = {"fingerprint": fingerprint}
+    return clip
+
+
+def _prune_like_compaction(entries, now):
+    """The same 30-day prune compact_job_store applies to clipFingerprints."""
+    cutoff = (now - timedelta(days=clip_similarity.SIMILARITY_WINDOW_DAYS)).isoformat()
+    return [entry for entry in entries if entry["completedAt"] >= cutoff]
+
+
+def test_rebuild_wanted_when_either_section_is_missing():
+    fingerprint: dict[str, list[int]] = {}
+    index = c.empty_index()
+    assert c.rebuild_wanted(index, fingerprint) is False  # full v1 coverage
+    del index["latestSourceCut"]
+    assert c.rebuild_wanted(index, fingerprint) is True
+    index["latestSourceCut"] = {}
+    del index["clipFingerprints"]
+    assert c.rebuild_wanted(index, fingerprint) is True
+    assert c.rebuild_wanted({}, fingerprint) is False  # no index: nothing archived
+
+
+def test_backfill_rebuilds_missing_sections_from_archive_records(job_path):
+    """A legacy index (both sections missing) plus an archive file holding two
+    already-archived jobs: the first pass after boot folds every archived
+    record into both keys — exactly what folding at archive time would have
+    written — and saves."""
+    now = _now()
+    archived_jobs = [
+        _completed("cut-15d", PAGE, now, 15, clips=[_look_clip(LOOK_A, FP1)]),
+        _completed("cut-40d", PAGE, now, 40, clips=[_look_clip(LOOK_B, FP2)]),
+    ]
+    index = c.empty_index()
+    del index["latestSourceCut"]
+    del index["clipFingerprints"]
+    store = _empty()
+    store["jobs"]["cut-2d"] = _completed("cut-2d", PAGE, now, 2, clips=[dict(LOOK_C)])
+    store["archiveIndex"] = index
+    cp.atomic_save(job_path, store)
+    c.append_archive_records(job_path, archived_jobs, now)
+    cp._jobs_snapshot = None
+
+    summary = cp.run_compaction_once(job_path, now, batch_size=0)
+
+    assert summary["archived"] == 0
+    rebuilt = json.loads(job_path.read_text())["archiveIndex"]
+    expected = c.empty_index()
+    for record in archived_jobs:
+        c.fold_into_index(expected, record)
+    assert rebuilt["latestSourceCut"] == expected["latestSourceCut"]
+    # Same 30-day prune as a fold at archive time: the 40-day fingerprints are
+    # gone, the 15-day ones stay.
+    assert rebuilt["clipFingerprints"] == {
+        PAGE: _prune_like_compaction(expected["clipFingerprints"][PAGE], now)}
+    assert [entry["clipId"] for entry in rebuilt["clipFingerprints"][PAGE]] == ["cut-15d/0"]
+    assert rebuilt["latestSourceCut"][PAGE]["jobId"] == "cut-15d"
+
+
+def test_full_store_answer_equals_compact_plus_rebuilt_index(job_path):
+    now = _now()
+    full_jobs = {
+        "cut-15d": _completed("cut-15d", PAGE, now, 15, clips=[_look_clip(LOOK_A, FP1)]),
+        "cut-40d": _completed("cut-40d", PAGE, now, 40, clips=[_look_clip(LOOK_B, FP2)]),
+        "cut-2d": _completed("cut-2d", PAGE, now, 2, clips=[_look_clip(LOOK_C, FP3)]),
+    }
+    full_look = _latest_page_cut_look(PAGE, "self", full_jobs)
+    full_fps = clip_similarity.recent_fingerprints(full_jobs, PAGE, "self", now)
+
+    # Compact world: only cut-2d stays live; the two older jobs are already in
+    # the archive file, and the index predates both sections.
+    archived_jobs = [full_jobs["cut-15d"], full_jobs["cut-40d"]]
+    index = c.empty_index()
+    del index["latestSourceCut"]
+    del index["clipFingerprints"]
+    store = _empty()
+    store["jobs"]["cut-2d"] = full_jobs["cut-2d"]
+    store["archiveIndex"] = index
+    cp.atomic_save(job_path, store)
+    c.append_archive_records(job_path, archived_jobs, now)
+    cp._jobs_snapshot = None
+
+    cp.run_compaction_once(job_path, now, batch_size=0)
+    compacted = json.loads(job_path.read_text())
+
+    compact_look = _latest_page_cut_look(
+        PAGE, "self", compacted["jobs"], compacted["archiveIndex"]["latestSourceCut"].get(PAGE))
+    compact_fps = clip_similarity.recent_fingerprints(
+        compacted["jobs"], PAGE, "self", now,
+        compacted["archiveIndex"]["clipFingerprints"].get(PAGE))
+
+    assert compact_look == full_look == (1.1, {"zoom": 1.4, "focusX": 0.51, "focusY": 0.49})
+    assert sorted(compact_fps) == sorted(full_fps)
+
+
+def test_no_archive_files_leaves_both_sections_known_empty(job_path):
+    """An empty store with no archive files is known-empty: after the pass both
+    keys are present and empty, not missing (a missing key reads as unknown)."""
+    now = _now()
+    index = c.empty_index()
+    del index["latestSourceCut"]
+    del index["clipFingerprints"]
+    store = _empty()
+    store["jobs"]["fresh"] = _completed("fresh", PAGE, now, 2)
+    store["archiveIndex"] = index
+    cp.atomic_save(job_path, store)
+    cp._jobs_snapshot = None
+
+    cp.run_compaction_once(job_path, now, batch_size=0)
+
+    rebuilt = json.loads(job_path.read_text())["archiveIndex"]
+    assert rebuilt["latestSourceCut"] == {}
+    assert rebuilt["clipFingerprints"] == {}
+
+
+# ── r2 fix 4: an unreadable store size still states its state ──────────────
+
+def test_run_compaction_once_logs_state_unknown_when_stat_fails(job_path, caplog, monkeypatch):
+    import pathlib as pathlib_module
+
+    caplog.set_level(logging.DEBUG)
+    now = _now()
+    store = _empty()
+    store["jobs"]["fresh"] = _completed("fresh", PAGE, now, 2)
+    store["archiveIndex"] = c.empty_index()
+    cp.atomic_save(job_path, store)
+    cp._jobs_snapshot = None
+    real_stat = pathlib_module.Path.stat
+
+    def broken_stat(self, *args, **kwargs):
+        if self == job_path:
+            raise OSError("stat unavailable")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib_module.Path, "stat", broken_stat)
+
+    summary = cp.run_compaction_once(job_path, now)
+
+    lines = _stuck_lines(caplog)
+    assert len(lines) == 1
+    assert lines[0].levelname == "WARNING"
+    message = lines[0].getMessage()
+    assert "state UNKNOWN" in message
+    assert f"jobs {summary['jobs_after']}" in message
+    assert "state OK" not in message and "state STUCK" not in message

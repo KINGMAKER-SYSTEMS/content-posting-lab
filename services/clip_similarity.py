@@ -74,7 +74,15 @@ def recent_fingerprints(jobs: dict, page_id: str, job_id: str, now: datetime,
     compaction with the same completed-clip filter this function applies to
     live jobs). Each entry passes the same window, so the answer over the full
     store equals the answer over the compacted store plus the index.
+
+    The index only ever holds entries the writer proved well-formed, so a
+    malformed ``archived`` (not a list, an entry that is not a dict, an entry
+    without a non-empty fingerprint list) is archive corruption, not "no
+    history": ArchiveIndexUnreadable, which the caller turns into a failed
+    job. Missing fingerprints on LIVE clips are normal and stay ignored.
     """
+    from services.job_store_compaction import ArchiveIndexUnreadable  # lazy: compaction imports this module
+
     cutoff = (now - timedelta(days=SIMILARITY_WINDOW_DAYS)).isoformat()
     found = []
     for other_id, other in jobs.items():
@@ -85,13 +93,18 @@ def recent_fingerprints(jobs: dict, page_id: str, job_id: str, now: datetime,
             value = (clip.get("similarity") or {}).get("fingerprint")
             if isinstance(value, list) and value:
                 found.append((f"{other_id}/{index}", value))
-    if isinstance(archived, list):
+    if archived is not None:
+        if not isinstance(archived, list):
+            raise ArchiveIndexUnreadable(
+                f"clip_fingerprints_not_a_list type={type(archived).__name__}")
         for entry in archived:
             if not isinstance(entry, dict):
-                continue
+                raise ArchiveIndexUnreadable(
+                    f"clip_fingerprint_entry_not_a_dict type={type(entry).__name__}")
             value = entry.get("fingerprint")
-            if (str(entry.get("completedAt") or "") >= cutoff
-                    and isinstance(value, list) and value):
+            if not isinstance(value, list) or not value:
+                raise ArchiveIndexUnreadable("clip_fingerprint_entry_has_no_fingerprint")
+            if str(entry.get("completedAt") or "") >= cutoff:
                 found.append((str(entry.get("clipId")), value))
     return found
 

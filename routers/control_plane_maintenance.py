@@ -89,15 +89,27 @@ def run_compaction_once(
     now = now or datetime.now(timezone.utc)
 
     def _log_size_state(jobs_after: dict[str, Any]) -> None:
-        """House rule: the store states its own state once per pass.
+        """House rule: the store states its own state once per pass — every
+        pass emits exactly one line, even when the size cannot be read.
 
         STUCK when the file is still over the size cap after this pass; logged
-        at WARNING then, INFO otherwise. ``last compaction`` is this pass's
+        at WARNING then, INFO otherwise. When stat() fails the size is UNKNOWN
+        and the line is still emitted, at WARNING, so an unreadable store is
+        never mistaken for a quiet OK one. ``last compaction`` is this pass's
         instant — the pass that emits the line is the compaction it names.
         """
         try:
             size = path.stat().st_size
-        except OSError:
+        except OSError as error:
+            log.warning(
+                "ALERT-LABJOBSTORE job-store size UNKNOWN/%.1f cap, jobs %d, "
+                "oldest terminal %d d, last compaction %s, state UNKNOWN (stat failed: %s)",
+                compaction.SIZE_CAP_BYTES / (1024 * 1024),
+                len(jobs_after),
+                compaction.oldest_terminal_age_days(jobs_after, now),
+                now.astimezone(timezone.utc).isoformat(),
+                error,
+            )
             return
         stuck = size > compaction.SIZE_CAP_BYTES
         line = compaction.state_line(

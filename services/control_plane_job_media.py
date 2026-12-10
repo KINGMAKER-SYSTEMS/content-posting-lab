@@ -17,6 +17,7 @@ import httpx
 
 from routers.control_plane_roster import _current_master_pages_intent
 from services import clip_similarity
+from services import job_store_compaction as compaction
 from services.clip_transforms import transforms_from_manifest
 from services.control_plane_job_store import _load_jobs, GENERATION_ACTIVE_STATUSES
 from services.control_plane_source_imports import terminate_import_process_group
@@ -377,28 +378,48 @@ async def _video_geometry_for_delivery(path: Path) -> tuple[int, int]:
     return width, height
 
 
+def _cut_recency(completed_at: Any, job_id: Any) -> tuple[str, str]:
+    """ONE total order shared by the live scan and the archived seed: the
+    (completedAt, jobId) string pair, compared lexicographically, max wins.
+    Two cuts completed at the same instant therefore never answer differently
+    because one of them was archived (a tie breaks by jobId, in both places)."""
+    return (str(completed_at or ""), str(job_id or ""))
+
+
 def _latest_page_cut(page_id: str, job_id: str, jobs: dict | None = None,
                      archived_cut: dict | None = None) -> dict | None:
     """This page's most recent delivered source cut (its manifest), or None.
 
+    Live candidates and the archived seed compete under the SAME total order
+    (``_cut_recency``): the max (completedAt, jobId) wins, so a tie on the
+    exact same completedAt breaks by jobId instead of by dict insertion order,
+    and the answer is the same whichever of the tied cuts was archived.
+
     ``archived_cut`` is the page's compact index entry for cuts already
     archived out of the store (``archiveIndex["latestSourceCut"][page_id]``,
-    folded by services/job_store_compaction.py). It carries the exact fields
-    this function's readers use and wins when it is newer than every live
-    candidate, so the seed survives compaction unchanged.
+    folded by services/job_store_compaction.py with the same order). It
+    carries the exact fields this function's readers use. An entry that is
+    not a dict is archive corruption, not "no seed":
+    ArchiveIndexUnreadable (the caller terminalizes the job, fail closed).
     """
     latest = None
+    latest_key: tuple[str, str] | None = None
     for other_id, other in (jobs if jobs is not None else _load_jobs()["jobs"]).items():
         if (other_id == job_id or other.get("pageId") != page_id or other.get("status") != "completed"
                 or other.get("sourceKind") != "dossier_source_dna" or not other.get("clips")):
             continue
-        if latest is None or str(other.get("completedAt") or "") > str(latest.get("completedAt") or ""):
-            latest = other
-    if (isinstance(archived_cut, dict)
-            and (latest is None or str(archived_cut.get("completedAt") or "") > str(latest.get("completedAt") or ""))):
-        return {"clipSpeed": archived_cut.get("clipSpeed"),
-                "clipCrop": archived_cut.get("clipCrop"),
-                "clipTransforms": archived_cut.get("clipTransforms")}
+        key = _cut_recency(other.get("completedAt"), other_id)
+        if latest is None or key > latest_key:
+            latest, latest_key = other, key
+    if archived_cut is not None:
+        if not isinstance(archived_cut, dict):
+            raise compaction.ArchiveIndexUnreadable(
+                f"latest_source_cut_not_a_dict type={type(archived_cut).__name__}")
+        if latest is None or _cut_recency(archived_cut.get("completedAt"),
+                                          archived_cut.get("jobId")) > latest_key:
+            return {"clipSpeed": archived_cut.get("clipSpeed"),
+                    "clipCrop": archived_cut.get("clipCrop"),
+                    "clipTransforms": archived_cut.get("clipTransforms")}
     return latest["clips"][-1] if latest else None
 
 

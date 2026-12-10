@@ -347,11 +347,16 @@ def read_archived_jobs(store_path: Path) -> ArchiveScan:
 
 
 def rebuild_wanted(index: dict[str, Any], fingerprint: dict[str, list[int]]) -> bool:
-    """True when a compaction pass would read the archives to rebuild per-clip
-    source evidence: the index lacks the record, or an unknown page was last
-    tried against different archive files (changed, or new) than ``fingerprint``."""
+    """True when a compaction pass would read the archives: the index lacks a
+    section's coverage entirely (latestSourceCut / clipFingerprints from before
+    this index carried them — unknown history that must be backfilled from the
+    archive records), the per-clip source record is missing, or an unknown page
+    was last tried against different archive files (changed, or new) than
+    ``fingerprint``."""
     if not index:
         return False
+    if "latestSourceCut" not in index or "clipFingerprints" not in index:
+        return True
     clips_by_page = index.get("sourceDnaClips")
     if not isinstance(clips_by_page, dict):
         return True
@@ -581,8 +586,9 @@ def extract_index_entries(job: dict[str, Any]) -> dict[str, Any]:
         if isinstance(last_clip, dict):
             entries["latestSourceCut"].append((page_id, {
                 "jobId": job.get("jobId"),
-                # The reader compares completedAt strings exactly like this
-                # ("" sorts earliest), so a job without one never wins.
+                # The reader ranks entries by (completedAt, jobId) exactly like
+                # _fold_latest_source_cuts ("" sorts earliest, so a job without
+                # a completedAt never wins; the tie breaks by jobId).
                 "completedAt": job.get("completedAt") or "",
                 "clipSpeed": last_clip.get("clipSpeed"),
                 "clipCrop": last_clip.get("clipCrop"),
@@ -670,6 +676,50 @@ def _key_id_for_engine(engine: Any) -> str | None:
     return PROVIDERS.get(engine, {}).get("key_id")
 
 
+def _latest_source_cut_key(entry: dict[str, Any]) -> tuple[str, str]:
+    """ONE total order for latestSourceCut entries, shared with the reader
+    (services/control_plane_job_media.py _cut_recency): (completedAt, jobId),
+    max wins. A tie on the exact same completedAt breaks by jobId, so the
+    folded answer never depends on fold order or on what is archived."""
+    return (str(entry.get("completedAt") or ""), str(entry.get("jobId") or ""))
+
+
+def _fold_latest_source_cuts(index: dict[str, Any], records: list[tuple[str, dict[str, Any]]]) -> None:
+    cuts_by_page = index.setdefault("latestSourceCut", {})
+    for (pid, entry) in records:
+        if not isinstance(pid, str):
+            continue
+        current = cuts_by_page.get(pid)
+        # The same total order the reader applies: (completedAt, jobId), max
+        # wins, so folding order cannot change the seed.
+        if current is None or _latest_source_cut_key(entry) > _latest_source_cut_key(current):
+            cuts_by_page[pid] = entry
+
+
+def _fold_clip_fingerprints(index: dict[str, Any], records: list[tuple[str, dict[str, Any]]]) -> None:
+    fingerprints_by_page = index.setdefault("clipFingerprints", {})
+    for (pid, entry) in records:
+        if not isinstance(pid, str):
+            continue
+        fingerprints_by_page.setdefault(pid, []).append(entry)
+
+
+def index_section(index: dict[str, Any], key: str) -> dict[str, Any]:
+    """A per-page section of the archive index a reader needs (latestSourceCut,
+    clipFingerprints). An index without the key was written before that
+    coverage existed: UNKNOWN archive history, never "nothing archived" —
+    ArchiveIndexUnreadable, so callers fail closed. An absent archiveIndex at
+    all (read_archive_index -> {}) is genuinely nothing-archived and never
+    reaches this helper."""
+    section = index.get(key)
+    if section is None:
+        raise ArchiveIndexUnreadable(f"index_section_missing key={key}")
+    if not isinstance(section, dict):
+        raise ArchiveIndexUnreadable(
+            f"index_section_not_a_dict key={key} type={type(section).__name__}")
+    return section
+
+
 def fold_into_index(index: dict[str, Any], job: dict[str, Any], *, entries: dict[str, Any] | None = None) -> None:
     """Fold one archived job's compact facts into ``index`` (mutates it)."""
     e = entries if entries is not None else extract_index_entries(job)
@@ -705,21 +755,8 @@ def fold_into_index(index: dict[str, Any], job: dict[str, Any], *, entries: dict
             continue
         fold_provider_attempt(index, key_id, engine, call_key, row)
 
-    cuts_by_page = index.setdefault("latestSourceCut", {})
-    for (pid, entry) in e["latestSourceCut"]:
-        if not isinstance(pid, str):
-            continue
-        current = cuts_by_page.get(pid)
-        # The same strictly-newer rule the reader applies; ties keep the first
-        # folded job, which is the first in the store's insertion order.
-        if current is None or str(entry.get("completedAt") or "") > str(current.get("completedAt") or ""):
-            cuts_by_page[pid] = entry
-
-    fingerprints_by_page = index.setdefault("clipFingerprints", {})
-    for (pid, entry) in e["clipFingerprints"]:
-        if not isinstance(pid, str):
-            continue
-        fingerprints_by_page.setdefault(pid, []).append(entry)
+    _fold_latest_source_cuts(index, e["latestSourceCut"])
+    _fold_clip_fingerprints(index, e["clipFingerprints"])
 
 
 # ── provider self-report carry-forward (per §42 + its Tides rulings) ─────
@@ -901,6 +938,32 @@ def compact_job_store(
                 not isinstance(row, dict) or "keys" not in row for row in entry
             ):
                 index["sourceDnaClips"][pid] = None
+        # An index written before latestSourceCut / clipFingerprints existed is
+        # UNKNOWN coverage for those seeds, never empty (readers refuse a
+        # missing section). Backfill both from the whole archived records —
+        # same extract/fold functions, same (completedAt, jobId) order, and
+        # the shared 30-day prune below bounds clipFingerprints — then save
+        # (the pass's index-changed check publishes it). Without the scan in
+        # hand the sections stay missing, so the refusal keeps protecting the
+        # seeds until a pass that actually read the archives fills them. An
+        # empty scan (no archive files) leaves both keys present and empty:
+        # known-empty, not unknown.
+        missing_sections = [
+            key for key in ("latestSourceCut", "clipFingerprints") if key not in index
+        ]
+        if missing_sections and archive_scan is not None:
+            for key in missing_sections:
+                index[key] = {}
+            for record in archive_scan.records:
+                try:
+                    entries = extract_index_entries(record)
+                except ValueError as error:
+                    log.warning(
+                        "ALERT-LABJOBSTORE compaction backfill skipped unreadable archived job %s: %s",
+                        record.get("jobId"), error)
+                    continue
+                _fold_latest_source_cuts(index, entries["latestSourceCut"])
+                _fold_clip_fingerprints(index, entries["clipFingerprints"])
         tried = index.setdefault("sourceDnaClipsTried", {})
         if archive_scan is not None:
             retry = [
