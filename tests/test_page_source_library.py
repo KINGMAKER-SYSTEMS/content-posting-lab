@@ -479,6 +479,54 @@ def test_a_compacted_job_without_cut_rows_keeps_its_page_from_recycling(lab, mon
     assert stopped.json() == {"detail": SOURCE_WINDOWS_EXHAUSTED}
 
 
+def test_a_bound_cut_archived_at_the_default_retention_still_blocks_its_window(lab, monkeypatch):
+    """At the default retention a 19-day-old bound cut is archived, and its window stays used."""
+    client, tmp_path, _ = lab
+    _shrink_bound_master(monkeypatch)
+    job_id = _exhaust_bound_master(client)
+    cp._update_job(job_id, completedAt="2026-11-21T12:00:00+00:00")
+    store = json.loads((tmp_path / "jobs.json").read_text())
+    compacted, archived = compaction.compact_job_store(  # default retention, no override
+        store, datetime(2026, 12, 10, tzinfo=timezone.utc),
+    )
+    assert job_id in [job["jobId"] for job in archived]
+    assert job_id not in compacted["jobs"]
+    (tmp_path / "jobs.json").write_text(json.dumps(compacted))
+
+    assert _max_quantity(client) == 0
+    stopped = client.post(
+        "/api/control-plane/v1/jobs", json=job_body(1), headers=headers("archived-bound-cut"),
+    )
+    assert stopped.status_code == 409
+    assert stopped.json() == {"detail": SOURCE_WINDOWS_EXHAUSTED}
+
+
+def test_an_archived_history_body_still_keeps_its_span_out_of_new_cuts(lab, monkeypatch, registry):
+    """A library master's 10.0-17.0 s body, archived at the default retention, is never cut again."""
+    client, tmp_path, _ = lab
+    _shrink_bound_master(monkeypatch)
+    _exhaust_bound_master(client)
+    _register_sibling_library(registry, "pov-dirt-bike-fixture-v2", PAGE_ID, LIBRARY_SHA, 30_000)
+    _record_history_master(tmp_path / "jobs.json", LIBRARY_SHA, 30_000)  # 10-17 s, with its row
+    store = json.loads((tmp_path / "jobs.json").read_text())
+    compacted, archived = compaction.compact_job_store(  # default retention, no override
+        store, datetime(2026, 12, 10, tzinfo=timezone.utc),
+    )
+    assert "history-job" in [job["jobId"] for job in archived]
+    (tmp_path / "jobs.json").write_text(json.dumps(compacted))
+
+    store = cp._load_jobs()
+    assert "history-job" not in store["jobs"]
+    pooled = library_recipe(cp._dossier_source_recipe(publication()), store)
+    assert pooled is not None
+    served, history = cp._source_dna_cut_ledger(store, pooled, publication()["recipeVersion"])
+    plan = plan_source_cuts(pooled, 10, served, history=history)
+    assert plan, "unused spans remain on both sides of the earlier body"
+    for cut in plan:
+        assert cut.master.sha256 == LIBRARY_SHA
+        assert cut.start_ms + cut.duration_ms <= 10_000 or cut.start_ms >= 17_000
+
+
 def _compact_history(tmp_path, store) -> list[str]:
     """Archive every 2026-11 job in ``store`` (not today's bound cut) and persist it."""
     compacted, archived = compaction.compact_job_store(
