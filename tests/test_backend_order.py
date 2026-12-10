@@ -586,6 +586,28 @@ def test_shipped_order_file_is_valid_and_local_first(monkeypatch):
     assert backend_order.config()["vision"]["authority"] == "hint"
 
 
+def test_generate_path_status_reports_effective_default_and_fallback(monkeypatch):
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
+    monkeypatch.setitem(base.API_KEYS, "comfyui", "http://comfy.test")
+
+    assert backend_order.generate_path_status() == {
+        "default_engine": "comfyui",
+        "replicate_fallback_enabled": True,
+    }
+
+    monkeypatch.setitem(base.API_KEYS, "comfyui", None)
+    assert backend_order.generate_path_status() == {
+        "default_engine": "replicate",
+        "replicate_fallback_enabled": True,
+    }
+
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "off")
+    assert backend_order.generate_path_status() == {
+        "default_engine": "replicate",
+        "replicate_fallback_enabled": False,
+    }
+
+
 def _order_file(tmp_path, monkeypatch, **overrides):
     data = json.loads(backend_order.DEFAULT_PATH.read_text())
     data.update(overrides)

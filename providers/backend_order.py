@@ -106,6 +106,41 @@ def studio_first(provider: str) -> bool:
     return len(chain) > 1 and (PROVIDERS.get(chain[0]) or {}).get("billing") == "local"
 
 
+def generate_path_status() -> dict[str, Any]:
+    """Describe the effective default and paid fallback for video Generate."""
+    from . import PROVIDERS
+    from .base import API_KEYS
+
+    cfg = config()
+    local_engines = {
+        backend
+        for _, chain in (cfg or {}).get("chains", [])
+        for backend in chain
+        if (PROVIDERS.get(backend) or {}).get("billing") == "local"
+    }
+    local_first = bool(
+        cfg
+        and (API_KEYS.get("comfyui") or "").strip()
+        and any(
+            chain
+            and (PROVIDERS.get(chain[0]) or {}).get("billing") == "local"
+            for _, chain in cfg.get("chains", [])
+        )
+    )
+    return {
+        "default_engine": "comfyui" if local_first else "replicate",
+        "replicate_fallback_enabled": bool(
+            cfg
+            and cfg["local"]["paid_fallback"]
+            and local_engines
+            and any(
+                len(chain) > 1 and chain[-1] == "wan-t2v"
+                for _, chain in cfg.get("chains", [])
+            )
+        ),
+    }
+
+
 class JobStopped(RuntimeError):
     """The job was stopped while it waited; no later backend is tried."""
 
