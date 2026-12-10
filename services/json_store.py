@@ -28,20 +28,35 @@ except ImportError:  # the wheel missing must never stop saves or reads: stdlib 
     orjson = None
 
 def _has_non_finite_float(data: Any) -> bool:
-    """True when ``data`` holds NaN or +-Infinity anywhere (iterative walk,
+    """True when ``data`` holds NaN or +-Infinity anywhere, including inside
+    dict/list/tuple subclasses, which orjson also writes (iterative walk,
     ~0.3 s on the 114 MB job store)."""
     stack = [data]
     isfinite = math.isfinite
     while stack:
         item = stack.pop()
-        kind = type(item)
-        if kind is dict:
+        if isinstance(item, dict):
             stack.extend(item.values())
-        elif kind is list or kind is tuple:
+        elif isinstance(item, (list, tuple)):
             stack.extend(item)
-        elif kind is float and not isfinite(item):
+        elif isinstance(item, float) and not isfinite(item):
             return True
     return False
+
+
+class _NonFiniteFromDefault(TypeError):
+    """A ``default`` result held NaN/Infinity: take the stdlib line."""
+
+
+def _checked_default(default: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    # orjson encodes what ``default`` returns without the pre-scan having seen
+    # it; a non-finite float there must not become null either.
+    def wrapped(value: Any) -> Any:
+        out = default(value)
+        if _has_non_finite_float(out):
+            raise _NonFiniteFromDefault("non-finite float from default")
+        return out
+    return wrapped
 
 
 def _encode(data: Any, default: Callable[[Any], Any] | None) -> bytes:
@@ -61,7 +76,7 @@ def _encode(data: Any, default: Callable[[Any], Any] | None) -> bytes:
         try:
             return orjson.dumps(
                 data,
-                default=default,
+                default=_checked_default(default) if default is not None else None,
                 option=orjson.OPT_PASSTHROUGH_DATETIME | orjson.OPT_PASSTHROUGH_DATACLASS,
             )
         except TypeError:

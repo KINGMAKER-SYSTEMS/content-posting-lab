@@ -138,3 +138,34 @@ def test_saves_and_reads_work_without_orjson(tmp_path, monkeypatch):
     atomic_save(p, _sample_payload())
     assert p.read_bytes() == _stdlib_bytes(_sample_payload())
     assert load_mapping(p, missing=lambda: {}) == _sample_payload()
+
+
+def test_nan_inside_dict_and_list_subclasses_and_tuples_keeps_stdlib_bytes(tmp_path):
+    """orjson writes dict/list subclasses and tuples too; a NaN inside one must
+    not turn into null."""
+    import collections
+
+    class Row(list):
+        pass
+
+    p = tmp_path / "jobs.json"
+    for store in ({"jobs": collections.OrderedDict(a=float("nan"))},
+                  {"jobs": Row([1.0, float("inf")])},
+                  {"jobs": (0.5, -float("inf"))}):
+        atomic_save(p, store)
+        assert p.read_bytes() == _stdlib_bytes(store)
+
+
+def test_nan_returned_by_default_keeps_stdlib_bytes(tmp_path):
+    """A value ``default`` turns into something holding NaN is encoded by the
+    stdlib line, not written as null by orjson."""
+    from datetime import datetime, timezone
+
+    def default(value):
+        return {"at": value.isoformat(), "score": float("nan")}
+
+    p = tmp_path / "jobs.json"
+    store = {"when": datetime(2026, 12, 10, tzinfo=timezone.utc)}
+    atomic_save(p, store, default=default)
+    assert p.read_bytes() == json.dumps(store, ensure_ascii=False, default=default,
+                                        separators=(",", ":")).encode("utf-8")
