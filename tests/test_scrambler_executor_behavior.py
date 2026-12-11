@@ -1044,8 +1044,7 @@ def test_off_enqueue_serialization_matches_base_golden(lab, tmp_path, monkeypatc
         assert captured[phase].pop("insertSeq") == 1
 
     # Later formats, including the three Good Boy formats and the pool-only
-    # artist-carousel, the POV - Seasonal local-h3-vertical option, and the
-    # truck-scenic re-pin to its own catalog (opt-in local-h3), changed
+    # artist-carousel, and the POV - Seasonal local-h3-vertical option, changed
     # the shared registry. The current capture changes only
     # these two stored registry hashes. The fixture page's executor,
     # contract, profile and request hashes remain byte-identical to BASE.
@@ -1056,7 +1055,7 @@ def test_off_enqueue_serialization_matches_base_golden(lab, tmp_path, monkeypatc
             "4c8de21caa2e3fefbfc6b2ba659a3e029321e576ef0291f9213497043a4f31ed"
         )
         golden[phase]["engineRegistryHash"] = (
-            "e398352be1108096c781ee93dec4ddbe675d2773cebed0e67cc89195b96c25ae"
+            "e1895a3e8669a2a2f9d87dcfc8bae74d986ead53e32da239995f6cb8b66171fb"
         )
     assert captured == golden
 

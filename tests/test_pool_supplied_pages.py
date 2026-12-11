@@ -33,11 +33,8 @@ LISTED_PAGE = "acct:chemically-lit"
 UNLISTED_TRUCK = "acct:truck-page"
 
 # The truck selection is scoped to its own format and should not drift when
-# other formats are added to the global catalog. Re-pinned when truck-scenic
-# moved to its own catalog with an opt-in local-h3 option: only its executor
-# and format-contract versions moved (with the previous two versions the
-# selection still hashes to the previous pin, sha256:2b853d46...c442).
-BASE_TRUCK_SELECTION_VERSION = "sha256:b029a9c984abea5e7b7b6fc35bf3cee8c262af47e661efd37a7f84773616fb22"
+# other formats are added to the global catalog.
+BASE_TRUCK_SELECTION_VERSION = "sha256:2b853d4639dc71241435790429d1cfd1b8508c311ec447bcfab4254d9275c442"
 
 
 @pytest.fixture(autouse=True)

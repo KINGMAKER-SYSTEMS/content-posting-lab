@@ -184,8 +184,7 @@ def test_registered_dossier_is_advertised_and_queues_new_media_only(lab):
     assert stored["engineProfileHash"].startswith("sha256:")
     assert stored["materialSource"] == "generated_video"
     assert stored["assetType"] == "video/mp4"
-    # truck-scenic's own catalog (recipes/generation/truck_scenic.v1.json).
-    assert stored["promptCatalogHash"] == "51433b2ad1b4a9ff605a64d86a4774d1de7ed508cd49ca50bbd28faed652e9b6"
+    assert stored["promptCatalogHash"] == "e7c2a13a818da636bb32ea3027cd3d2be1a88fd8c9c74e87cf67206f3188ceff"
     assert len(stored["promptPlan"]) == 1
     assert set(stored["promptPlan"][0]) == {"combinationId", "promptHash"}
 

@@ -248,41 +248,27 @@ def test_silhouette_stills_do_not_reversion_unrelated_prompt_families():
     assert still["families"]["silhouette"]["method"] == "t2i"
     assert still["families"]["silhouette"]["provider"] == "flux-image"
     profiles, _ = load_engine_registry()
-    assert profiles["coffee-tok"].executor_version == f"sha256:{shared_hash}"
+    for slug in ("coffee-tok", "truck-scenic"):
+        assert profiles[slug].executor_version == f"sha256:{shared_hash}"
     assert profiles["silhouette-truck"].executor_version == f"sha256:{still_hash}"
-    # truck-scenic moved to its own catalog (truck_scenic.v1.json).
-    _, truck_hash = load_prompt_catalog("truck-scenic")
-    assert profiles["truck-scenic"].executor_version == f"sha256:{truck_hash}"
 
 
-def test_truck_scenic_is_pinned_to_its_own_catalog_without_reversioning_others():
-    from services.control_plane_generation import CATALOG_PATH, load_prompt_catalog
+def test_truck_scenic_local_engine_overlay_adds_one_provider_without_reversioning():
+    from services.control_plane_generation import load_prompt_catalog
 
-    contracts, _ = load_format_contracts()
-    profiles, _ = load_engine_registry()
     shared, shared_hash = load_prompt_catalog()
     truck, truck_hash = load_prompt_catalog("truck-scenic")
-    truck_file = CATALOG_PATH.with_name("truck_scenic.v1.json")
-    assert truck_hash == hashlib.sha256(truck_file.read_bytes()).hexdigest()
-    assert truck_hash != shared_hash
-    assert contracts["truck-scenic"].creative_authority == CreativeAuthority(
-        "prompt_family", "truck", f"sha256:{truck_hash}",
-    )
-    profile = profiles["truck-scenic"]
-    assert (profile.executor_kind, profile.executor_id, profile.executor_version) == (
-        "prompt_family", "truck", f"sha256:{truck_hash}",
-    )
-    assert profile.format_contract_version == f"sha256:{contracts['truck-scenic'].contract_hash}"
-    # Loading truck-scenic changes nothing outside its own entries, and only
-    # truck-scenic's catalog lists the local engine.
-    own = {"formats": {"truck-scenic"}, "families": {"truck"}, "providers": {"hailuo", "local-h3"}}
-    for field, names in own.items():
-        assert set(truck[field]) == set(shared[field]) | names, field
-        for key, value in shared[field].items():
-            if key not in names:
-                assert truck[field][key] == value, (field, key)
+    # truck-scenic stays pinned to the shared catalog, so saved Dossier
+    # selections keep their versions; the overlay only adds local-h3.
+    assert truck_hash == shared_hash
     assert "local-h3" not in shared["providers"]
+    assert set(truck["providers"]) == set(shared["providers"]) | {"local-h3"}
+    for field in ("formats", "families"):
+        assert truck[field] == shared[field], field
+    for key, value in shared["providers"].items():
+        assert truck["providers"][key] == value, key
     assert truck["families"]["truck"]["provider"] == "hailuo"
+    assert truck["providers"]["local-h3"]["cost_per_gen_usd"] == 0
 
 
 def test_failed_legacy_archives_are_not_registered_recipes():

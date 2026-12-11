@@ -86,7 +86,7 @@ def test_truck_recipe_resolves_from_the_master_pages_engine_and_server_owned_pro
     assert recipe.provider_model == "minimax/hailuo-2.3"
     assert recipe.engine == "hailuo"
     # truck-scenic's own catalog (recipes/generation/truck_scenic.v1.json).
-    assert recipe.prompt_catalog_hash == "51433b2ad1b4a9ff605a64d86a4774d1de7ed508cd49ca50bbd28faed652e9b6"
+    assert recipe.prompt_catalog_hash == "e7c2a13a818da636bb32ea3027cd3d2be1a88fd8c9c74e87cf67206f3188ceff"
     assert recipe.family["extra"]["crop_mode"] == "both"
     assert recipe.clips_per_generation == 5
     assert recipe.planned_provider_calls(1) == 1
