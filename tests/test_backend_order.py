@@ -586,7 +586,7 @@ def test_shipped_order_file_is_valid_and_local_first(monkeypatch):
     assert backend_order.config()["vision"]["authority"] == "hint"
 
 
-def test_generate_path_status_reports_effective_default_and_fallback(monkeypatch):
+def test_generate_path_status_reports_effective_default_and_fallback(tmp_path, monkeypatch):
     monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
     monkeypatch.setitem(base.API_KEYS, "comfyui", "http://comfy.test")
 
@@ -596,15 +596,33 @@ def test_generate_path_status_reports_effective_default_and_fallback(monkeypatch
         "comfyui_available": False,
     }
 
+    _order_file(tmp_path, monkeypatch, local={"paid_fallback": False})
+    assert backend_order.generate_path_status() == {
+        "default_engine": "comfyui",
+        "replicate_fallback_enabled": False,
+        "comfyui_available": False,
+    }
+
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
     monkeypatch.setitem(base.API_KEYS, "comfyui", None)
     assert backend_order.generate_path_status() == {
         "default_engine": "replicate",
-        "replicate_fallback_enabled": True,
+        "replicate_fallback_enabled": False,
         "comfyui_available": False,
     }
 
     monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "off")
     monkeypatch.setitem(base.API_KEYS, "comfyui", "http://comfy.test")
+    assert backend_order.generate_path_status() == {
+        "default_engine": "replicate",
+        "replicate_fallback_enabled": False,
+        "comfyui_available": False,
+    }
+
+    path = tmp_path / "malformed.json"
+    path.write_text("{invalid json")
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", str(path))
+    assert backend_order.config() is None
     assert backend_order.generate_path_status() == {
         "default_engine": "replicate",
         "replicate_fallback_enabled": False,
@@ -618,8 +636,11 @@ def test_generate_path_without_target_agrees_with_studio_first(monkeypatch, targ
     monkeypatch.setitem(base.API_KEYS, "comfyui", target)
     backend_order._mark("local-wan-t2v", True, "ok")
 
-    assert backend_order.generate_path_status()["default_engine"] == "replicate"
-    assert backend_order.generate_path_status()["comfyui_available"] is False
+    assert backend_order.generate_path_status() == {
+        "default_engine": "replicate",
+        "replicate_fallback_enabled": False,
+        "comfyui_available": False,
+    }
     assert backend_order.studio_first("wan-t2v") is False
 
 
@@ -673,20 +694,30 @@ def test_generate_path_default_engine_follows_the_default_provider_chain(tmp_pat
         "video-i2v": [["local-wan-i2v", "wan-i2v-fast"]],
     })
     assert backend_order.chain_for("wan-t2v") == ("wan-t2v",)
-    status = backend_order.generate_path_status()
-    assert status["default_engine"] == "replicate"
-    assert status["replicate_fallback_enabled"] is True
+    assert backend_order.generate_path_status() == {
+        "default_engine": "replicate",
+        "replicate_fallback_enabled": False,
+        "comfyui_available": False,
+    }
 
     _order_file(tmp_path, monkeypatch, chains={
         "video-t2v": [["local-wan-t2v", "wan-t2v"]],
     })
-    assert backend_order.generate_path_status()["default_engine"] == "comfyui"
+    assert backend_order.generate_path_status() == {
+        "default_engine": "comfyui",
+        "replicate_fallback_enabled": True,
+        "comfyui_available": False,
+    }
 
     _order_file(tmp_path, monkeypatch, chains={
         "video-t2v": [["wan-t2v"]],
         "video-i2v": [["local-wan-i2v", "wan-i2v-fast"]],
     })
-    assert backend_order.generate_path_status()["default_engine"] == "replicate"
+    assert backend_order.generate_path_status() == {
+        "default_engine": "replicate",
+        "replicate_fallback_enabled": False,
+        "comfyui_available": False,
+    }
 
 
 def test_generate_route_default_is_the_provider_health_reports(sync_client):
@@ -698,20 +729,24 @@ def test_generate_route_default_is_the_provider_health_reports(sync_client):
     assert provider["default"] == backend_order.DEFAULT_GENERATE_PROVIDER == "wan-t2v"
 
 
-def test_generate_path_fallback_follows_any_local_to_replicate_chain(tmp_path, monkeypatch):
+def test_generate_path_fallback_follows_default_local_to_replicate_chain(tmp_path, monkeypatch):
     monkeypatch.setitem(base.API_KEYS, "comfyui", "http://comfy.test")
     cases = [
-        ({"video-i2v": [["local-wan-i2v", "wan-i2v-fast"]]}, True, True),
-        ({"video-i2v": [["local-h3-vertical", "h3-highspeed"]]}, True, True),
-        ({"video-i2v": [["local-wan-i2v", "wan-i2v-fast"]]}, False, False),
-        ({"video-i2v": [["local-wan-i2v"]], "still": [["flux-image"]]}, True, False),
-        ({"still": [["flux-image"]]}, True, False),
+        ({"video-t2v": [["local-wan-t2v", "wan-t2v"]]}, True, "comfyui", True),
+        ({"video-t2v": [["local-h3-vertical", "wan-t2v"]]}, True, "comfyui", True),
+        ({"video-t2v": [["local-wan-t2v", "wan-t2v"]]}, False, "comfyui", False),
+        ({"video-t2v": [["wan-t2v"]]}, True, "replicate", False),
+        ({"still": [["flux-image"]]}, True, "replicate", False),
     ]
-    for chains, paid_fallback, expected in cases:
+    for chains, paid_fallback, engine, fallback in cases:
         local = {**json.loads(backend_order.DEFAULT_PATH.read_text())["local"],
                  "paid_fallback": paid_fallback}
         _order_file(tmp_path, monkeypatch, chains=chains, local=local)
-        assert backend_order.generate_path_status()["replicate_fallback_enabled"] is expected, chains
+        assert backend_order.generate_path_status() == {
+            "default_engine": engine,
+            "replicate_fallback_enabled": fallback,
+            "comfyui_available": False,
+        }, chains
 
 
 def _order_file(tmp_path, monkeypatch, **overrides):

@@ -29,7 +29,7 @@ have this exact shape (other health fields are omitted here):
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `default_engine` | `"comfyui"` or `"replicate"` | Configured default for `POST /api/video/generate` when the `provider` form field is omitted; that request asks for `wan-t2v`. ComfyUI requires ordering on, a configured local target, and a local-first chain for that default provider. |
-| `replicate_fallback_enabled` | boolean | Whether the effective backend-order configuration permits a local-to-Replicate fallback under `local.paid_fallback`. This is permission, not proof that a fallback occurred or that the default request is free. |
+| `replicate_fallback_enabled` | boolean | Whether the default provider's chain permits a local-to-Replicate fallback under `local.paid_fallback`, with ordering on and a configured local target. This is permission, not proof that a fallback occurred or that the default request is free. |
 | `comfyui_available` | boolean | Coarse availability of the configured local default. For a URL, reuses the default local engine's last backend-order state mark; an unprobed URL is `false`. For the worker queue, uses in-memory `worker_ready(max_queue)`. Also `false` when there is no configured local default. |
 
 Read `default_engine` and `comfyui_available` together as three states:
@@ -40,11 +40,11 @@ available. The URL mark can be stale; this signal is not a capacity guarantee.
 Read `default_engine` and `replicate_fallback_enabled` together separately.
 `comfyui` + `true` configures a local default with a
 permitted paid fallback. `comfyui` + `false` configures a local default whose
-chain cannot fall back to paid generation. `replicate` + `true` means the
-default **is the paid Replicate call**, not that this request has a fallback
-from another engine. With ordering off, `replicate` + `false` also means a
-direct paid default: disabling backend ordering does not disable hosted
-generation.
+chain cannot fall back to Replicate. `replicate` + `false` means a direct
+paid default, including when ordering is off, the local target is unset, or
+the default provider has a hosted-only chain. Disabling backend ordering does
+not disable hosted generation. Other providers' chains do not affect these
+two fields.
 
 The default and fallback fields are a pure configuration read of
 `CONTENT_LAB_BACKEND_ORDER`, the selected order file
@@ -140,13 +140,13 @@ This example assumes an available worker or a URL engine last marked up.
 ### Ordering on without a local target
 
 With the shipped file enabled but neither `COMFYUI_URL` nor `LOCAL_WORKER_KEY`
-set, the default is paid even though the order file permits Replicate fallback.
+set, the default goes directly to the paid provider and has no local fallback path.
 
 ```json
 {
   "generate_path": {
     "default_engine": "replicate",
-    "replicate_fallback_enabled": true,
+    "replicate_fallback_enabled": false,
     "comfyui_available": false
   }
 }

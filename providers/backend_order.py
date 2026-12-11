@@ -112,18 +112,17 @@ def studio_first(provider: str) -> bool:
     return len(chain) > 1 and (PROVIDERS.get(chain[0]) or {}).get("billing") == "local"
 
 
-def _falls_back_to_replicate(cfg: dict) -> bool:
-    """Does any configured chain step from a local engine to a Replicate one?"""
+def _falls_back_to_replicate(chain: tuple[str, ...]) -> bool:
+    """Does this chain step from a local engine to a Replicate one?"""
     from . import PROVIDERS, replicate
 
-    for _kind, chain in cfg.get("chains", []):
-        seen_local = False
-        for backend in chain:
-            info = PROVIDERS.get(backend) or {}
-            if info.get("billing") == "local":
-                seen_local = True
-            elif seen_local and info.get("module") is replicate:
-                return True
+    seen_local = False
+    for backend in chain:
+        info = PROVIDERS.get(backend) or {}
+        if info.get("billing") == "local":
+            seen_local = True
+        elif seen_local and info.get("module") is replicate:
+            return True
     return False
 
 
@@ -140,8 +139,8 @@ def generate_path_status() -> dict[str, Any]:
     ``DEFAULT_GENERATE_PROVIDER``. It is ``comfyui`` only when that chain
     starts on a local engine and a ComfyUI target is configured. A local-first
     chain for a different provider leaves default requests on the hosted
-    provider. ``replicate_fallback_enabled`` stays a property of the whole
-    order file: paid fallback is on, and some chain steps from local to
+    provider. ``replicate_fallback_enabled`` is true only when that local
+    default permits paid fallback and its chain steps from local to
     Replicate. ``comfyui_available`` is a coarse, probe-free signal for the
     local default: worker readiness in memory, or the last URL engine mark.
     An unprobed URL reports false; configuration alone never promises capacity.
@@ -152,7 +151,7 @@ def generate_path_status() -> dict[str, Any]:
     chain = chain_for(DEFAULT_GENERATE_PROVIDER)
     first = PROVIDERS.get(chain[0]) or {}
     target = _comfyui_target()
-    local_default = bool(target and first.get("billing") == "local")
+    local_default = bool(cfg and target and first.get("billing") == "local")
     available = False
     if local_default:
         if target == comfyui.WORKER_QUEUE:
@@ -165,7 +164,7 @@ def generate_path_status() -> dict[str, Any]:
         "default_engine": "comfyui" if local_default else "replicate",
         "comfyui_available": available,
         "replicate_fallback_enabled": bool(
-            cfg and cfg["local"]["paid_fallback"] and _falls_back_to_replicate(cfg)
+            local_default and cfg["local"]["paid_fallback"] and _falls_back_to_replicate(chain)
         ),
     }
 
