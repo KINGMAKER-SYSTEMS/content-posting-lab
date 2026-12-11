@@ -122,7 +122,7 @@ REASONS: dict[str, tuple[str, bool, str]] = {
     ),
     PROMPT_INVENTORY_EXHAUSTED: (
         "generated", False,
-        "Every fresh prompt combination is in flight; clears when those jobs finish.",
+        "The recipe is out of unused prompts; add new prompt variations to refill it.",
     ),
     LIBRARY_LOAD_FAILED: (
         "library", False,

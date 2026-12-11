@@ -158,7 +158,8 @@ def test_christmas_dossier_routes_to_native_vertical_generation_without_a_source
     assert recipe.provider_model == "minimax/h3-highspeed"
     assert recipe.provider_config["cost_per_gen_usd"] == 0.24
     assert per_gen_cost_usd(recipe.engine, 8, resolution="768p") == 0.24
-    assert prompt_combination_space(recipe) == 320
+    assert prompt_combination_space(recipe) == 740
+    assert len(recipe.family["slots"]["scene"]) == 37
     prompt, _ = compose_prompt(recipe, "christmas-test", 0)
     options = new_generation_options(recipe)
     assert "crop_mode" not in options
@@ -167,6 +168,17 @@ def test_christmas_dossier_routes_to_native_vertical_generation_without_a_source
         "prompt": prompt, "ratio": "9:16", "duration": 8,
     }
     assert PROVIDERS[recipe.engine]["strip_audio"] is True
+
+
+def test_christmas_prompt_bank_extends_the_original_scenes_without_repeats():
+    catalog, _ = load_prompt_catalog("pov-seasonal")
+    family = catalog["families"]["christmas-pov"]
+    scenes = family["slots"]["scene"]
+    assert len(scenes) == 37
+    assert len(set(scenes)) == len(scenes)
+    assert all("One unbroken eight-second portrait" in scene for scene in scenes)
+    assert "Walk down a snow-dusted cobblestone lane at deep blue hour." in scenes[0]
+    assert "covered timber arcade beside a snowy Christmas market" in scenes[17]
 
 
 def _christmas_local_publication():

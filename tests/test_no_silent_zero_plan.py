@@ -107,6 +107,14 @@ SWEEP = {
 }
 
 
+def test_prompt_inventory_exhaustion_reason_tells_supply_to_add_prompts():
+    family, terminal, remedy = reasons.reason_for(reasons.PROMPT_INVENTORY_EXHAUSTED)
+    assert family == "generated"
+    assert terminal is False
+    assert "out of unused prompts" in remedy
+    assert "add new prompt variations" in remedy
+
+
 def _commissioned_profiles():
     profiles, _ = load_engine_registry()
     return {slug: p for slug, p in profiles.items() if p.execution_status == "commissioned"}
