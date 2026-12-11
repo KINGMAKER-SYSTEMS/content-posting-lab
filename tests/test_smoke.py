@@ -16,6 +16,15 @@ async def test_app_startup(sync_client):
 def test_public_health_exposes_generate_path_status(sync_client, monkeypatch):
     import app as app_module
 
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "off")
+    response = sync_client.get("/api/health")
+
+    assert response.status_code == 200
+    assert response.json()["generate_path"] == {
+        "default_engine": "replicate",
+        "replicate_fallback_enabled": False,
+    }
+
     monkeypatch.setattr(
         app_module.backend_order,
         "generate_path_status",
