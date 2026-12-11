@@ -107,12 +107,18 @@ SWEEP = {
 }
 
 
-def test_prompt_inventory_exhaustion_reason_tells_supply_to_add_prompts():
+def test_prompt_inventory_exhaustion_reason_clears_when_active_jobs_finish():
+    """A full reservation is temporary capacity, not a used-up prompt bank.
+
+    The same code covers every generated format. Completed prompts stay
+    eligible, so the remedy must not tell operators to edit the catalog.
+    """
     family, terminal, remedy = reasons.reason_for(reasons.PROMPT_INVENTORY_EXHAUSTED)
-    assert family == "generated"
-    assert terminal is False
-    assert "out of unused prompts" in remedy
-    assert "add new prompt variations" in remedy
+    assert (family, terminal, remedy) == (
+        "generated",
+        False,
+        "Every fresh prompt combination is in flight; clears when those jobs finish.",
+    )
 
 
 def _commissioned_profiles():

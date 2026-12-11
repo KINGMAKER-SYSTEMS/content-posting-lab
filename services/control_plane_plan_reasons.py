@@ -120,9 +120,12 @@ REASONS: dict[str, tuple[str, bool, str]] = {
         "slideshow", False,
         "Restore the pinned base photos (exact bytes) to the page library.",
     ),
+    # Queued and running jobs reserve combinations only until they finish.
+    # Completed prompts stay eligible, on every generated format, so this is
+    # temporary capacity rather than a request to edit the prompt catalog.
     PROMPT_INVENTORY_EXHAUSTED: (
         "generated", False,
-        "The recipe is out of unused prompts; add new prompt variations to refill it.",
+        "Every fresh prompt combination is in flight; clears when those jobs finish.",
     ),
     LIBRARY_LOAD_FAILED: (
         "library", False,

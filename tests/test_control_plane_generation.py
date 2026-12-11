@@ -178,7 +178,7 @@ def test_christmas_prompt_bank_extends_the_original_scenes_without_repeats():
     assert len(set(scenes)) == len(scenes)
     assert all("One unbroken eight-second portrait" in scene for scene in scenes)
     assert "Walk down a snow-dusted cobblestone lane at deep blue hour." in scenes[0]
-    assert "covered timber arcade beside a snowy Christmas market" in scenes[17]
+    assert "covered timber arcade beside a snowy Christmas market" in scenes[16]
 
 
 def _christmas_local_publication():
