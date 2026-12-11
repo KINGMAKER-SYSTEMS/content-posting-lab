@@ -28,13 +28,13 @@ section of `CLAUDE.md`.
 **Test.** Run the narrowest file that covers your change, for example
 `pytest -q tests/test_<area>.py`. The "Verification" section below lists the
 focused commands per area. CI runs the ordinary offline backend suite through
-`python tools/ci_gate.py` and runs the capability performance file separately
-in two steps: first without latency enforcement, blocking, so its memory,
-write-rate and single-flight checks can still fail CI; then its latency
-tests with `LAB_PERF_LATENCY=1`, which are advisory (report-only, with a
-`::warning::` annotation) on GitHub-hosted runners until #539 moves them
-onto our own runners. The backend check requires only the ordinary backend
-suite to pass. For a
+`python tools/ci_gate.py` on every PR and push to main. The capability
+performance file runs separately, nightly and on manual dispatch
+(`.github/workflows/capabilities-performance.yml`), with `LAB_PERF_LATENCY=1`
+in one continue-on-error step, so all of it is advisory (report-only, with a
+`::warning::` annotation) on GitHub-hosted runners until #539 moves it onto
+our own runners. Run it by hand on a PR that touches the capability snapshot.
+The backend check requires only the ordinary backend suite to pass. For a
 PR that only changes `.github/`, CI skips ordinary backend pytest. Run suites
 through CI on the shared machine. Frontend: `npm run test` in `frontend/`. Add
 `npm run build` before `tests/test_no_shipped_default_password.py`.

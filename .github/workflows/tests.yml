@@ -65,54 +65,16 @@ jobs:
           path: failed-tests.txt
           if-no-files-found: ignore
 
-  capabilities-performance:
-    name: capabilities performance
-    # Use a separate public-repo VM for the timing assertions, without xdist.
-    # PR workflows cannot call the private runner picker.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Install Python deps
-        run: |
-          lab_venv=$(mktemp -d "$RUNNER_TEMP/lab-ci.XXXXXX")
-          python -m venv "$lab_venv"
-          "$lab_venv/bin/python" -m pip install -q uv
-          "$lab_venv/bin/uv" pip install --python "$lab_venv/bin/python" -r requirements.txt pytest pytest-asyncio pytest-xdist pytest-timeout
-          echo "$lab_venv/bin" >> "$GITHUB_PATH"
-      - name: Gate capability latency under concurrent writes
-        id: latency
-        # Advisory on GitHub-hosted runners until #539 moves this job onto our
-        # own runners: the 2-vCPU hosted VM is too noisy for the p95 bar.
-        continue-on-error: true
-        env:
-          LAB_PERF_LATENCY: "1"
-          LAB_PERF_REPORT_PATH: ${{ runner.temp }}/lab_capsnap_perf_report.json
-        run: python -m pytest -q tests/test_capability_job_snapshot_perf.py
-      - name: Warn when the latency bar was missed
-        if: ${{ steps.latency.outcome == 'failure' }}
-        run: |
-          echo "::warning title=capability latency::Capability latency bar missed on a GitHub-hosted runner (advisory until issue 539). See the capability-performance artifact."
-      - name: Upload capability performance measurements
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: capability-performance
-          path: ${{ runner.temp }}/lab_capsnap_perf_report.json
-          if-no-files-found: ignore
-
   backend:
     name: backend (pytest, regressions only)
-    needs: [backend-suite, capabilities-performance]
+    # The capability performance check is advisory and now runs nightly in
+    # capabilities-performance.yml, so this gate needs only the backend suite.
+    needs: [backend-suite]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require the backend suite
-        # The capability latency job is advisory on hosted runners until #539.
         env:
           BACKEND_RESULT: ${{ needs.backend-suite.result }}
         run: test "$BACKEND_RESULT" = success
