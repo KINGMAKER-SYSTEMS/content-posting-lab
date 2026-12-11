@@ -8,22 +8,20 @@ side; this module fixes the FILE side.
 Design (see zcode/lab-jobstore-compaction-criteria.md, K1-K8):
 
 * Only terminal jobs (completed/failed/cancelled) older than ``retention_days``
-  are archived. ``retention_days`` (30) covers every K1 reader's stated minimum
-  window with margin (re-inventoried 2026-12-10, see K1-READERS.md): the Worker
-  polls status then downloads artifacts soon after terminal (no long poll), and
-  the §42 provider self-report needs >=8 days of attempt rows. The two readers
-  with a window longer than 10 days — the TRIAL similarity gate's 30-day
-  fingerprint window and the "never the same look twice" most-recent-cut seed —
-  now also read their compact facts from ``archiveIndex``
+  are archived. ``DEFAULT_RETENTION_DAYS`` is 10 (build 3, 2026-12-10): every
+  K1 reader's stated minimum window is covered (re-inventoried 2026-12-10, see
+  K1-READERS.md): the Worker polls status then downloads artifacts soon after
+  terminal (no long poll), and the §42 provider self-report needs >=8 days of
+  attempt rows. The two readers with a window longer than 10 days — the TRIAL
+  similarity gate's 30-day fingerprint window and the "never the same look
+  twice" most-recent-cut seed — read their compact facts from ``archiveIndex``
   (``clipFingerprints``, ``latestSourceCut``), so retention 10 is proven safe
   (tests/test_job_store_retention_build2.py passes the boundary and
-  full-vs-compact equality at ``retention_days=10``). The default stays 30
-  for now: lowering it archives the 19-day-old bound cut that nine
-  date-pinned tests in tests/test_page_source_library.py fixture around
-  ("not today's bound cut"), and those tests may not be edited from this
-  build. Refresh those fixtures' bound-cut dates, set
-  ``DEFAULT_RETENTION_DAYS = 10``, and update
-  test_retention_default_stays_30 in the same change.
+  full-vs-compact equality at ``retention_days=10``). Build 2 (same day)
+  delivered those folds with the default still at 30, because nine date-pinned
+  tests in tests/test_page_source_library.py fixed their "bound cut" at
+  completedAt 2026-11-21; build 3 refreshed that fixture date to 2026-12-05
+  and lowered the default to 10 in the same change.
 * Archived jobs are appended, one JSON object per line, to an append-only
   ``control_plane_jobs.archive-<YYYYMM>.jsonl`` on the same volume. Complete
   records are never deleted or rewritten; a torn final frame is truncated
@@ -69,7 +67,7 @@ ARCHIVE_INDEX_VERSION = 1
 COMPACTION_SCAN_NEXT_KEY = "compactionScanNextJobId"
 NEXT_INSERT_SEQ_KEY = "nextInsertSeq"
 INSERT_SEQ_KEY = "insertSeq"
-DEFAULT_RETENTION_DAYS = 30
+DEFAULT_RETENTION_DAYS = 10
 DEFAULT_BATCH_SIZE = 2000
 DEFAULT_SIZE_THRESHOLD_BYTES = 50 * 1024 * 1024
 # Size STUCK line (house rule: every queue/store states its own state). After
@@ -77,8 +75,8 @@ DEFAULT_SIZE_THRESHOLD_BYTES = 50 * 1024 * 1024
 # cap; STUCK when the file is still over cap after the pass.
 SIZE_CAP_BYTES = 60 * 1024 * 1024
 # §42 (lab-provider-selfreport-criteria.md) needs at least 8 days of per-attempt
-# rows. The default retention above comfortably exceeds this; the constant is
-# kept here to document the floor the compaction must never drop below.
+# rows. The default retention above (10) exceeds this; the constant is kept
+# here to document the floor the compaction must never drop below.
 PROVIDER_ATTEMPT_RETENTION_DAYS = 8
 
 # The truck recipe id whose completed generated clips remain live re-crop
@@ -888,7 +886,7 @@ def fold_into_index(index: dict[str, Any], job: dict[str, Any], *, entries: dict
 # (a 402). Non-credit failures neither increment nor reset the streak. Every
 # E005 retry is its own attempt. Pending rows never reached the provider.
 # The time-dependent fields (paid_calls_today / paid_calls_7d_by_engine) are
-# always derived from the live retained attempts (>=30d >> the 7d window) and
+# always derived from the live retained attempts (>=10d > the 7d window) and
 # are NOT carried here; only the streak/last-* state that can span the archive
 # boundary is carried forward.
 
