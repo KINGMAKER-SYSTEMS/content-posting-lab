@@ -593,19 +593,71 @@ def test_generate_path_status_reports_effective_default_and_fallback(monkeypatch
     assert backend_order.generate_path_status() == {
         "default_engine": "comfyui",
         "replicate_fallback_enabled": True,
+        "comfyui_available": False,
     }
 
     monkeypatch.setitem(base.API_KEYS, "comfyui", None)
     assert backend_order.generate_path_status() == {
         "default_engine": "replicate",
         "replicate_fallback_enabled": True,
+        "comfyui_available": False,
     }
 
     monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "off")
     assert backend_order.generate_path_status() == {
         "default_engine": "replicate",
         "replicate_fallback_enabled": False,
+        "comfyui_available": False,
     }
+
+
+@pytest.mark.parametrize("target", [None, "", "  \t"])
+def test_generate_path_without_target_agrees_with_studio_first(monkeypatch, target):
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
+    monkeypatch.setitem(base.API_KEYS, "comfyui", target)
+    backend_order._mark("local-wan-t2v", True, "ok")
+
+    assert backend_order.generate_path_status()["default_engine"] == "replicate"
+    assert backend_order.generate_path_status()["comfyui_available"] is False
+    assert backend_order.studio_first("wan-t2v") is False
+
+
+def test_generate_path_url_availability_uses_last_default_engine_mark(monkeypatch):
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
+    monkeypatch.setitem(base.API_KEYS, "comfyui", "  http://comfy.test:8188  ")
+
+    def no_probe(*args, **kwargs):
+        raise AssertionError("status must not probe ComfyUI")
+
+    monkeypatch.setattr(backend_order, "local_ready", no_probe)
+    monkeypatch.setattr(httpx.AsyncClient, "get", no_probe)
+    assert backend_order.studio_first("wan-t2v") is True
+    assert backend_order.generate_path_status()["default_engine"] == "comfyui"
+    assert backend_order.generate_path_status()["comfyui_available"] is False
+    backend_order._mark("local-wan-i2v", True, "ok")
+    assert backend_order.generate_path_status()["comfyui_available"] is False
+    backend_order._mark("local-wan-t2v", True, "ok")
+    assert backend_order.generate_path_status()["comfyui_available"] is True
+    backend_order._mark("local-wan-t2v", False, "busy")
+    assert backend_order.generate_path_status()["comfyui_available"] is False
+    assert backend_order.generate_path_status()["default_engine"] == "comfyui"
+
+
+def test_generate_path_worker_availability_uses_in_memory_readiness(monkeypatch):
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
+    monkeypatch.setitem(base.API_KEYS, "comfyui", f"  {comfyui.WORKER_QUEUE}  ")
+
+    assert backend_order.studio_first("wan-t2v") is True
+    assert backend_order.generate_path_status() == {
+        "default_engine": "comfyui",
+        "replicate_fallback_enabled": True,
+        "comfyui_available": False,
+    }
+    local_worker_queue.touch()
+    assert backend_order.generate_path_status()["comfyui_available"] is True
+    local_worker_queue.touch(busy=True)
+    assert backend_order.generate_path_status()["comfyui_available"] is False
+    assert backend_order.generate_path_status()["default_engine"] == "comfyui"
 
 
 def test_generate_path_default_engine_follows_the_default_provider_chain(tmp_path, monkeypatch):

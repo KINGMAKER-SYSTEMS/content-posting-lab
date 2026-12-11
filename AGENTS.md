@@ -1436,17 +1436,24 @@ read the relevant one before changing a service.
   an executable permission error, reports degraded after the refresh and
   records a fresh check time so repeated probes cannot spin new checks.
   The additive `generate_path` object has `default_engine` (`comfyui` or
-  `replicate`) and `replicate_fallback_enabled` (boolean). It is a pure
-  configuration read of `CONTENT_LAB_BACKEND_ORDER`, the selected order file
+  `replicate`), `replicate_fallback_enabled` (boolean), and `comfyui_available`
+  (boolean). The default is configured, based on `CONTENT_LAB_BACKEND_ORDER`,
+  the selected order file
   (`providers/backend_order.json` when `on`), and the ComfyUI target
-  (`COMFYUI_URL` or the `LOCAL_WORKER_KEY` worker queue). Never add a network
+  (`COMFYUI_URL` or the `LOCAL_WORKER_KEY` worker queue). Read the default and
+  availability together as three states: `replicate`/`false` means no configured
+  local default; `comfyui`/`false` means configured but unavailable or not yet
+  probed; `comfyui`/`true` means last observed available. Availability uses the
+  default local engine's last `_state` mark for a URL (unknown is `false`), or
+  the worker queue's in-memory `worker_ready(max_queue)` result. This is a coarse
+  signal, not a capacity guarantee or per-job evidence. Never add a network
   probe on the event loop or block the 60-second tool-refresh contract in
   `tests/test_health_tool_latency.py`. It describes the DEFAULT Generate
   provider (`POST /api/video/generate` with no `provider` form field,
   `wan-t2v`), not per-job routing; per-job truth stays in the job entry's
   `served_provider`, `billing` and `backend_attempts`. Agent renders and other
   `local_only` requests never fall back to paid providers, regardless of this
-  flag. This anonymous object exposes no URL or key. See
+  flag. This anonymous object exposes no secret, URL, host or key. See
   `docs/generate-path-status.md` for the HQ collector contract and examples.
   Keep the existing anonymous provider and budget fields unchanged;
   readiness remains a separate endpoint.

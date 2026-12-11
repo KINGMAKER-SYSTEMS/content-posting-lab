@@ -93,14 +93,20 @@ paid_reserved: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "backend_order_paid_reserved", default=True)
 
 
+def _comfyui_target() -> str | None:
+    """The configured URL or worker-queue sentinel, without surrounding whitespace."""
+    from .base import API_KEYS
+
+    return (API_KEYS.get("comfyui") or "").strip() or None
+
+
 def studio_first(provider: str) -> bool:
     """Would a request for paid ``provider`` try a local engine before it?"""
     from . import PROVIDERS
-    from .base import API_KEYS
 
     if (PROVIDERS.get(provider) or {}).get("billing") == "local":
         return False
-    if not (API_KEYS.get("comfyui") or "").strip():
+    if not _comfyui_target():
         return False
     chain = chain_for(provider)
     return len(chain) > 1 and (PROVIDERS.get(chain[0]) or {}).get("billing") == "local"
@@ -128,27 +134,36 @@ DEFAULT_GENERATE_PROVIDER = "wan-t2v"
 
 
 def generate_path_status() -> dict[str, Any]:
-    """Describe the effective default and paid fallback for video Generate.
+    """Describe the configured default, availability and paid fallback for Generate.
 
     ``default_engine`` comes from the chain that serves
     ``DEFAULT_GENERATE_PROVIDER``. It is ``comfyui`` only when that chain
-    starts on a local engine and a ComfyUI server is configured. A local-first
+    starts on a local engine and a ComfyUI target is configured. A local-first
     chain for a different provider leaves default requests on the hosted
     provider. ``replicate_fallback_enabled`` stays a property of the whole
     order file: paid fallback is on, and some chain steps from local to
-    Replicate.
+    Replicate. ``comfyui_available`` is a coarse, probe-free signal for the
+    local default: worker readiness in memory, or the last URL engine mark.
+    An unprobed URL reports false; configuration alone never promises capacity.
     """
-    from . import PROVIDERS
-    from .base import API_KEYS
+    from . import PROVIDERS, comfyui
 
     cfg = config()
     chain = chain_for(DEFAULT_GENERATE_PROVIDER)
     first = PROVIDERS.get(chain[0]) or {}
-    local_default = bool(
-        (API_KEYS.get("comfyui") or "").strip() and first.get("billing") == "local"
-    )
+    target = _comfyui_target()
+    local_default = bool(target and first.get("billing") == "local")
+    available = False
+    if local_default:
+        if target == comfyui.WORKER_QUEUE:
+            from services import local_worker_queue
+
+            available, _reason = local_worker_queue.worker_ready(cfg["local"]["max_queue"])
+        else:
+            available = _state.get(chain[0]) == "up"
     return {
         "default_engine": "comfyui" if local_default else "replicate",
+        "comfyui_available": available,
         "replicate_fallback_enabled": bool(
             cfg and cfg["local"]["paid_fallback"] and _falls_back_to_replicate(cfg)
         ),
