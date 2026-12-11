@@ -23,6 +23,7 @@ def test_public_health_exposes_generate_path_status(sync_client, monkeypatch):
     assert response.json()["generate_path"] == {
         "default_engine": "replicate",
         "replicate_fallback_enabled": False,
+        "comfyui_available": False,
     }
 
     monkeypatch.setattr(
