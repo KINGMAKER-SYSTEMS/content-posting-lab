@@ -16,6 +16,7 @@ from services.control_plane_generation import (
     dossier_clip_speed,
     dossier_filters_to_color_correction,
     generation_options,
+    generation_recipe_unavailable_reason,
     new_generation_options,
     load_generation_anchor,
     load_prompt_catalog,
@@ -84,6 +85,7 @@ def test_truck_recipe_resolves_from_the_master_pages_engine_and_server_owned_pro
     assert recipe.family_name == "truck"
     assert recipe.provider_model == "minimax/hailuo-2.3"
     assert recipe.engine == "hailuo"
+    # truck-scenic's own catalog (recipes/generation/truck_scenic.v1.json).
     assert recipe.prompt_catalog_hash == "e7c2a13a818da636bb32ea3027cd3d2be1a88fd8c9c74e87cf67206f3188ceff"
     assert recipe.family["extra"]["crop_mode"] == "both"
     assert recipe.clips_per_generation == 5
@@ -241,6 +243,103 @@ def test_christmas_local_engine_is_not_offered_to_other_formats():
                 for option in ingredient.get("options", [])
             ), entry["formatId"]
     assert "local-h3-vertical" not in load_prompt_catalog()[0]["providers"]
+
+
+def _truck_local_publication():
+    payload = publication()
+    spec = json.loads(payload["recipeSpecCanonical"])
+    catalog = build_dossier_ingredient_catalog(
+        payload["pageId"], spec["masterPages"], spec["masterPagesHash"],
+    )
+    truck = next(entry for entry in catalog["formats"] if entry["formatId"] == "truck-scenic")
+    selection, = (
+        entry for entry in truck["productionSelections"]
+        if entry["providerId"] == "local-h3"
+    )
+    spec.update(
+        schema="dossier.recipe-spec.v3",
+        production={**selection, "variationValues": {}, "controls": {}},
+    )
+    payload["recipeSpecCanonical"] = json.dumps(spec, sort_keys=True, separators=(",", ":"))
+    return truck, selection, payload
+
+
+def test_truck_scenic_offers_the_studio_h3_as_an_opt_in_free_engine(monkeypatch):
+    from providers import base, comfyui
+
+    monkeypatch.setitem(API_KEYS, "comfyui", "http://comfy.test:8188")
+    truck, selection, payload = _truck_local_publication()
+    model = next(entry for entry in truck["ingredients"] if entry["ingredientId"] == "visual-model")
+    # Paid Hailuo stays the bound default; the local engine is one more option
+    # beside the two truck-scenic already offered.
+    assert model["binding"]["providerId"] == "hailuo"
+    assert {option["providerId"] for option in model["options"]} == {
+        "flux-image", "hailuo", "local-h3",
+    }
+    assert selection["modelId"] == comfyui.H3_FL2VA
+    # A configured ComfyUI moves no page by itself: without a local selection
+    # the truck recipe still resolves to Hailuo.
+    assert resolve_generation_recipe(publication()).engine == "hailuo"
+
+    recipe = resolve_generation_recipe(payload)
+    assert recipe is not None
+    assert recipe.engine == "local-h3"
+    assert recipe.family_name == "truck"
+    assert recipe.provider_model == comfyui.H3_FL2VA
+    assert recipe.provider_config["cost_per_gen_usd"] == 0
+    assert per_gen_cost_usd(recipe.engine, 6, resolution="768p") == 0
+    # One 16:9 master still feeds the family's five-way crop, like Hailuo.
+    assert recipe.clips_per_generation == 5
+    assert recipe.planned_provider_calls(5) == 1
+    assert recipe.planned_provider_calls(10) == 2
+    assert recipe.engine in base.FORCE_LANDSCAPE
+    assert new_generation_options(recipe) == {
+        "crop_mode": "both", "duration": 6, "optimize_prompt": False, "resolution": "768p",
+    }
+    graph = comfyui.build_workflow("parked truck by a lake", {
+        **new_generation_options(recipe),
+        "variant": PROVIDERS[recipe.engine]["variant"],
+        "model_id": recipe.provider_model,
+    })
+    assert (graph["h3"]["inputs"]["width"], graph["h3"]["inputs"]["height"]) == (1344, 768)
+    # Six seconds on H3's 17n + 5 frame grid at 24 fps.
+    assert graph["h3"]["inputs"]["length"] == 158
+
+
+def test_truck_scenic_local_engine_is_unavailable_without_a_comfyui_server(monkeypatch):
+    monkeypatch.setitem(API_KEYS, "comfyui", "")
+    _, _, payload = _truck_local_publication()
+    assert resolve_generation_recipe(payload) is None
+    assert generation_recipe_unavailable_reason(payload) == "provider_runtime"
+    assert resolve_generation_recipe(payload, require_runtime=False) is not None
+
+
+def test_truck_scenic_local_engine_is_not_offered_to_other_formats():
+    from services.content_engine_registry import load_engine_registry
+
+    for page_id, kwargs in (
+        ("tt-tucker-reeves", {"handle": "tucker.reeves"}),
+        ("acct:christmas-test", {"content_niche": "XMAS"}),
+    ):
+        intent, revision = master_pages(page_id, **kwargs)
+        catalog = build_dossier_ingredient_catalog(page_id, intent, revision)
+        for entry in catalog["formats"]:
+            if entry["formatId"] == "truck-scenic":
+                continue
+            for ingredient in entry["ingredients"]:
+                assert all(
+                    option.get("providerId") != "local-h3"
+                    for option in ingredient.get("options", [])
+                ), entry["formatId"]
+            assert all(
+                selection.get("providerId") != "local-h3"
+                for selection in entry.get("productionSelections", [])
+            ), entry["formatId"]
+    assert "local-h3" not in load_prompt_catalog()[0]["providers"]
+    profiles, _ = load_engine_registry()
+    for slug, profile in profiles.items():
+        if slug != "truck-scenic" and profile.executor_kind == "prompt_family":
+            assert "local-h3" not in load_prompt_catalog(slug)[0]["providers"], slug
 
 
 def test_h3_audio_removal_preserves_video_packets(tmp_path):

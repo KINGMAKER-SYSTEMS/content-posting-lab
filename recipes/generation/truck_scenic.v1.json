@@ -1,0 +1,18 @@
+{
+  "_readme": [
+    "Adds the opt-in local engine to truck-scenic only (load_prompt_catalog applies it for that format alone).",
+    "It holds no prompts or family settings and does not version truck-scenic: truck-scenic stays pinned to prompt_modules.v1.json.",
+    "A page's local-h3 Dossier selection pins this provider's model, base_input and controls through its own selection version."
+  ],
+  "providers": {
+    "local-h3": {
+      "model": "comfyui/minimax-h3-fl2va",
+      "base_input": {
+        "duration": 6,
+        "resolution": "768p"
+      },
+      "cost_per_gen_usd": 0,
+      "note": "Opt-in and free: MiniMax H3 on the studio Mac's ComfyUI (COMFYUI_URL, or the LOCAL_WORKER_KEY worker queue). It always renders a 16:9 1344x768 master (landscape_master in providers/__init__.py), so the truck family's five-way dual-plus-triptych crop runs exactly as it does for Hailuo. Six seconds like the Hailuo truck tier. Hailuo stays the family default; a page renders here only when its Dossier selection picks local-h3, and that selection resolves only while a ComfyUI target is configured."
+    }
+  }
+}

@@ -253,6 +253,24 @@ def test_silhouette_stills_do_not_reversion_unrelated_prompt_families():
     assert profiles["silhouette-truck"].executor_version == f"sha256:{still_hash}"
 
 
+def test_truck_scenic_local_engine_overlay_adds_one_provider_without_reversioning():
+    from services.control_plane_generation import load_prompt_catalog
+
+    shared, shared_hash = load_prompt_catalog()
+    truck, truck_hash = load_prompt_catalog("truck-scenic")
+    # truck-scenic stays pinned to the shared catalog, so saved Dossier
+    # selections keep their versions; the overlay only adds local-h3.
+    assert truck_hash == shared_hash
+    assert "local-h3" not in shared["providers"]
+    assert set(truck["providers"]) == set(shared["providers"]) | {"local-h3"}
+    for field in ("formats", "families"):
+        assert truck[field] == shared[field], field
+    for key, value in shared["providers"].items():
+        assert truck["providers"][key] == value, key
+    assert truck["families"]["truck"]["provider"] == "hailuo"
+    assert truck["providers"]["local-h3"]["cost_per_gen_usd"] == 0
+
+
 def test_failed_legacy_archives_are_not_registered_recipes():
     recipes_dir = CONTRACTS_PATH.parent
     for marker in ("jetski-boat-20260722.json", "silhoutte.json"):
