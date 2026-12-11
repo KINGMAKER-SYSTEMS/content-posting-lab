@@ -608,6 +608,43 @@ def test_generate_path_status_reports_effective_default_and_fallback(monkeypatch
     }
 
 
+def test_generate_path_default_engine_follows_the_default_provider_chain(tmp_path, monkeypatch):
+    """A local-first chain for another provider does not make Generate's default local.
+
+    POST /api/video/generate defaults to wan-t2v. An order file that only names
+    an image-to-video chain leaves that default on the hosted provider, which
+    is where an omitted provider actually goes.
+    """
+    monkeypatch.setitem(base.API_KEYS, "comfyui", "http://comfy.test")
+    _order_file(tmp_path, monkeypatch, chains={
+        "video-i2v": [["local-wan-i2v", "wan-i2v-fast"]],
+    })
+    assert backend_order.chain_for("wan-t2v") == ("wan-t2v",)
+    status = backend_order.generate_path_status()
+    assert status["default_engine"] == "replicate"
+    assert status["replicate_fallback_enabled"] is True
+
+    _order_file(tmp_path, monkeypatch, chains={
+        "video-t2v": [["local-wan-t2v", "wan-t2v"]],
+    })
+    assert backend_order.generate_path_status()["default_engine"] == "comfyui"
+
+    _order_file(tmp_path, monkeypatch, chains={
+        "video-t2v": [["wan-t2v"]],
+        "video-i2v": [["local-wan-i2v", "wan-i2v-fast"]],
+    })
+    assert backend_order.generate_path_status()["default_engine"] == "replicate"
+
+
+def test_generate_route_default_is_the_provider_health_reports(sync_client):
+    spec = sync_client.get("/openapi.json").json()
+    body = spec["paths"]["/api/video/generate"]["post"]["requestBody"]["content"][
+        "multipart/form-data"]["schema"]
+    name = body["$ref"].rsplit("/", 1)[-1]
+    provider = spec["components"]["schemas"][name]["properties"]["provider"]
+    assert provider["default"] == backend_order.DEFAULT_GENERATE_PROVIDER == "wan-t2v"
+
+
 def test_generate_path_fallback_follows_any_local_to_replicate_chain(tmp_path, monkeypatch):
     monkeypatch.setitem(base.API_KEYS, "comfyui", "http://comfy.test")
     cases = [

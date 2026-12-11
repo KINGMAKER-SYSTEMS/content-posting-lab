@@ -19,6 +19,7 @@ from fastapi.responses import StreamingResponse
 
 from project_manager import PROJECTS_DIR, get_project_video_dir, is_reserved_volume_dir
 from providers import PROVIDERS
+from providers.backend_order import DEFAULT_GENERATE_PROVIDER
 from providers.base import API_KEYS, generate_one
 from services import generation_budget
 from services.ffmpeg import is_default_cc, run_color_correct
@@ -531,7 +532,7 @@ async def delete_video_file(project: str = "quick-test", path: str = ""):
 @router.post("/generate")
 async def generate_video(
     prompt: str = Form(...),
-    provider: str = Form("wan-t2v"),
+    provider: str = Form(DEFAULT_GENERATE_PROVIDER),
     count: int = Form(1),
     duration: int = Form(10),
     aspect_ratio: str = Form("9:16"),

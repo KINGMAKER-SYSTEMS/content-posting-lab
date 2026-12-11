@@ -121,23 +121,34 @@ def _falls_back_to_replicate(cfg: dict) -> bool:
     return False
 
 
+# Form default for POST /api/video/generate (routers/video.py). Health reports
+# the engine that serves this provider, not whether some other chain is
+# local-first.
+DEFAULT_GENERATE_PROVIDER = "wan-t2v"
+
+
 def generate_path_status() -> dict[str, Any]:
-    """Describe the effective default and paid fallback for video Generate."""
+    """Describe the effective default and paid fallback for video Generate.
+
+    ``default_engine`` comes from the chain that serves
+    ``DEFAULT_GENERATE_PROVIDER``. It is ``comfyui`` only when that chain
+    starts on a local engine and a ComfyUI server is configured. A local-first
+    chain for a different provider leaves default requests on the hosted
+    provider. ``replicate_fallback_enabled`` stays a property of the whole
+    order file: paid fallback is on, and some chain steps from local to
+    Replicate.
+    """
     from . import PROVIDERS
     from .base import API_KEYS
 
     cfg = config()
-    local_first = bool(
-        cfg
-        and (API_KEYS.get("comfyui") or "").strip()
-        and any(
-            chain
-            and (PROVIDERS.get(chain[0]) or {}).get("billing") == "local"
-            for _, chain in cfg.get("chains", [])
-        )
+    chain = chain_for(DEFAULT_GENERATE_PROVIDER)
+    first = PROVIDERS.get(chain[0]) or {}
+    local_default = bool(
+        (API_KEYS.get("comfyui") or "").strip() and first.get("billing") == "local"
     )
     return {
-        "default_engine": "comfyui" if local_first else "replicate",
+        "default_engine": "comfyui" if local_default else "replicate",
         "replicate_fallback_enabled": bool(
             cfg and cfg["local"]["paid_fallback"] and _falls_back_to_replicate(cfg)
         ),
