@@ -1396,14 +1396,34 @@ async def _run_dossier_source_inner(job_id: str) -> None:
             # One read of the job store, inside the try that terminalizes the
             # job: the page's latest cut seeds the "never the same look twice"
             # rule across jobs, and the TRIAL similarity gate compares against
-            # the page's recent cuts (logged, never blocking).
-            page_jobs = (await _settle_source_call(_load_jobs))["jobs"]
+            # the page's recent cuts (well-formed entries only: they vary the
+            # look, they never block a cut by themselves). Both seeds also read
+            # the page's compact archived facts from the archive index, so
+            # compaction cannot change them. Corrupt or unknown archive history
+            # (a missing section, a malformed entry) raises
+            # ArchiveIndexUnreadable — a RuntimeError, so the enclosing handler
+            # terminalizes this job as failed (fail closed) instead of reading
+            # the seeds as "nothing archived".
+            jobs_store = await _settle_source_call(_load_jobs)
+            page_jobs = jobs_store["jobs"]
+            archive_index = compaction.read_archive_index(jobs_store)
+            if archive_index:
+                page_archived_cut = compaction.page_seed(
+                    archive_index, "latestSourceCut", job["pageId"])
+                page_archived_fingerprints = compaction.page_seed(
+                    archive_index, "clipFingerprints", job["pageId"])
+            else:
+                # No archiveIndex at all: nothing has ever been archived.
+                page_archived_cut = None
+                page_archived_fingerprints = None
             if vary_look:
-                previous_variant = _latest_page_cut_look(job["pageId"], job_id, page_jobs)
+                previous_variant = _latest_page_cut_look(job["pageId"], job_id, page_jobs, page_archived_cut)
                 recent_cuts = clip_similarity.recent_fingerprints(page_jobs, job["pageId"], job_id,
-                                                                  clip_similarity.now_utc())
+                                                                  clip_similarity.now_utc(),
+                                                                  page_archived_fingerprints)
             if vary_transforms:
-                previous_transforms = _latest_page_cut_transforms(job["pageId"], job_id, page_jobs)
+                previous_transforms = _latest_page_cut_transforms(job["pageId"], job_id, page_jobs,
+                                                                  page_archived_cut)
         masters = {master.sha256: master for master in recipe.masters}
         for index, source_cut in enumerate(source_cuts):
             if not _job_matches_current_master_pages(job):

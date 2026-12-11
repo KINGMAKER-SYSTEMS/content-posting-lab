@@ -610,6 +610,7 @@ async def create_source_import(
                 "runtimeId": _GENERATION_RUNTIME_ID,
                 "createdAt": now,
             }
+            job[compaction.INSERT_SEQ_KEY] = compaction.allocate_insert_seq(store)
             store["jobs"][job_id] = job
             store["byIdempotency"][idempotency_key] = job_id
             _save_jobs(store)

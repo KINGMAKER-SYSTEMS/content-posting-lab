@@ -17,6 +17,7 @@ import httpx
 
 from routers.control_plane_roster import _current_master_pages_intent
 from services import clip_similarity
+from services import job_store_compaction as compaction
 from services.clip_transforms import transforms_from_manifest
 from services.control_plane_job_store import _load_jobs, GENERATION_ACTIVE_STATUSES
 from services.control_plane_source_imports import terminate_import_process_group
@@ -377,21 +378,54 @@ async def _video_geometry_for_delivery(path: Path) -> tuple[int, int]:
     return width, height
 
 
-def _latest_page_cut(page_id: str, job_id: str, jobs: dict | None = None) -> dict | None:
-    """This page's most recent delivered source cut (its manifest), or None."""
+def _latest_page_cut(page_id: str, job_id: str, jobs: dict | None = None,
+                     archived_cut: dict | None = None) -> dict | None:
+    """This page's most recent delivered source cut (its manifest), or None.
+
+    Live candidates and the archived seed compete under the SAME total order
+    (services/job_store_compaction.py cut_is_newer): the later completedAt
+    wins and, on a tie, the cut inserted first (compaction.insertion_rank), which is
+    the answer this scan always gave from dict order, now the same whichever
+    of the tied cuts was archived.
+
+    ``archived_cut`` is the page's compact index entry for cuts already
+    archived out of the store (``archiveIndex["latestSourceCut"][page_id]``,
+    folded by services/job_store_compaction.py with the same order). It
+    carries the exact fields this function's readers use. An entry that is
+    not a dict is archive corruption, not "no seed":
+    ArchiveIndexUnreadable (the caller terminalizes the job, fail closed).
+    """
     latest = None
+    latest_rank: tuple[Any, Any, Any] | None = None
     for other_id, other in (jobs if jobs is not None else _load_jobs()["jobs"]).items():
         if (other_id == job_id or other.get("pageId") != page_id or other.get("status") != "completed"
                 or other.get("sourceKind") != "dossier_source_dna" or not other.get("clips")):
             continue
-        if latest is None or str(other.get("completedAt") or "") > str(latest.get("completedAt") or ""):
-            latest = other
+        rank = (other.get("completedAt"), compaction.insertion_rank(other), other_id)
+        if latest is None or compaction.cut_is_newer(rank, latest_rank):
+            latest, latest_rank = other, rank
+    if archived_cut is not None:
+        if not isinstance(archived_cut, dict):
+            raise compaction.ArchiveIndexUnreadable(
+                f"latest_source_cut_not_a_dict type={type(archived_cut).__name__}")
+        for field in ("completedAt", "jobId"):
+            if not isinstance(archived_cut.get(field), str) or not archived_cut[field]:
+                # An entry that cannot be ranked (an empty dict included) is
+                # corruption: refuse, never answer "no look".
+                raise compaction.ArchiveIndexUnreadable(f"latest_source_cut_missing_{field}")
+        if latest is None or compaction.cut_is_newer(
+                (archived_cut["completedAt"], compaction.insertion_rank(archived_cut), archived_cut["jobId"]),
+                latest_rank):
+            return {"clipSpeed": archived_cut.get("clipSpeed"),
+                    "clipCrop": archived_cut.get("clipCrop"),
+                    "clipTransforms": archived_cut.get("clipTransforms")}
     return latest["clips"][-1] if latest else None
 
 
-def _latest_page_cut_look(page_id: str, job_id: str, jobs: dict | None = None) -> tuple[float, dict[str, float]] | None:
+def _latest_page_cut_look(page_id: str, job_id: str, jobs: dict | None = None,
+                          archived_cut: dict | None = None) -> tuple[float, dict[str, float]] | None:
     """The speed and crop of this page's most recent delivered source cut."""
-    clip = _latest_page_cut(page_id, job_id, jobs)
+    clip = _latest_page_cut(page_id, job_id, jobs, archived_cut)
     try:
         return (float(clip["clipSpeed"]), {name: float(clip["clipCrop"][name]) for name in ("zoom", "focusX", "focusY")})
     except (TypeError, KeyError, ValueError):
@@ -415,9 +449,10 @@ async def _similarity_trial(job, destination, duration_s, transforms, recent, si
     return record
 
 
-def _latest_page_cut_transforms(page_id: str, job_id: str, jobs: dict | None = None):
+def _latest_page_cut_transforms(page_id: str, job_id: str, jobs: dict | None = None,
+                                archived_cut: dict | None = None):
     """The transforms of this page's most recent delivered source cut."""
-    clip = _latest_page_cut(page_id, job_id, jobs)
+    clip = _latest_page_cut(page_id, job_id, jobs, archived_cut)
     return transforms_from_manifest(clip.get("clipTransforms")) if clip else None
 
 

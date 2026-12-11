@@ -8,10 +8,22 @@ side; this module fixes the FILE side.
 Design (see zcode/lab-jobstore-compaction-criteria.md, K1-K8):
 
 * Only terminal jobs (completed/failed/cancelled) older than ``retention_days``
-  are archived. ``retention_days`` (30) is the stated max of every K1 reader's
-  minimum window plus margin: the Worker polls status then downloads artifacts
-  soon after terminal (no long poll), and the §42 provider self-report needs
-  >=8 days of attempt rows; 30 covers both with room.
+  are archived. ``retention_days`` (30) covers every K1 reader's stated minimum
+  window with margin (re-inventoried 2026-12-10, see K1-READERS.md): the Worker
+  polls status then downloads artifacts soon after terminal (no long poll), and
+  the §42 provider self-report needs >=8 days of attempt rows. The two readers
+  with a window longer than 10 days — the TRIAL similarity gate's 30-day
+  fingerprint window and the "never the same look twice" most-recent-cut seed —
+  now also read their compact facts from ``archiveIndex``
+  (``clipFingerprints``, ``latestSourceCut``), so retention 10 is proven safe
+  (tests/test_job_store_retention_build2.py passes the boundary and
+  full-vs-compact equality at ``retention_days=10``). The default stays 30
+  for now: lowering it archives the 19-day-old bound cut that nine
+  date-pinned tests in tests/test_page_source_library.py fixture around
+  ("not today's bound cut"), and those tests may not be edited from this
+  build. Refresh those fixtures' bound-cut dates, set
+  ``DEFAULT_RETENTION_DAYS = 10``, and update
+  test_retention_default_stays_30 in the same change.
 * Archived jobs are appended, one JSON object per line, to an append-only
   ``control_plane_jobs.archive-<YYYYMM>.jsonl`` on the same volume. Complete
   records are never deleted or rewritten; a torn final frame is truncated
@@ -45,6 +57,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from services.clip_similarity import SIMILARITY_WINDOW_DAYS
+
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 # Shared with every live no-repeat reader. Because archived jobs are terminal,
 # membership in this set is effectively completed-only during index folding.
@@ -53,9 +67,15 @@ ARCHIVE_INDEX_KEY = "archiveIndex"
 ARCHIVE_INDEX_VERSION = 1
 # Advisory scan position only; old versions ignore it and may repeat or starve.
 COMPACTION_SCAN_NEXT_KEY = "compactionScanNextJobId"
+NEXT_INSERT_SEQ_KEY = "nextInsertSeq"
+INSERT_SEQ_KEY = "insertSeq"
 DEFAULT_RETENTION_DAYS = 30
 DEFAULT_BATCH_SIZE = 2000
 DEFAULT_SIZE_THRESHOLD_BYTES = 50 * 1024 * 1024
+# Size STUCK line (house rule: every queue/store states its own state). After
+# each compaction pass the store logs one line naming its size against this
+# cap; STUCK when the file is still over cap after the pass.
+SIZE_CAP_BYTES = 60 * 1024 * 1024
 # §42 (lab-provider-selfreport-criteria.md) needs at least 8 days of per-attempt
 # rows. The default retention above comfortably exceeds this; the constant is
 # kept here to document the floor the compaction must never drop below.
@@ -99,6 +119,15 @@ def terminal_timestamp(job: dict[str, Any]) -> datetime | None:
     return _parse_iso(job.get("completedAt")) or _parse_iso(job.get("createdAt"))
 
 
+def allocate_insert_seq(store: dict[str, Any]) -> int:
+    """Allocate durable insertion order while the caller holds the job lock."""
+    value = store.get(NEXT_INSERT_SEQ_KEY, 1)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise ArchiveIndexUnreadable(f"bad_next_insert_seq value={value!r}")
+    store[NEXT_INSERT_SEQ_KEY] = value + 1
+    return value
+
+
 def archivable_job_ids(store: dict[str, Any], cutoff: datetime) -> list[str]:
     """Terminal jobs strictly older than ``cutoff``, in insertion order."""
     jobs = store.get("jobs", {})
@@ -116,6 +145,45 @@ def archivable_job_ids(store: dict[str, Any], cutoff: datetime) -> list[str]:
 def archive_path_for(store_path: Path, when: datetime) -> Path:
     """Append-only archive file for the month of ``when``, next to the store."""
     return store_path.with_name(f"{store_path.name}.archive-{when:%Y%m}.jsonl")
+
+
+def oldest_terminal_age_days(jobs: Any, now: datetime) -> int:
+    """Age in whole days of the oldest terminal job still in the live store.
+
+    Non-terminal jobs, malformed rows and rows without a readable timestamp
+    are not terminal jobs and do not count. An empty store reads as 0.
+    """
+    if isinstance(jobs, dict):
+        jobs = jobs.values()
+    oldest: float | None = None
+    for job in jobs:
+        if not isinstance(job, dict) or job.get("status") not in TERMINAL_STATUSES:
+            continue
+        stamped = terminal_timestamp(job)
+        if stamped is None:
+            continue
+        age = max(0.0, (now - stamped).total_seconds())
+        if oldest is None or age > oldest:
+            oldest = age
+    return int(oldest // 86400) if oldest is not None else 0
+
+
+def state_line(
+    size_bytes: int,
+    cap_bytes: int,
+    jobs_count: int,
+    oldest_age_days: int,
+    last_compaction_iso: str,
+    *,
+    stuck: bool,
+) -> str:
+    """The one line a compaction pass logs about the store's own state."""
+    state = "STUCK" if stuck else "OK"
+    return (
+        f"job-store {size_bytes / (1024 * 1024):.1f}/{cap_bytes / (1024 * 1024):.1f} cap, "
+        f"jobs {jobs_count}, oldest terminal {oldest_age_days} d, "
+        f"last compaction {last_compaction_iso}, state {state}"
+    )
 
 
 def read_archive_index(store: Any) -> dict[str, Any]:
@@ -139,8 +207,17 @@ def carry_archive_index(store: Any) -> dict[str, Any]:
     return {ARCHIVE_INDEX_KEY: store[ARCHIVE_INDEX_KEY]} if ARCHIVE_INDEX_KEY in store else {}
 
 
+# The seed sections' coverage stamp. Only a rebuild that read every archive
+# file (or a brand-new index) writes it; an index without the current stamp
+# (latestSourceCut / clipFingerprints written by an earlier build, possibly
+# from a partial batch) is rebuilt once from the archives before it is trusted.
+SEED_COVERAGE_KEY = "seedCoverage"
+SEED_COVERAGE_VERSION = 3
+
+
 def empty_index() -> dict[str, Any]:
     return {
+        SEED_COVERAGE_KEY: {"version": SEED_COVERAGE_VERSION},
         "version": ARCHIVE_INDEX_VERSION,
         "sourceIdentities": {},       # pageId -> sorted list of canonical identities
         "sourceDnaCuts": [],          # completed dossier_source_dna cut projections
@@ -158,6 +235,14 @@ def empty_index() -> dict[str, Any]:
         # rebuild attempt that left the page unknown; retried on a change only
         "sourceDnaClipsTried": {},
         "providerHealth": {},         # key_id -> carried-forward streak/last-* state
+        # pageId -> {jobId, completedAt, insertSeq, createdAt, clipSpeed, clipCrop, clipTransforms}
+        # of the newest archived completed source cut: the "never the same
+        # look twice" seed (services/control_plane_job_media.py reads it)
+        "latestSourceCut": {},
+        # pageId -> [{clipId, completedAt, fingerprint}] for archived
+        # completed clips that carry a TRIAL similarity fingerprint
+        # (services/clip_similarity.py reads them through its 30-day window)
+        "clipFingerprints": {},
     }
 
 
@@ -281,12 +366,28 @@ def read_archived_jobs(store_path: Path) -> ArchiveScan:
     return scan
 
 
+def seed_coverage_current(index: dict[str, Any]) -> bool:
+    stamp = index.get(SEED_COVERAGE_KEY)
+    return isinstance(stamp, dict) and stamp.get("version") == SEED_COVERAGE_VERSION
+
+
 def rebuild_wanted(index: dict[str, Any], fingerprint: dict[str, list[int]]) -> bool:
-    """True when a compaction pass would read the archives to rebuild per-clip
-    source evidence: the index lacks the record, or an unknown page was last
-    tried against different archive files (changed, or new) than ``fingerprint``."""
+    """True when a compaction pass would read the archives: the index lacks a
+    section's coverage entirely (latestSourceCut / clipFingerprints from before
+    this index carried them — unknown history that must be backfilled from the
+    archive records), the per-clip source record is missing, or an unknown page
+    was last tried against different archive files (changed, or new) than
+    ``fingerprint``."""
     if not index:
         return False
+    if "latestSourceCut" not in index or "clipFingerprints" not in index:
+        return True
+    if not seed_coverage_current(index):
+        return True
+    if index.get(SEED_UNKNOWN_PAGES_KEY) and index.get(SEED_BACKFILL_TRIED_KEY) != fingerprint:
+        # Pages left unknown by an unreadable archived record: try again once
+        # the archive files changed (a repaired or new file), not every pass.
+        return True
     clips_by_page = index.get("sourceDnaClips")
     if not isinstance(clips_by_page, dict):
         return True
@@ -431,6 +532,8 @@ def extract_index_entries(job: dict[str, Any]) -> dict[str, Any]:
         "usedClipSha256": [],         # (pageId, sha256)
         "sourceDnaClips": [],         # (pageId, {sha256, jobId, masterSha256, cutRows, keys})
         "providerAttempts": [],       # (key_id, engine, row)
+        "latestSourceCut": [],        # (pageId, newest-cut entry)
+        "clipFingerprints": [],       # (pageId, {clipId, completedAt, fingerprint})
     }
     page_id = job.get("pageId")
     kind = job.get("sourceKind")
@@ -505,6 +608,51 @@ def extract_index_entries(job: dict[str, Any]) -> dict[str, Any]:
                     "masterSha256": master_sha, "cutRows": cut_rows, "keys": keys,
                 }))
 
+    # The "never the same look twice" seed (services/control_plane_job_media.py
+    # reads the page's most recent delivered source cut): the newest archived
+    # completed source cut keeps the exact fields its readers use, so the seed
+    # survives the job leaving the live store.
+    if kind == "dossier_source_dna" and job.get("status") == "completed" and job.get("clips"):
+        last_clip = job["clips"][-1]
+        if not job.get("completedAt"):
+            # The seed is ranked by completedAt; a completed cut without one
+            # cannot be placed, so the record is unreadable, never dropped.
+            raise ValueError("completed source cut has no completedAt")
+        # The live reader takes the newest job's last clip whatever it is, and a
+        # last clip that is not a dict gives "no look". The archived entry keeps
+        # that: same rank, look fields None, so archiving never brings back an
+        # older cut's look in its place.
+        last_look = last_clip if isinstance(last_clip, dict) else {}
+        entries["latestSourceCut"].append((page_id, {
+            "jobId": job.get("jobId"),
+            # Ranked by cut_is_newer like the live scan: completedAt, then
+            # first-inserted (insertion_rank: insertSeq, else createdAt).
+            "completedAt": job["completedAt"],
+            "insertSeq": job.get(INSERT_SEQ_KEY),
+            "createdAt": job.get("createdAt"),
+            "clipSpeed": last_look.get("clipSpeed"),
+            "clipCrop": last_look.get("clipCrop"),
+            "clipTransforms": last_look.get("clipTransforms"),
+        }))
+
+    # TRIAL similarity fingerprints (services/clip_similarity.py): every
+    # completed clip that carries one keeps it with its completedAt, so the
+    # reader's 30-day window spans the archive boundary unchanged. The reader
+    # applies the same window to these entries as it does to live jobs.
+    if job.get("status") == "completed" and isinstance(page_id, str) and isinstance(job.get("clips"), list):
+        for clip_index, clip in enumerate(job["clips"]):
+            value = (clip.get("similarity") or {}).get("fingerprint") if isinstance(clip, dict) else None
+            if isinstance(value, list) and value:
+                if not job.get("completedAt"):
+                    # The similarity window is read from completedAt; without
+                    # it the fingerprint cannot be placed: unreadable record.
+                    raise ValueError("completed clip fingerprint has no completedAt")
+                entries["clipFingerprints"].append((page_id, {
+                    "clipId": f"{job.get('jobId')}/{clip_index}",
+                    "completedAt": job.get("completedAt") or "",
+                    "fingerprint": value,
+                }))
+
     # Completed generated truck renders remain live re-crop candidates; keep the
     # full clip manifest the reader needs. Non-truck renders keep only dedupe.
     if (
@@ -572,6 +720,128 @@ def _key_id_for_engine(engine: Any) -> str | None:
     return PROVIDERS.get(engine, {}).get("key_id")
 
 
+def insertion_rank(row: dict[str, Any]) -> tuple[int, Any]:
+    """Insertion order of a job or archived cut entry, comparable across both.
+
+    Jobs created by this build carry ``insertSeq``, allocated under the jobs
+    lock, so it rises in insertion order whatever the wall clock does. Rows
+    written before it have none; they were all inserted before any numbered
+    row, so they rank first, among themselves by createdAt (the rule the
+    store used until insertSeq existed). Compaction never rewrites a retained
+    row to add a number: rows held as evidence stay byte-identical, and the
+    legacy rank is the same live or archived. A present non-integer number is
+    corruption and refuses."""
+    seq = row.get(INSERT_SEQ_KEY)
+    if seq is None:
+        return (0, str(row.get("createdAt") or ""))
+    if not isinstance(seq, int) or isinstance(seq, bool):
+        raise ArchiveIndexUnreadable(f"bad_insert_seq value={seq!r}")
+    return (1, seq)
+
+
+def cut_is_newer(candidate: tuple[Any, Any, Any], current: tuple[Any, Any, Any]) -> bool:
+    """ONE order for "the page's most recent delivered source cut", shared by
+    the live scan (services/control_plane_job_media.py), the archived entry
+    and the folder. Each side is (completedAt, insertion_rank(row), jobId).
+
+    The later completedAt wins. On an exact completedAt tie the cut that was
+    INSERTED FIRST wins, which is the answer the store has always given (its
+    scan kept the first job in dict order on a tie). insertion_rank survives
+    archiving. A final tie breaks by jobId."""
+    c_done, c_ins, c_id = candidate
+    k_done, k_ins, k_id = current
+    if c_done != k_done:
+        return str(c_done or "") > str(k_done or "")
+    if c_ins != k_ins:
+        return c_ins < k_ins
+    return str(c_id or "") < str(k_id or "")
+
+
+def _cut_rank(entry: dict[str, Any]) -> tuple[Any, Any, Any]:
+    return (entry.get("completedAt"), insertion_rank(entry), entry.get("jobId"))
+
+
+def _fold_latest_source_cuts(index: dict[str, Any], records: list[tuple[str, dict[str, Any]]]) -> None:
+    # A missing section is UNKNOWN coverage (an index from before this record).
+    # Folding one batch must not create it: that would make every older,
+    # never-read archived job look like "known: nothing there". Only the
+    # backfill, which read the whole archive, creates the section.
+    cuts_by_page = index.get("latestSourceCut")
+    if not isinstance(cuts_by_page, dict):
+        return
+    for (pid, entry) in records:
+        if not isinstance(pid, str):
+            continue
+        current = cuts_by_page.get(pid)
+        if isinstance(current, dict) and current.get("jobId") == entry.get("jobId"):
+            continue  # idempotent retry of the same archive frame
+        # The same order the reader applies (cut_is_newer), so folding order
+        # cannot change the seed.
+        if current is None or cut_is_newer(_cut_rank(entry), _cut_rank(current)):
+            cuts_by_page[pid] = entry
+
+
+def _fold_clip_fingerprints(index: dict[str, Any], records: list[tuple[str, dict[str, Any]]]) -> None:
+    fingerprints_by_page = index.get("clipFingerprints")
+    if not isinstance(fingerprints_by_page, dict):
+        return  # missing = unknown coverage; see _fold_latest_source_cuts
+    for (pid, entry) in records:
+        if not isinstance(pid, str):
+            continue
+        rows = fingerprints_by_page.setdefault(pid, [])
+        # The same job archived twice (a crash between the archive append and
+        # the store save) must not count its clips twice.
+        if any(isinstance(row, dict) and row.get("clipId") == entry.get("clipId") for row in rows):
+            continue
+        rows.append(entry)
+
+
+SEED_UNKNOWN_PAGES_KEY = "seedUnknownPages"
+SEED_BACKFILL_TRIED_KEY = "seedBackfillTried"
+
+
+def page_seed(index: dict[str, Any], key: str, page_id: Any) -> Any:
+    """One page's archived seed from a section (latestSourceCut,
+    clipFingerprints), or None when nothing of that page was archived. A page
+    whose archived history could not be fully read during the backfill is
+    UNKNOWN for both sections: ArchiveIndexUnreadable, so that page's jobs fail
+    closed while every other page keeps working."""
+    section = index_section(index, key)
+    unknown = index.get(SEED_UNKNOWN_PAGES_KEY) or []
+    if not isinstance(unknown, list):
+        raise ArchiveIndexUnreadable(f"seed_unknown_pages_not_a_list type={type(unknown).__name__}")
+    if page_id in unknown:
+        raise ArchiveIndexUnreadable(f"page_seed_unknown key={key} page={page_id}")
+    if not seed_coverage_current(index):
+        # Written before the coverage stamp: possibly a partial batch.
+        raise ArchiveIndexUnreadable(f"page_seed_coverage_stale key={key}")
+    if page_id not in section:
+        return None  # nothing of this page archived: known-empty
+    value = section[page_id]
+    want = dict if key == "latestSourceCut" else list
+    if not isinstance(value, want):
+        # An explicit None (or any other shape) is corruption, never "no seed".
+        raise ArchiveIndexUnreadable(
+            f"page_seed_bad_shape key={key} page={page_id} type={type(value).__name__}")
+    return value
+
+
+def index_section(index: dict[str, Any], key: str) -> dict[str, Any]:
+    """A per-page section of the archive index a reader needs (latestSourceCut,
+    clipFingerprints). An index without the key was written before that
+    coverage existed: UNKNOWN archive history, never "nothing archived" —
+    ArchiveIndexUnreadable, so callers fail closed. An absent archiveIndex at
+    all (read_archive_index -> {}) is genuinely nothing-archived and never
+    reaches this helper."""
+    section = index.get(key)
+    if section is None:
+        raise ArchiveIndexUnreadable(f"index_section_missing key={key}")
+    if not isinstance(section, dict):
+        raise ArchiveIndexUnreadable(
+            f"index_section_not_a_dict key={key} type={type(section).__name__}")
+    return section
+
+
 def fold_into_index(index: dict[str, Any], job: dict[str, Any], *, entries: dict[str, Any] | None = None) -> None:
     """Fold one archived job's compact facts into ``index`` (mutates it)."""
     e = entries if entries is not None else extract_index_entries(job)
@@ -606,6 +876,9 @@ def fold_into_index(index: dict[str, Any], job: dict[str, Any], *, entries: dict
         if key_id is None:
             continue
         fold_provider_attempt(index, key_id, engine, call_key, row)
+
+    _fold_latest_source_cuts(index, e["latestSourceCut"])
+    _fold_clip_fingerprints(index, e["clipFingerprints"])
 
 
 # ── provider self-report carry-forward (per §42 + its Tides rulings) ─────
@@ -787,6 +1060,56 @@ def compact_job_store(
                 not isinstance(row, dict) or "keys" not in row for row in entry
             ):
                 index["sourceDnaClips"][pid] = None
+        # An index written before latestSourceCut / clipFingerprints existed is
+        # UNKNOWN coverage for those seeds, never empty (readers refuse a
+        # missing section). Backfill both from the whole archived records —
+        # same extract/fold functions, same (completedAt, jobId) order, and
+        # the shared 30-day prune below bounds clipFingerprints — then save
+        # (the pass's index-changed check publishes it). Without the scan in
+        # hand the sections stay missing, so the refusal keeps protecting the
+        # seeds until a pass that actually read the archives fills them. An
+        # empty scan (no archive files) leaves both keys present and empty:
+        # known-empty, not unknown.
+        #
+        # A record that cannot be read makes ITS page unknown for both seeds
+        # (seedUnknownPages; page_seed refuses that page), never a silent gap:
+        # it may have held the page's newest cut or fingerprints. A record
+        # without a string pageId contributes to no page's seed, so it changes
+        # nothing. Unknown pages are retried when the archive files change.
+        missing_sections = [
+            key for key in ("latestSourceCut", "clipFingerprints") if key not in index
+        ]
+        retry_unknown = bool(index.get(SEED_UNKNOWN_PAGES_KEY)) and (
+            archive_scan is not None and index.get(SEED_BACKFILL_TRIED_KEY) != archive_scan.files)
+        stale_coverage = not seed_coverage_current(index)
+        if (missing_sections or stale_coverage or retry_unknown) and archive_scan is not None:
+            rebuilt: dict[str, Any] = {"latestSourceCut": {}, "clipFingerprints": {}}
+            unknown_pages: set[str] = set()
+            for record in archive_scan.records:
+                try:
+                    entries = extract_index_entries(record)
+                except ValueError as error:
+                    page = record.get("pageId") if isinstance(record, dict) else None
+                    if isinstance(page, str):
+                        unknown_pages.add(page)
+                    log.warning(
+                        "ALERT-LABJOBSTORE compaction backfill could not read archived job %s (page %s now "
+                        "UNKNOWN for look and similarity seeds; its dossier jobs fail until repaired): %s",
+                        record.get("jobId") if isinstance(record, dict) else None, page, error)
+                    continue
+                _fold_latest_source_cuts(rebuilt, entries["latestSourceCut"])
+                _fold_clip_fingerprints(rebuilt, entries["clipFingerprints"])
+            # The archive files hold every archived job, including any this
+            # index folded since it was written, so the rebuild replaces both.
+            index["latestSourceCut"] = rebuilt["latestSourceCut"]
+            index["clipFingerprints"] = rebuilt["clipFingerprints"]
+            index[SEED_COVERAGE_KEY] = {"version": SEED_COVERAGE_VERSION}
+            if unknown_pages:
+                index[SEED_UNKNOWN_PAGES_KEY] = sorted(unknown_pages)
+                index[SEED_BACKFILL_TRIED_KEY] = json.loads(json.dumps(archive_scan.files))
+            else:
+                index.pop(SEED_UNKNOWN_PAGES_KEY, None)
+                index.pop(SEED_BACKFILL_TRIED_KEY, None)
         tried = index.setdefault("sourceDnaClipsTried", {})
         if archive_scan is not None:
             retry = [
@@ -816,6 +1139,38 @@ def compact_job_store(
         fold_into_index(index, job, entries=entries)
         archived.append(job)
         del jobs[job_id]
+
+    # Fingerprints only matter inside the similarity reader's window: entries
+    # older than it can never change that reader's answer again (its own
+    # cutoff filters them out), so they are dropped here instead of growing
+    # the index forever. Entries at or newer than the window stay, so a job
+    # archived young keeps contributing until its window passes.
+    prune_cutoff = (now - timedelta(days=SIMILARITY_WINDOW_DAYS)).isoformat()
+    fingerprints_by_page = index.get("clipFingerprints")
+    if isinstance(fingerprints_by_page, dict):
+        for pid in list(fingerprints_by_page):
+            rows = fingerprints_by_page[pid]
+            bad = not isinstance(rows, list) or any(
+                not isinstance(row, dict) or not isinstance(row.get("completedAt"), str)
+                or not row.get("completedAt") for row in rows)
+            if bad:
+                # Corrupt rows are evidence, never silently pruned: the page
+                # goes UNKNOWN (page_seed refuses it, its jobs fail closed) and
+                # the next pass that reads the archives rebuilds it.
+                unknown = index.get(SEED_UNKNOWN_PAGES_KEY)
+                unknown = list(unknown) if isinstance(unknown, list) else []
+                if pid not in unknown:
+                    unknown.append(pid)
+                    log.warning("ALERT-LABJOBSTORE archive index clipFingerprints for page %s is malformed; "
+                                "page now UNKNOWN for look and similarity seeds until rebuilt", pid)
+                index[SEED_UNKNOWN_PAGES_KEY] = sorted(unknown)
+                index.pop(SEED_BACKFILL_TRIED_KEY, None)  # retry on the next pass that reads the archives
+                continue
+            kept = [row for row in rows if row["completedAt"] >= prune_cutoff]
+            if kept:
+                fingerprints_by_page[pid] = kept
+            else:
+                fingerprints_by_page.pop(pid)
 
     # Normalize lists for deterministic on-disk shape.
     for page in index["sourceIdentities"]:

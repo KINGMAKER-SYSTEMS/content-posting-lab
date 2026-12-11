@@ -1038,6 +1038,10 @@ def test_off_enqueue_serialization_matches_base_golden(lab, tmp_path, monkeypatc
     for phase in ("job", "completedJob"):
         assert type(captured[phase]["sourceClaimVersion"]) is int
         assert captured[phase].pop("sourceClaimVersion") == 1
+        # Durable insertion order (services/job_store_compaction.py
+        # allocate_insert_seq): the first job in this fresh store is 1.
+        assert type(captured[phase]["insertSeq"]) is int
+        assert captured[phase].pop("insertSeq") == 1
 
     # Later formats, including the three Good Boy formats and the pool-only
     # artist-carousel, and the POV - Seasonal local-h3-vertical option, changed

@@ -119,3 +119,28 @@ def test_disabled_transforms_keep_exact_bytes_without_probing_or_encoding(tmp_pa
     apply_transforms(source, CutTransforms(), ENCODE)
     assert source.read_bytes() == before
     assert set(tmp_path.iterdir()) == entries
+
+
+def test_probe_full_without_video_stream_raises_and_settles_executor_future(tmp_path, monkeypatch):
+    """A cut with no video stream must fail, not raise StopIteration: asyncio
+    cannot set StopIteration on a run_in_executor future, so the await hung."""
+    import asyncio
+    import json
+
+    from services import clip_transforms
+
+    def no_streams(*_args, **_kwargs):
+        return subprocess.CompletedProcess(
+            _args, 0, stdout=json.dumps({"streams": [], "format": {"duration": "1.0"}}), stderr="")
+
+    monkeypatch.setattr(clip_transforms.subprocess, "run", no_streams)
+    path = tmp_path / "empty.mp4"
+    with pytest.raises(RuntimeError, match="clip_has_no_video_stream"):
+        clip_transforms._probe_full(path)
+
+    async def in_executor():
+        loop = asyncio.get_running_loop()
+        return await asyncio.wait_for(loop.run_in_executor(None, clip_transforms._probe_full, path), 10)
+
+    with pytest.raises(RuntimeError, match="clip_has_no_video_stream"):
+        asyncio.run(in_executor())

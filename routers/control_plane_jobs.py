@@ -638,6 +638,7 @@ async def _create_job_impl(
                     "runtimeId": _GENERATION_RUNTIME_ID,
                 }
                 start_slideshow = True
+            job[compaction.INSERT_SEQ_KEY] = compaction.allocate_insert_seq(store)
             store["jobs"][job_id] = job
             store["byIdempotency"][idempotency_key] = job_id
             try:

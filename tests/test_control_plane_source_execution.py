@@ -2829,3 +2829,46 @@ async def test_source_receipt_carries_master_origin_into_clip_lineage(lab, monke
     job = cp._load_jobs()["jobs"][job_id]
     assert job["status"] == "completed", job.get("error")
     assert job["clips"][0]["source"]["master"]["origin"] == origin
+
+
+@pytest.mark.asyncio
+async def test_runner_fails_a_job_whose_page_seed_history_is_unknown(lab, monkeypatch):
+    """Job-store archive index: a page whose archived look/similarity history
+    could not be read (seedUnknownPages) is UNKNOWN, so its source job fails
+    closed when the runner reads the seeds; it never cuts with a half-read seed."""
+    from services import job_store_compaction as compaction
+
+    client, tmp_path, _ = lab
+    response = client.post("/api/control-plane/v1/jobs", json=job_body(1), headers=headers("seed-unknown-1"))
+    assert response.status_code == 200, response.text
+    job_id = response.json()["jobId"]
+    store = cp._load_jobs()
+    index = compaction.empty_index()
+    index[compaction.SEED_UNKNOWN_PAGES_KEY] = [PAGE_ID]
+    store[compaction.ARCHIVE_INDEX_KEY] = index
+    cp.atomic_save(cp._jobs_path(), store)
+    source = tmp_path / "master.mp4"
+    _write_av_test_clip(source)
+
+    async def cached_source(*_):
+        return source
+
+    monkeypatch.setattr(cp, "_cached_source_master", cached_source)
+    # The cut this fixture renders has no video stream; Layer B transforms
+    # would re-probe it. Stub them like every sibling runner test.
+    monkeypatch.setattr(cp, "apply_transforms", lambda *a, **k: None)
+    await cp._run_dossier_source(job_id)
+
+    job = cp._load_jobs()["jobs"][job_id]
+    assert job["status"] == "failed"
+    assert not job.get("clips")
+    # Control: the same job without the unknown page completes.
+    store = cp._load_jobs()
+    response = client.post("/api/control-plane/v1/jobs", json=job_body(1), headers=headers("seed-known-1"))
+    assert response.status_code == 200, response.text
+    known_id = response.json()["jobId"]
+    store = cp._load_jobs()
+    store[compaction.ARCHIVE_INDEX_KEY][compaction.SEED_UNKNOWN_PAGES_KEY] = []
+    cp.atomic_save(cp._jobs_path(), store)
+    await cp._run_dossier_source(known_id)
+    assert cp._load_jobs()["jobs"][known_id]["status"] == "completed"
