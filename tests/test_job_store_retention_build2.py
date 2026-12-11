@@ -506,22 +506,41 @@ def test_completedAt_tie_uses_persisted_insertion_not_createdAt():
     assert index["latestSourceCut"][PAGE]["jobId"] == "z-first"
 
 
-def test_legacy_migration_preserves_archive_then_live_mapping_order():
+def test_legacy_rows_rank_before_numbered_rows_and_compaction_never_stamps_them():
+    """Rows written before insertSeq existed were all inserted before any
+    numbered row: on a completedAt tie they win, among themselves by createdAt
+    (the pre-insertSeq rule), the same live or archived. Compaction never
+    rewrites a retained row to add a number."""
+    import copy
     now = _now()
-    archived = _completed("archived-first", PAGE, now, 15, clips=[dict(LOOK_A)])
-    live = _completed("live-second", PAGE, now, 15, clips=[dict(LOOK_B)])
-    archived["completedAt"] = live["completedAt"] = _ago(now, 15)
-    archived["createdAt"] = _ago(now, 14)
-    live["createdAt"] = _ago(now, 16)
-    scan = c.ArchiveScan(records=[archived])
+    tied = _ago(now, 15)
+    legacy = _completed("z-legacy", PAGE, now, 15, clips=[dict(LOOK_A)])
+    numbered = _completed("a-numbered", PAGE, now, 15, clips=[dict(LOOK_B)])
+    legacy["completedAt"] = numbered["completedAt"] = tied
+    legacy["createdAt"] = _ago(now, 14)   # later wall clock than the numbered row
+    numbered["createdAt"] = _ago(now, 16)
+    numbered[c.INSERT_SEQ_KEY] = 1
+    assert c.insertion_rank(legacy) < c.insertion_rank(numbered)
+
+    index = c.empty_index()
+    c.fold_into_index(index, numbered)
+    c.fold_into_index(index, legacy)
+    assert index["latestSourceCut"][PAGE]["jobId"] == "z-legacy"
+
+    older = _completed("y-legacy-older", PAGE, now, 15, clips=[dict(LOOK_B)])
+    older["completedAt"] = tied
+    older["createdAt"] = _ago(now, 15)
+    assert c.insertion_rank(older) < c.insertion_rank(legacy)
+
     store = _empty()
-    store["jobs"]["live-second"] = live
+    store["jobs"]["z-legacy"] = legacy
+    original = copy.deepcopy(store)
+    migrated, archived = c.compact_job_store(store, now, batch_size=0)
+    assert archived == [] and migrated["jobs"] == original["jobs"]
+    assert c.NEXT_INSERT_SEQ_KEY not in migrated
 
-    migrated, _ = c.compact_job_store(store, now, batch_size=0, archive_scan=scan)
-
-    assert archived[c.INSERT_SEQ_KEY] == 1
-    assert migrated["jobs"]["live-second"][c.INSERT_SEQ_KEY] == 2
-    assert migrated[c.NEXT_INSERT_SEQ_KEY] == 3
+    with pytest.raises(c.ArchiveIndexUnreadable):
+        c.insertion_rank({c.INSERT_SEQ_KEY: "7"})
 
 
 # ── r2 fix 2: malformed archive data refuses, never answers live-only ──────
@@ -641,8 +660,7 @@ def test_backfill_rebuilds_missing_sections_from_archive_records(job_path):
     assert summary["archived"] == 0
     rebuilt = json.loads(job_path.read_text())["archiveIndex"]
     expected = c.empty_index()
-    for seq, record in enumerate(archived_jobs, 1):
-        record[c.INSERT_SEQ_KEY] = seq
+    for record in archived_jobs:
         c.fold_into_index(expected, record)
     assert rebuilt["latestSourceCut"] == expected["latestSourceCut"]
     # Same 30-day prune as a fold at archive time: the 40-day fingerprints are

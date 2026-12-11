@@ -235,7 +235,7 @@ def empty_index() -> dict[str, Any]:
         # rebuild attempt that left the page unknown; retried on a change only
         "sourceDnaClipsTried": {},
         "providerHealth": {},         # key_id -> carried-forward streak/last-* state
-        # pageId -> {jobId, completedAt, insertSeq, clipSpeed, clipCrop, clipTransforms}
+        # pageId -> {jobId, completedAt, insertSeq, createdAt, clipSpeed, clipCrop, clipTransforms}
         # of the newest archived completed source cut: the "never the same
         # look twice" seed (services/control_plane_job_media.py reads it)
         "latestSourceCut": {},
@@ -626,9 +626,10 @@ def extract_index_entries(job: dict[str, Any]) -> dict[str, Any]:
         entries["latestSourceCut"].append((page_id, {
             "jobId": job.get("jobId"),
             # Ranked by cut_is_newer like the live scan: completedAt, then
-            # first-inserted (createdAt) on a tie.
+            # first-inserted (insertion_rank: insertSeq, else createdAt).
             "completedAt": job["completedAt"],
             "insertSeq": job.get(INSERT_SEQ_KEY),
+            "createdAt": job.get("createdAt"),
             "clipSpeed": last_look.get("clipSpeed"),
             "clipCrop": last_look.get("clipCrop"),
             "clipTransforms": last_look.get("clipTransforms"),
@@ -719,28 +720,45 @@ def _key_id_for_engine(engine: Any) -> str | None:
     return PROVIDERS.get(engine, {}).get("key_id")
 
 
+def insertion_rank(row: dict[str, Any]) -> tuple[int, Any]:
+    """Insertion order of a job or archived cut entry, comparable across both.
+
+    Jobs created by this build carry ``insertSeq``, allocated under the jobs
+    lock, so it rises in insertion order whatever the wall clock does. Rows
+    written before it have none; they were all inserted before any numbered
+    row, so they rank first, among themselves by createdAt (the rule the
+    store used until insertSeq existed). Compaction never rewrites a retained
+    row to add a number: rows held as evidence stay byte-identical, and the
+    legacy rank is the same live or archived. A present non-integer number is
+    corruption and refuses."""
+    seq = row.get(INSERT_SEQ_KEY)
+    if seq is None:
+        return (0, str(row.get("createdAt") or ""))
+    if not isinstance(seq, int) or isinstance(seq, bool):
+        raise ArchiveIndexUnreadable(f"bad_insert_seq value={seq!r}")
+    return (1, seq)
+
+
 def cut_is_newer(candidate: tuple[Any, Any, Any], current: tuple[Any, Any, Any]) -> bool:
     """ONE order for "the page's most recent delivered source cut", shared by
     the live scan (services/control_plane_job_media.py), the archived entry
-    and the folder. Each side is (completedAt, insertSeq, jobId).
+    and the folder. Each side is (completedAt, insertion_rank(row), jobId).
 
     The later completedAt wins. On an exact completedAt tie the cut that was
     INSERTED FIRST wins, which is the answer the store has always given (its
-    scan kept the first job in dict order on a tie). ``insertSeq`` is allocated
-    under the jobs lock and survives archiving. A final tie breaks by jobId."""
-    c_done, c_seq, c_id = candidate
-    k_done, k_seq, k_id = current
+    scan kept the first job in dict order on a tie). insertion_rank survives
+    archiving. A final tie breaks by jobId."""
+    c_done, c_ins, c_id = candidate
+    k_done, k_ins, k_id = current
     if c_done != k_done:
         return str(c_done or "") > str(k_done or "")
-    if not isinstance(c_seq, int) or not isinstance(k_seq, int):
-        raise ArchiveIndexUnreadable("latest_source_cut_missing_insertSeq")
-    if c_seq != k_seq:
-        return c_seq < k_seq
+    if c_ins != k_ins:
+        return c_ins < k_ins
     return str(c_id or "") < str(k_id or "")
 
 
 def _cut_rank(entry: dict[str, Any]) -> tuple[Any, Any, Any]:
-    return (entry.get("completedAt"), entry.get(INSERT_SEQ_KEY), entry.get("jobId"))
+    return (entry.get("completedAt"), insertion_rank(entry), entry.get("jobId"))
 
 
 def _fold_latest_source_cuts(index: dict[str, Any], records: list[tuple[str, dict[str, Any]]]) -> None:
@@ -1016,31 +1034,8 @@ def compact_job_store(
     # batch, then starts at its next untouched eligible row on the next pass.
     archived_ids = candidates[start:start + batch_size] if batch_size > 0 else []
 
-    jobs = {job_id: (dict(job) if isinstance(job, dict) else job)
-            for job_id, job in store.get("jobs", {}).items()}
+    jobs = dict(store.get("jobs", {}))
     by_idem = dict(store.get("byIdempotency", {}))
-    # One-time legacy migration uses durable order only: archive line order,
-    # then persisted live mapping order. It never guesses from a wall clock.
-    next_seq = store.get(NEXT_INSERT_SEQ_KEY, 1)
-    if not isinstance(next_seq, int) or isinstance(next_seq, bool) or next_seq < 1:
-        raise ArchiveIndexUnreadable(f"bad_next_insert_seq value={next_seq!r}")
-    if archive_scan is not None:
-        for ordinal, record in enumerate(archive_scan.records, 1):
-            if not isinstance(record, dict):
-                continue
-            # Old append-only frames cannot be rewritten. Their stable line
-            # order is their migration sequence on every full archive scan.
-            if not isinstance(record.get(INSERT_SEQ_KEY), int):
-                record[INSERT_SEQ_KEY] = ordinal
-            next_seq = max(next_seq, record[INSERT_SEQ_KEY] + 1)
-    for job in jobs.values():
-        if not isinstance(job, dict):
-            continue
-        if not isinstance(job.get(INSERT_SEQ_KEY), int):
-            job[INSERT_SEQ_KEY] = next_seq
-            next_seq += 1
-        else:
-            next_seq = max(next_seq, job[INSERT_SEQ_KEY] + 1)
     current_index = read_archive_index(store)
     if ARCHIVE_INDEX_KEY not in store:
         index = empty_index()
@@ -1190,7 +1185,6 @@ def compact_job_store(
         "byIdempotency": by_idem,
         ARCHIVE_INDEX_KEY: index,
     }
-    new_store[NEXT_INSERT_SEQ_KEY] = next_seq
     # The cursor never grants archive authority. Its target is an eligible row
     # not examined this pass; after the tail, wrap to the first retained row.
     if batch_size > 0:

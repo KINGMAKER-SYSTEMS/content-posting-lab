@@ -2854,6 +2854,9 @@ async def test_runner_fails_a_job_whose_page_seed_history_is_unknown(lab, monkey
         return source
 
     monkeypatch.setattr(cp, "_cached_source_master", cached_source)
+    # The cut this fixture renders has no video stream; Layer B transforms
+    # would re-probe it. Stub them like every sibling runner test.
+    monkeypatch.setattr(cp, "apply_transforms", lambda *a, **k: None)
     await cp._run_dossier_source(job_id)
 
     job = cp._load_jobs()["jobs"][job_id]
