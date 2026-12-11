@@ -13,6 +13,27 @@ async def test_app_startup(sync_client):
     assert response.status_code == 200
 
 
+def test_public_health_exposes_generate_path_status(sync_client, monkeypatch):
+    import app as app_module
+
+    monkeypatch.setattr(
+        app_module.backend_order,
+        "generate_path_status",
+        lambda: {
+            "default_engine": "comfyui",
+            "replicate_fallback_enabled": True,
+        },
+    )
+
+    response = sync_client.get("/api/health")
+
+    assert response.status_code == 200
+    assert response.json()["generate_path"] == {
+        "default_engine": "comfyui",
+        "replicate_fallback_enabled": True,
+    }
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("corrupt", [False, True])
 async def test_public_health_only_exposes_budget_integrity(

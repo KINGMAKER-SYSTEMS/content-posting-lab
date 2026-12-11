@@ -106,6 +106,55 @@ def studio_first(provider: str) -> bool:
     return len(chain) > 1 and (PROVIDERS.get(chain[0]) or {}).get("billing") == "local"
 
 
+def _falls_back_to_replicate(cfg: dict) -> bool:
+    """Does any configured chain step from a local engine to a Replicate one?"""
+    from . import PROVIDERS, replicate
+
+    for _kind, chain in cfg.get("chains", []):
+        seen_local = False
+        for backend in chain:
+            info = PROVIDERS.get(backend) or {}
+            if info.get("billing") == "local":
+                seen_local = True
+            elif seen_local and info.get("module") is replicate:
+                return True
+    return False
+
+
+# Form default for POST /api/video/generate (routers/video.py). Health reports
+# the engine that serves this provider, not whether some other chain is
+# local-first.
+DEFAULT_GENERATE_PROVIDER = "wan-t2v"
+
+
+def generate_path_status() -> dict[str, Any]:
+    """Describe the effective default and paid fallback for video Generate.
+
+    ``default_engine`` comes from the chain that serves
+    ``DEFAULT_GENERATE_PROVIDER``. It is ``comfyui`` only when that chain
+    starts on a local engine and a ComfyUI server is configured. A local-first
+    chain for a different provider leaves default requests on the hosted
+    provider. ``replicate_fallback_enabled`` stays a property of the whole
+    order file: paid fallback is on, and some chain steps from local to
+    Replicate.
+    """
+    from . import PROVIDERS
+    from .base import API_KEYS
+
+    cfg = config()
+    chain = chain_for(DEFAULT_GENERATE_PROVIDER)
+    first = PROVIDERS.get(chain[0]) or {}
+    local_default = bool(
+        (API_KEYS.get("comfyui") or "").strip() and first.get("billing") == "local"
+    )
+    return {
+        "default_engine": "comfyui" if local_default else "replicate",
+        "replicate_fallback_enabled": bool(
+            cfg and cfg["local"]["paid_fallback"] and _falls_back_to_replicate(cfg)
+        ),
+    }
+
+
 class JobStopped(RuntimeError):
     """The job was stopped while it waited; no later backend is tried."""
 
