@@ -1435,10 +1435,10 @@ def _plan_source_cuts_base(
         # Whole-second starts first; a finer start only once every window at
         # the coarser level is cut. A coarser window that is uncut but does
         # not fit beside this plan's other cuts ends the plan; the next plan
-        # cuts it. The one exception: a window repeating the master's last
-        # length is taken only when no finer level offers another length,
-        # and only as a plan's first cut (unless the recipe has one legal
-        # length: then no window counts as a repeat).
+        # cuts it. A window repeating the master's last length is taken only
+        # when no usable start level offers another length (unless the recipe
+        # has one legal length: then no window counts as a repeat). Repeating
+        # length never relaxes the separate unused-interval check.
         # The flag says the pool still holds a fresh window that only this
         # plan's own cuts block: the pool is not out of footage.
         pick = fallback = None
@@ -1452,7 +1452,7 @@ def _plan_source_cuts_base(
             if candidate is None and has_uncut(level):
                 blocked = True
                 break
-        return pick or (fallback if not chosen else None), blocked
+        return pick or (fallback if not blocked else None), blocked
 
     chosen: list[SourceCut] = []
     for _ in range(quantity):

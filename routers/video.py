@@ -19,6 +19,7 @@ from fastapi.responses import StreamingResponse
 
 from project_manager import PROJECTS_DIR, get_project_video_dir, is_reserved_volume_dir
 from providers import PROVIDERS
+from providers.backend_order import DEFAULT_GENERATE_PROVIDER
 from providers.base import API_KEYS, generate_one
 from services import generation_budget
 from services.ffmpeg import is_default_cc, run_color_correct
@@ -531,7 +532,7 @@ async def delete_video_file(project: str = "quick-test", path: str = ""):
 @router.post("/generate")
 async def generate_video(
     prompt: str = Form(...),
-    provider: str = Form("wan-t2v"),
+    provider: str = Form(DEFAULT_GENERATE_PROVIDER),
     count: int = Form(1),
     duration: int = Form(10),
     aspect_ratio: str = Form("9:16"),
@@ -557,8 +558,9 @@ async def generate_video(
     project = _require_project(project)
     if provider not in PROVIDERS:
         raise HTTPException(status_code=400, detail=f"Unknown provider: {provider}")
+    is_local = generation_budget.is_local_provider(provider)
     key_id = PROVIDERS[provider]["key_id"]
-    if not API_KEYS.get(key_id):
+    if not is_local and not API_KEYS.get(key_id):
         raise HTTPException(
             status_code=400, detail=f"API key not configured for {provider}"
         )
@@ -617,7 +619,6 @@ async def generate_video(
 
     # A local engine has no paid admission step, so its workflow builder is the
     # one place a bad request (missing image, unsupported size) is refused.
-    is_local = generation_budget.is_local_provider(provider)
     if is_local:
         info = PROVIDERS[provider]
         try:

@@ -186,9 +186,10 @@ read the relevant one before changing a service.
 
 - `providers/backend_order.py` and `providers/backend_order.json` own which
   backend serves a generation. Off by default: with `CONTENT_LAB_BACKEND_ORDER`
-  unset every job uses exactly the provider it asked for. With it `on` (or set
-  to another order file), `generate_one` walks the first chain naming the
-  requested provider: a `billing: local` engine is tried only when its ComfyUI
+  unset every job uses exactly the provider it asked for. Production therefore
+  reports `generate_path.default_engine: replicate` until an operator turns ordering on.
+  With it `on` (or set to another order file), `generate_one` walks the first
+  chain naming the requested provider: a `billing: local` engine is tried only when its ComfyUI
   `/queue` answers within `local.probe_timeout_s` with fewer than
   `local.max_queue` jobs (counting this process's jobs waiting for the render
   lock), or, in worker mode, when a worker checked in within
@@ -304,6 +305,9 @@ read the relevant one before changing a service.
   range; a speed no length satisfies (about below 0.56x or above 1.8x) keeps
   the earlier 6-11 second delivered vocabulary. Jobs queued under the earlier
   lengths still verify. Preserve the saved speed and video treatment.
+  Prefer a different length when an unused window permits it, but use a
+  remaining disjoint window at the prior length when no alternative fits;
+  this never relaxes the no-overlap repeat check.
   Normalize cut timestamps and extend a fractional missing tail frame to the
   planned output duration; source-window provenance remains unchanged.
 - Per-cut brightness jitter quantizes downward to 0.001 from the page look,
@@ -1431,8 +1435,28 @@ read the relevant one before changing a service.
   without launching their own commands. A failed or missing tool, including
   an executable permission error, reports degraded after the refresh and
   records a fresh check time so repeated probes cannot spin new checks.
-  Keep the anonymous provider and budget fields
-  unchanged; readiness remains a separate endpoint.
+  The additive `generate_path` object has `default_engine` (`comfyui` or
+  `replicate`), `replicate_fallback_enabled` (boolean), and `comfyui_available`
+  (boolean). The default is configured, based on `CONTENT_LAB_BACKEND_ORDER`,
+  the selected order file
+  (`providers/backend_order.json` when `on`), and the ComfyUI target
+  (`COMFYUI_URL` or the `LOCAL_WORKER_KEY` worker queue). Read the default and
+  availability together as three states: `replicate`/`false` means no configured
+  local default; `comfyui`/`false` means configured but unavailable or not yet
+  probed; `comfyui`/`true` means last observed available. Availability uses the
+  default local engine's last `_state` mark for a URL (unknown is `false`), or
+  the worker queue's in-memory `worker_ready(max_queue)` result. This is a coarse
+  signal, not a capacity guarantee or per-job evidence. Never add a network
+  probe on the event loop or block the 60-second tool-refresh contract in
+  `tests/test_health_tool_latency.py`. It describes the DEFAULT Generate
+  provider (`POST /api/video/generate` with no `provider` form field,
+  `wan-t2v`), not per-job routing; per-job truth stays in the job entry's
+  `served_provider`, `billing` and `backend_attempts`. Agent renders and other
+  `local_only` requests never fall back to paid providers, regardless of this
+  flag. This anonymous object exposes no secret, URL, host or key. See
+  `docs/generate-path-status.md` for the HQ collector contract and examples.
+  Keep the existing anonymous provider and budget fields unchanged;
+  readiness remains a separate endpoint.
 
 ## Work Guidance
 

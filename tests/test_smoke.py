@@ -13,6 +13,60 @@ async def test_app_startup(sync_client):
     assert response.status_code == 200
 
 
+def test_public_health_exposes_generate_path_status(sync_client, monkeypatch):
+    import app as app_module
+
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "off")
+    response = sync_client.get("/api/health")
+
+    assert response.status_code == 200
+    assert response.json()["generate_path"] == {
+        "default_engine": "replicate",
+        "replicate_fallback_enabled": False,
+        "comfyui_available": False,
+    }
+
+    monkeypatch.setattr(
+        app_module.backend_order,
+        "generate_path_status",
+        lambda: {
+            "default_engine": "comfyui",
+            "replicate_fallback_enabled": True,
+            "comfyui_available": False,
+        },
+    )
+
+    response = sync_client.get("/api/health")
+
+    assert response.status_code == 200
+    assert response.json()["generate_path"] == {
+        "default_engine": "comfyui",
+        "replicate_fallback_enabled": True,
+        "comfyui_available": False,
+    }
+
+
+def test_public_health_generate_path_does_not_expose_comfyui_target(sync_client, monkeypatch):
+    from providers import backend_order, base
+
+    monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "on")
+    monkeypatch.setitem(base.API_KEYS, "comfyui", "http://secret-host.test:8188")
+    backend_order.reset()
+    try:
+        response = sync_client.get("/api/health")
+
+        assert response.status_code == 200
+        assert response.json()["generate_path"] == {
+            "default_engine": "comfyui",
+            "replicate_fallback_enabled": True,
+            "comfyui_available": False,
+        }
+        assert "secret-host" not in response.text
+        assert "http://secret-host.test:8188" not in response.text
+    finally:
+        backend_order.reset()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("corrupt", [False, True])
 async def test_public_health_only_exposes_budget_integrity(

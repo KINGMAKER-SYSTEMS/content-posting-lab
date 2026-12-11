@@ -21,7 +21,7 @@ import uvicorn
 
 import debug_logger
 from project_manager import PROJECTS_DIR, ensure_default_project
-from providers import PROVIDERS
+from providers import PROVIDERS, backend_order
 from providers.base import API_KEYS
 from routers.control_plane import router as control_plane_router
 from routers.finished_clips import router as finished_clips_router
@@ -408,6 +408,7 @@ async def health_check():
             "profile_listing": profile_listing_available(),
         },
         "providers": providers,
+        "generate_path": backend_order.generate_path_status(),
         # This route is deliberately unauthenticated. Keep only the integrity
         # signal public; exact spend and configured limits are omitted from this
         # anonymous response.
