@@ -165,8 +165,8 @@
       "executionStatus": "commissioned",
       "executorKind": "prompt_family",
       "executorId": "truck",
-      "executorVersion": "sha256:e7c2a13a818da636bb32ea3027cd3d2be1a88fd8c9c74e87cf67206f3188ceff",
-      "formatContractVersion": "sha256:89bb6c2718e3720302e8bee167660d8a2528a1dbe15fed43aaacea88e6671851",
+      "executorVersion": "sha256:51433b2ad1b4a9ff605a64d86a4774d1de7ed508cd49ca50bbd28faed652e9b6",
+      "formatContractVersion": "sha256:a1e5d7e4ca9634a871add03b736d60c69d7a48780cfbed33a29bb2b44792c152",
       "maxQuantity": 10
     },
     "truck-ugc": {

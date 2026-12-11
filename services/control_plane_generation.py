@@ -35,6 +35,9 @@ CATALOG_PATH = (
     Path(__file__).resolve().parents[1]
     / "recipes/generation/prompt_modules.v1.json"
 )
+# truck-scenic's own catalog, read beside CATALOG_PATH for that format only.
+TRUCK_SCENIC_FORMAT = "truck-scenic"
+TRUCK_SCENIC_CATALOG = "truck_scenic.v1.json"
 READY_MODE = "ready"
 MAX_PROVIDER_CALLS = 20
 MAX_CAPABILITY_QUANTITY = 10
@@ -230,6 +233,20 @@ def load_prompt_catalog(format_slug: str | None = None) -> tuple[dict[str, Any],
             catalog[field].update(boat[field])
         if format_slug == "boat-lake":
             version = hashlib.sha256(boat_raw).hexdigest()
+    if format_slug == TRUCK_SCENIC_FORMAT and path == CATALOG_PATH.resolve():
+        # Applied for truck-scenic alone, so no other format is offered its
+        # providers (the opt-in local engine) and no other version moves.
+        truck_raw = CATALOG_PATH.with_name(TRUCK_SCENIC_CATALOG).read_bytes()
+        truck = json.loads(truck_raw)
+        for field, names in {
+            "formats": {TRUCK_SCENIC_FORMAT},
+            "families": {"truck"},
+            "providers": {"hailuo", "local-h3"},
+        }.items():
+            if not isinstance(truck.get(field), dict) or set(truck[field]) != names:
+                raise ValueError("truck-scenic catalog must be scoped to truck-scenic only")
+            catalog[field].update(truck[field])
+        version = hashlib.sha256(truck_raw).hexdigest()
     return catalog, version
 
 

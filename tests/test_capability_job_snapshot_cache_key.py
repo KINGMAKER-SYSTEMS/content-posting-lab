@@ -107,7 +107,8 @@ def test_bundled_catalog_tracks_overlays_without_resolving_paths_on_each_read(tm
         first = inventory._prompt_catalog_freshness_signature()
         overlay.write_text('{"updated":true}')
         second = inventory._prompt_catalog_freshness_signature()
-    assert len(first) == len(second) == 4
+    # Base, silhouette and boat overlays, Christmas and truck-scenic catalogs.
+    assert len(first) == len(second) == 5
     assert first[0] == second[0]
     assert first[1] != second[1]
 

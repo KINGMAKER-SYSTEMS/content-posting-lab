@@ -24,6 +24,7 @@ from services.control_plane_generation import (
     CATALOG_PATH,
     CROP_MODE_CLIPS,
     MAX_CAPABILITY_QUANTITY,
+    TRUCK_SCENIC_CATALOG,
     plan_prompt_combinations,
 )
 from services.control_plane_image_video import IMAGE_VIDEO_FORMATS, image_video_plan_signature
@@ -298,9 +299,10 @@ def _contracts_freshness_signature() -> tuple[str, int, int, int, int]:
 def _prompt_catalog_freshness_signature() -> tuple[tuple[str, int, int, int, int], ...]:
     """Collision-safe stat signature for EVERY file load_prompt_catalog can
     read for ANY format_slug: the base catalog, plus (when using the
-    default catalog path) the silhouette and boat overlays and the separate
-    Christmas catalog. The signature includes all of them for any AI-video
-    binding so a catalog change cannot leave stale capabilities in the cache.
+    default catalog path) the silhouette and boat overlays, the separate
+    Christmas catalog and truck-scenic's own catalog. The signature includes
+    all of them for any AI-video binding so a catalog change cannot leave
+    stale capabilities in the cache.
     """
     configured = os.environ.get("CONTENT_LAB_PROMPT_CATALOG", "").strip()
     # stat() follows links and observes every bundled file on each request.
@@ -317,6 +319,7 @@ def _prompt_catalog_freshness_signature() -> tuple[tuple[str, int, int, int, int
         paths.append(CATALOG_PATH.with_name("silhouette_stills.v1.json"))
         paths.append(CATALOG_PATH.with_name("boat_minimax.v1.json"))
         paths.append(CATALOG_PATH.with_name("christmas_pov.v1.json"))
+        paths.append(CATALOG_PATH.with_name(TRUCK_SCENIC_CATALOG))
     return tuple(_file_stat_signature(path) for path in paths)
 
 

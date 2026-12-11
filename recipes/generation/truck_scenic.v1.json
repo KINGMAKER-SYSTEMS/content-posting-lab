@@ -1,0 +1,104 @@
+{
+  "_readme": [
+    "truck-scenic's own prompt catalog (split from prompt_modules.v1.json 2026-12-11).",
+    "The Lab loads it only for truck-scenic, on top of the bundled catalog, and its sha256 is truck-scenic's",
+    "executor version. Edit the truck-scenic format, the truck family or its providers HERE: the copies left",
+    "in prompt_modules.v1.json no longer reach truck-scenic, and editing that shared file re-versions",
+    "coffee-tok and truck-ugc instead. Nothing else is offered the providers listed here."
+  ],
+  "formats": {
+    "truck-scenic": {
+      "family": "truck",
+      "alternates": [
+        "scenic"
+      ],
+      "note": "Default remains the native MiniMax/Hailuo five-crop route, with the visual contract anchored to the actual early iPhone-Mirroring winners in WINNER_VISUAL_REFERENCE.md. The retained i2v scenic family is historical provenance, not a bypass around the winner-reference QA gate."
+    }
+  },
+  "families": {
+    "truck": {
+      "method": "t2v",
+      "provider": "hailuo",
+      "fixed_subject": "a clean recognizable dark navy-black full-size crew-cab pickup with natural factory-like proportions, normal panel seams and handles, plain unmarked dark wheels, clear empty windows with no visible occupants, and no readable lettering or license plate",
+      "quality_guards": "low wheel-height front-quarter, rear-quarter, or natural near-side view; the complete truck and meaningful surrounding landscape remain readable throughout; the truck is parked and completely stationary with its wheels and tires not rotating; moody low-exposure phone footage with deep blacks, controlled highlights, natural softness, preserved shadow detail, and muted color; no milky haze, pale high-key daylight, or washed-out grade; plain unmarked vehicle surfaces, no visible occupants, no readable lettering or plates",
+      "template": "Extreme wide low wheel-height {angle} of {subject}, parked {setting}, {light}, {atmosphere}; keep the complete truck and enough landscape visible to establish depth, expose for a dark moody frame with controlled highlights and readable shadow detail, with a static camera or barely perceptible natural drift, photographed like an ordinary understated phone clip rather than a polished product render, {subject_state}",
+      "motion_prompt": null,
+      "base_anchor": null,
+      "extra": {
+        "crop_mode": "both",
+        "optimize_prompt": false
+      },
+      "clips_per_gen": 5,
+      "visual_reference": {
+        "doc": "WINNER_VISUAL_REFERENCE.md",
+        "leader_video_ids": [
+          "7660776429164006686",
+          "7660795244656610591"
+        ],
+        "reject": [
+          "orange-teal or uniformly golden grade",
+          "milky haze, pale high-key daylight, or a washed-out low-contrast grade",
+          "synthetic sharpening halos or product-render crispness",
+          "crushed-black featureless body or window slabs",
+          "near-duplicate door, wheel, mirror, or bed fragments across accounts"
+        ]
+      },
+      "note": "PRIMARY truck bible reset by Smaths 2026-07-22 to the actual early iPhone-Mirroring winners and darkened again 2026-08-14 after the bright batch underperformed. Every Hailuo 16:9 master must run through the five-way dual-plus-triptych post-crop; the blurred contain presentation is not a truck deliverable. WINNER_VISUAL_REFERENCE.md remains the admission authority: dark low-exposure natural truck views, muted lake/grass/field/forest settings, controlled highlights, restrained color, and ordinary camera softness. Washed-out daylight and the former crisp featureless side-on desert product-render look are rejected. OCR plus strict visual and winner-reference QA remain mandatory for each crop; reject badges, occupants, plates, morphs, duplicates, and visual-profile misses.",
+      "slots": {
+        "angle": [
+          "front three-quarter near-side view",
+          "rear three-quarter near-side view",
+          "natural near-side profile"
+        ],
+        "setting": [
+          "on a gravel shoulder beside a still pond with dormant tan grass on a low hillside",
+          "beside a calm lake edged by muted dry grass under a pale sky",
+          "on a country backroad through subdued wheat fields",
+          "at a quiet field edge with pale winter grass",
+          "at a damp forest pullout among tall pines",
+          "on a mountain pullout with muted pines and gray haze behind",
+          "in a neutral gravel farmyard by a weathered barn",
+          "along a wooden ranch fence in green-brown open pasture",
+          "on a gravel riverbank beside calm water",
+          "at the edge of a broad meadow under low gray clouds"
+        ],
+        "light": [
+          "dark soft-overcast light with controlled pale highlights",
+          "low-key blue-gray morning light",
+          "cool moody post-rain light with deep shadows",
+          "subdued late-afternoon light without a hard orange cast",
+          "deep muted blue-gray dusk",
+          "restrained low-exposure golden-hour light under heavy clouds"
+        ],
+        "atmosphere": [
+          "dark natural muted color with controlled haze and preserved shadow detail",
+          "subtle damp air with restrained reflections and deep blacks",
+          "quiet clear air with controlled highlights and no stylized color cast",
+          "a faint breeze moving grass while the truck remains still in a moody low-exposure frame"
+        ]
+      },
+      "keepers_per_gen": 1.0
+    }
+  },
+  "providers": {
+    "hailuo": {
+      "replicate_model": "minimax/hailuo-2.3",
+      "base_input": {
+        "prompt_optimizer": false,
+        "duration": 6,
+        "resolution": "1080p"
+      },
+      "cost_per_gen_usd": 0.28,
+      "note": "Smaths 2026-08-16: rail generation must match the Content Lab, which moved to Replicate minimax/hailuo-2.3 (providers/__init__.py, ~$0.28/video). Was minimax/video-01 (original Hailuo, $0.50) since 2026-07-11 — every rail production_run truck batch through 08-14 was old-model. Optimizer OFF per LAWS (gloss villain); 1080p/6s so the 16:9 master gives the five-crop bible ~608px-wide crops instead of video-01's 720p. cost_per_gen_usd = lab-observed."
+    },
+    "local-h3": {
+      "model": "comfyui/minimax-h3-fl2va",
+      "base_input": {
+        "duration": 6,
+        "resolution": "768p"
+      },
+      "cost_per_gen_usd": 0,
+      "note": "Opt-in and free: MiniMax H3 on the studio Mac's ComfyUI (COMFYUI_URL, or the LOCAL_WORKER_KEY worker queue). It always renders a 16:9 1344x768 master (landscape_master in providers/__init__.py), so the truck family's five-way dual-plus-triptych crop runs exactly as it does for Hailuo. Six seconds like the Hailuo truck tier. Hailuo stays the family default; a page renders here only when its Dossier selection picks local-h3, and that selection resolves only while a ComfyUI target is configured."
+    }
+  }
+}

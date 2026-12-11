@@ -313,8 +313,9 @@ def test_curated_executor_change_is_scoped_to_the_two_pages():
         assert hashlib.sha256(canonical.encode()).hexdigest() == pinned, page
     # Compare every other format with the base of #351, which already
     # included the H3 Highspeed POV Seasonal recipe from #350. Re-pinned when
-    # POV Seasonal gained its opt-in local H3 option; every other format is
-    # byte-identical to the previous pin.
+    # POV Seasonal gained its opt-in local H3 option, and again when
+    # truck-scenic moved to its own catalog with an opt-in local-h3 option;
+    # each time every other format was byte-identical to the previous pin.
     contracts_doc = json.loads(
         (UGC_EXECUTOR_PATH.parents[1] / "content-format-contracts.v1.json").read_bytes()
     )
@@ -326,7 +327,7 @@ def test_curated_executor_change_is_scoped_to_the_two_pages():
               if slug not in separate_formats}
     assert hashlib.sha256(json.dumps(
         others, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == (
-        "0abab87ee032e26e94243238b114891472a6aee9cdf547642f95f08b4cece9e0"
+        "141d49b79e7833f381a5c0241d3f8d7029a8d4c294dd4cee92d582ca2c8b2fbc"
     )
     registry_doc = json.loads(
         (UGC_EXECUTOR_PATH.parents[1] / "content-engine-registry.v1.json").read_bytes()
@@ -335,7 +336,7 @@ def test_curated_executor_change_is_scoped_to_the_two_pages():
                 if slug not in separate_formats}
     assert hashlib.sha256(json.dumps(
         profiles, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == (
-        "94a019f635b25152cf3623cda700647d07b66277e69594453eec99a5370ed83a"
+        "42fa19aeeb980ccdfbd236937a6d5f5e1458c0bbcea674532983be2df1ff3b79"
     )
 
 

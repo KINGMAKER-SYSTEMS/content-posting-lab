@@ -1412,6 +1412,22 @@ read the relevant one before changing a service.
   `recipes/generation/boat_minimax.v1.json` changes only boat generation;
   preserve unrelated prompt/provider versions and use the existing boat inventory.
 
+- `recipes/generation/truck_scenic.v1.json` is truck-scenic's own catalog:
+  its `truck-scenic` format, `truck` family and `hailuo` provider (copied
+  unchanged from `prompt_modules.v1.json` on 2026-12-11) plus `local-h3`, the
+  MiniMax H3 model on the studio Mac's ComfyUI (16:9 1344x768 master, six
+  seconds, zero cost). `load_prompt_catalog("truck-scenic")` applies it on top
+  of the bundled catalog and versions truck-scenic by its bytes; no other
+  format loads it, so no other format is offered `local-h3` and no other
+  catalog version moves. Edit truck-scenic's prompts and providers in that
+  file: the truck copies left in the shared catalog no longer reach
+  truck-scenic, and editing the shared file re-versions `coffee-tok` and
+  `truck-ugc` instead. Hailuo stays the bound default; a page renders locally
+  only when its Dossier selection picks `local-h3`, and that selection
+  resolves only while `COMFYUI_URL` (or the local worker queue) is configured.
+  `local-h3` is a landscape master, so the family's five-way
+  dual-plus-triptych crop runs as it does for Hailuo.
+
 - `XMAS` pages using `ai_video` resolve to `pov-seasonal:master` through the
   format registry. The first seasonal prompt module is `christmas-pov`.
   `recipes/generation/christmas_pov.v1.json` owns the Christmas village walks,

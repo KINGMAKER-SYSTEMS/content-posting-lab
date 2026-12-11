@@ -21,6 +21,7 @@ from services.content_engine_registry import MaterialProfile, engine_family, loa
 from services.control_plane_image_video import IMAGE_VIDEO_FORMATS, image_video_plan_for_format
 from services.content_format_contracts import FormatContract, format_page_admits, load_format_contracts
 from services.control_plane_generation import (
+    TRUCK_SCENIC_FORMAT,
     load_prompt_catalog,
     render_treatment_capability,
 )
@@ -956,6 +957,11 @@ def _format_entry(
             catalog, _ = load_prompt_catalog(contract.format_slug)
             # The selected H3 portrait preset defines this route's provider settings.
             model_options = [dict(option, controls={}) for option in _model_options(catalog)]
+        elif contract.format_slug == TRUCK_SCENIC_FORMAT:
+            # truck-scenic reads its own catalog on top of the shared one, so
+            # only this format is offered its opt-in local engine.
+            catalog, _ = load_prompt_catalog(contract.format_slug)
+            model_options = _model_options(catalog)
         ingredients = _generated_ingredients(contract.format_slug, catalog, model_options)
     elif profile.family == "sourced":
         ingredients = _sourced_ingredients(

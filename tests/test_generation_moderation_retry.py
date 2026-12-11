@@ -767,6 +767,9 @@ PEOPLE_FREE_FAMILIES = {
     ("prompt_modules.v1.json", "boat"),
     ("prompt_modules.v1.json", "coffee"),
     ("boat_minimax.v1.json", "boat"),
+    # truck_scenic.v1.json "truck": truck-scenic's own copy of the truck family
+    # (parked, empty trucks; "no visible occupants" in subject and guards).
+    ("truck_scenic.v1.json", "truck"),
     # christmas_pov.v1.json "christmas-pov": every scene is a first-person walk
     # or a view "from an adult's eye level" / "from a person standing on a
     # terrace" through Christmas streets and villages; the scenes that mention
@@ -796,7 +799,7 @@ def catalog_prompts(file_name, family_name):
 def test_the_people_family_list_covers_the_whole_catalog():
     families = catalog_families()
     assert not PEOPLE_FAMILIES & PEOPLE_FREE_FAMILIES
-    assert set(families) == PEOPLE_FAMILIES | PEOPLE_FREE_FAMILIES and len(families) == 9, \
+    assert set(families) == PEOPLE_FAMILIES | PEOPLE_FREE_FAMILIES and len(families) == 10, \
         "a new catalog family must be classified here as people or people-free"
 
 
