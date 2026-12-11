@@ -604,6 +604,7 @@ def test_generate_path_status_reports_effective_default_and_fallback(monkeypatch
     }
 
     monkeypatch.setenv("CONTENT_LAB_BACKEND_ORDER", "off")
+    monkeypatch.setitem(base.API_KEYS, "comfyui", "http://comfy.test")
     assert backend_order.generate_path_status() == {
         "default_engine": "replicate",
         "replicate_fallback_enabled": False,
