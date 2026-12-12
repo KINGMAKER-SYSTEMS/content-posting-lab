@@ -876,9 +876,12 @@ read the relevant one before changing a service.
   idempotency key atomically, keeping the superseded pairs in
   `priorRegistrations`; replaying any known pair returns success without a
   rewrite. Jobs keep the revision they were created under.
-- Capability planning shares one read-only job-history snapshot per unchanged
-  file identity. Job creation/progress/admission still load fresh mutable data
-  under their existing transaction lock; never mutate the capability snapshot.
+- Capability planning and signed clip and thumbnail reads share one read-only
+  job-history snapshot per unchanged file identity. Signed reads check the
+  current file identity and token on every request. Only a missing row falls
+  back to the existing job lookup with its locked recheck. Job creation,
+  progress and admission still load fresh mutable data under their existing
+  transaction lock. Never mutate the shared snapshot.
 - Generated capability planning stops after enough distinct available prompts
   to reach the delivery ceiling; it still searches through reservations and
   duplicate prompts to prove partial capacity or exhaustion. This does not
