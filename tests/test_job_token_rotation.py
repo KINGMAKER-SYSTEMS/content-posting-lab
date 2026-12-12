@@ -67,6 +67,48 @@ def test_signed_artifact_rejects_non_ascii_token(store, artifact):
         assert client.get(url, params={"token": OLD_TOKEN}).status_code == 200
 
 
+def test_signed_reads_share_one_decode_and_recheck_store_identity(store, monkeypatch):
+    calls = []
+    decode = cp._decode_jobs_snapshot
+
+    def counted(generation):
+        calls.append(generation)
+        return decode(generation)
+
+    monkeypatch.setattr(cp, "_decode_jobs_snapshot", counted)
+    monkeypatch.setattr(cp, "_jobs_snapshot", None)
+    cp.job_download(TARGET, 0, token=OLD_TOKEN)
+    cp.job_thumbnail(TARGET, 0, token=OLD_TOKEN)
+    assert len(calls) == 1
+
+    changed = _read(store)
+    changed["jobs"][TARGET]["token"] = "replacement-fixture"
+    atomic_save(store, changed)
+    for reader in (cp.job_download, cp.job_thumbnail):
+        with pytest.raises(HTTPException) as refused:
+            reader(TARGET, 0, token=OLD_TOKEN)
+        assert refused.value.status_code == 403
+        reader(TARGET, 0, token="replacement-fixture")
+    assert len(calls) == 2
+
+    store.write_text("{")
+    for reader in (cp.job_download, cp.job_thumbnail):
+        with pytest.raises(HTTPException) as unavailable:
+            reader(TARGET, 0, token="replacement-fixture")
+        assert unavailable.value.status_code == 503
+
+
+def test_signed_read_rechecks_a_snapshot_miss(store, monkeypatch):
+    def miss(job_id):
+        raise HTTPException(status_code=404, detail="job not found")
+
+    monkeypatch.setattr(cp, "_get_job_snapshot_or_404", miss)
+    assert cp.job_download(TARGET, 0, token=OLD_TOKEN).path.name == "clip.mp4"
+    with pytest.raises(HTTPException) as refused:
+        cp.job_thumbnail(TARGET, 0, token=OTHER_TOKEN)
+    assert refused.value.status_code == 403
+
+
 def test_dry_run_and_apply_change_only_selected_token_without_secret_output(store, capsys):
     before = _read(store)
     before_bytes = store.read_bytes()
