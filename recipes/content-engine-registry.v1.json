@@ -249,8 +249,8 @@
       "executionStatus": "commissioned",
       "executorKind": "prompt_family",
       "executorId": "christmas-pov",
-      "executorVersion": "sha256:7084e5b04d2a07493811dcc37c50459803876eabc9a596da3f91f31f76296255",
-      "formatContractVersion": "sha256:c832ee71dd76be227185d8db729fa43cdc79dcd1ecc98b58fae6d8e7f1e0da3d",
+      "executorVersion": "sha256:8c92ba0a5d3fda9f799f09a7a3138083b62cadd9208db1da76fdd4a239d42945",
+      "formatContractVersion": "sha256:5b4d94744f0c3f799976a4d74d5fb15bdf661f6d994aceb682a283090475c554",
       "maxQuantity": 10
     },
     "outfit-faceless": {

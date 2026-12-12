@@ -3,6 +3,8 @@
 import hashlib
 import json
 import subprocess
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -160,7 +162,7 @@ def test_christmas_dossier_routes_to_native_vertical_generation_without_a_source
     assert recipe.provider_model == "minimax/h3-highspeed"
     assert recipe.provider_config["cost_per_gen_usd"] == 0.24
     assert per_gen_cost_usd(recipe.engine, 8, resolution="768p") == 0.24
-    assert prompt_combination_space(recipe) == 320
+    assert prompt_combination_space(recipe) == 1232
     prompt, _ = compose_prompt(recipe, "christmas-test", 0)
     options = new_generation_options(recipe)
     assert "crop_mode" not in options
@@ -169,6 +171,60 @@ def test_christmas_dossier_routes_to_native_vertical_generation_without_a_source
         "prompt": prompt, "ratio": "9:16", "duration": 8,
     }
     assert PROVIDERS[recipe.engine]["strip_audio"] is True
+
+
+def test_christmas_inventory_refills_after_every_original_combination_is_reserved():
+    from services.control_plane_inventory import _generated_capability_quantity
+
+    page_id = "acct:joy.to.the.world709"
+    intent, revision = master_pages(
+        page_id, handle="joy.to.the.world709", content_niche="XMAS",
+    )
+    payload = publication(pageId=page_id, recipeId="pov-seasonal:master")
+    spec = json.loads(payload["recipeSpecCanonical"])
+    spec.update(
+        masterPages=intent, masterPagesHash=revision,
+        demand={"formatMix": {"pov-seasonal": 1.0}},
+    )
+    payload["recipeSpecCanonical"] = json.dumps(spec, sort_keys=True, separators=(",", ":"))
+    recipe = resolve_generation_recipe(payload)
+    assert recipe is not None
+
+    # Freeze the exhausted 16 x 4 x 5 bank, not slices of the expanded bank:
+    # deleting/replacing old lines must not manufacture supposedly fresh supply.
+    raw = (Path(__file__).parent / "fixtures/christmas_pov.exhausted.v1.json").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == (
+        "7084e5b04d2a07493811dcc37c50459803876eabc9a596da3f91f31f76296255"
+    )
+    original_family = json.loads(raw)["families"]["christmas-pov"]
+    original = replace(
+        recipe, family=original_family,
+        prompt_catalog_hash=hashlib.sha256(raw).hexdigest(),
+    )
+    assert prompt_combination_space(original) == 320
+    for slot, values in original_family["slots"].items():
+        current = recipe.family["slots"][slot]
+        assert current[:len(values)] == values
+        assert len(current) == len(set(current)), slot
+        assert len(current) - len(values) >= (6 if slot == "scene" else 3)
+
+    used = plan_prompt_combinations(original, "exhausted-christmas-bank", 320, set())
+    used_hashes = {item["promptHash"] for item in used}
+    assert len(used_hashes) == 320
+    # Main releases completed reservations. Keeping the entire old bank active
+    # is stricter: prove the new supply does not merely reuse completed prompts.
+    store = {"jobs": {"original-bank": {
+        "pageId": page_id, "sourceKind": "generated", "status": "queued",
+        "promptCatalogHash": original.prompt_catalog_hash,
+        "family": original.family_name, "providerModel": original.provider_model,
+        "promptPlan": used, "clips": [],
+    }}}
+    assert _generated_capability_quantity(store, original, page_id, intent) == 0
+    assert _generated_capability_quantity(store, recipe, page_id, intent) == 10
+    fresh = plan_prompt_combinations(recipe, "christmas-refill", 30, used_hashes)
+    assert len(fresh) == 30
+    assert len({item["promptHash"] for item in fresh}) == 30
+    assert not used_hashes.intersection(item["promptHash"] for item in fresh)
 
 
 def _christmas_local_publication():

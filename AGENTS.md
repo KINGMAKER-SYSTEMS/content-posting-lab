@@ -1446,6 +1446,21 @@ read the relevant one before changing a service.
   only while `COMFYUI_URL` (or the local worker queue) is configured. The local
   option lives in this format-scoped file so no other format is offered it and
   no other format's catalog version changes.
+  Changing this file's bytes changes the `christmas-pov` executor and format
+  contract pins, and the Lab keeps no earlier catalog for recovery. A saved
+  `pov-seasonal` job checks its admission pins against the deployed ones
+  before checkpoint recovery, so a queued or running job, including one with a
+  paid prediction in flight, fails as `recipe_executor_unavailable` after the
+  new catalog deploys. The Lab has no switch that stops new `pov-seasonal`
+  jobs, so an empty queue alone is not safe: a refill accepted after that
+  check is admitted under the old pins and can start a paid prediction that
+  the new catalog cannot recover. Before deploying a catalog change:
+  1. Pause new `pov-seasonal` submissions at their source: stop the Worker's
+     refill (runway) orders for every page on the recipe.
+  2. Drain: let each active `pov-seasonal` job finish or fail, and confirm
+     that no job for those pages is `queued` or `running`.
+  3. Deploy, then re-adopt each page's Dossier selection.
+  4. Only then resume the Worker's refill orders for those pages.
 
 - `GET /api/health` reports the most recently completed ffmpeg/yt-dlp
   executable check. Startup checks both off the event loop before serving.
