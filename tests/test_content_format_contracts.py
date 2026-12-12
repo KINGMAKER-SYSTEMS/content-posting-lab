@@ -211,6 +211,21 @@ def test_boat_contract_is_commissioned_after_operator_lifted_quarantine():
     )
 
 
+def test_christmas_catalog_and_contract_pins_match_the_live_prompt_bank():
+    from services.control_plane_generation import load_prompt_catalog
+
+    _, catalog_hash = load_prompt_catalog("pov-seasonal")
+    contracts, _ = load_format_contracts()
+    profiles, _ = load_engine_registry()
+    contract = contracts["pov-seasonal"]
+    profile = profiles["pov-seasonal"]
+    assert contract.creative_authority == CreativeAuthority(
+        "prompt_family", "christmas-pov", f"sha256:{catalog_hash}",
+    )
+    assert profile.executor_version == f"sha256:{catalog_hash}"
+    assert profile.format_contract_version == f"sha256:{contract.contract_hash}"
+
+
 def test_silhouette_contract_is_commissioned_after_operator_lifted_quarantine():
     contracts, _ = load_format_contracts()
     profiles, _ = load_engine_registry()
