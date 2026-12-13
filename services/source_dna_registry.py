@@ -94,7 +94,7 @@ RETIRED_MASTER_SHAS = frozenset({
     # ("TAKEBASHI JCT" from ~215 s, "TANIMACHI JCT" ~535-545 s, "TOKYO TOWER" at the end), so the whole master is retired (lead 12-13 ruling).
     "4f4c6c588965b813d622b8c2f9ea0ce6ecef72f79ba73b7d9b85d17afa6b6e41",
     # 4e2a4757 = city.pines (acct:rail:8e3687edf4da706b5d73cdb5): the source channel burns a location title into the picture at every stop, found
-    # at many times (19.6-21.7 s, "LAMBETH BRIDGE" 445-450 s, "LAMBETH, SOUTH LONDON" 471-476 s), so the whole master is retired (lead 12-13 ruling).
+    # at many times (19.6-21.7 s, "LAMBETH BRIDGE" 445-450 s, "LAMBETH SOUTH LONDON" 471-476 s), so the whole master is retired (lead 12-13 ruling).
     "4e2a4757bc3999ece85072a1af189308e34c9e6f56679e9618e124a09ee4cb30",
 })
 
