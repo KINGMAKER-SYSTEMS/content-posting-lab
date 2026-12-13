@@ -527,3 +527,42 @@ def test_no_job_cut_comes_from_an_izzy_channel_mark_master(page, monkeypatch, sh
     job = cp._load_jobs()["jobs"][created.json()["jobId"]]
     assert len(job["sourceCuts"]) == 3
     assert {cut["masterSha256"] for cut in job["sourceCuts"]} == {CLEAN_A}
+
+
+# izzyfliessolo 8752f50f (lead 12-13 ruling): a cropped copy of a master that
+# carries the "Beautiful World 4K & Film Music" channel mark. The crop keeps the
+# mark out of frame, so it waits on the owner's crop decision: HELD, not retired.
+IZZY_CROPPED_HELD = "8752f50fb137ec50ffc04fef142730599d9adc737b733aa8b1c0b6b51b7a334b"
+
+
+def test_izzy_cropped_master_is_held_not_retired():
+    assert IZZY_CROPPED_HELD in HELD_MASTER_SHAS
+    assert IZZY_CROPPED_HELD not in RETIRED_MASTER_SHAS
+
+
+def test_no_window_is_planned_from_the_izzy_cropped_master(monkeypatch):
+    """Next to a clean master, the held master is skipped, never cut."""
+    library = _use_library(monkeypatch, [IZZY_CROPPED_HELD, CLEAN_A])
+    assert {master.sha256 for master in library.masters} == {IZZY_CROPPED_HELD, CLEAN_A}
+    resolved = resolve_source_recipe(_publication(library.library_id))
+    assert resolved is not None
+    assert {master.sha256 for master in resolved.masters} == {CLEAN_A}
+    cuts = plan_source_cuts(resolved, 12, set())
+    assert cuts and {cut.master.sha256 for cut in cuts} == {CLEAN_A}
+
+
+def test_izzy_library_bound_to_the_cropped_master_is_refused_as_held(page, monkeypatch):
+    """A library published while 8752f50f was cuttable, bound to it alone,
+    still parses, and the page is refused with source_master_held on both routes."""
+    client, bind = page
+    library, payload = _published_before_block(monkeypatch, bind, [IZZY_CROPPED_HELD], [IZZY_CROPPED_HELD])
+    assert [master.sha256 for master in library.masters] == [IZZY_CROPPED_HELD]
+    body = _capability(client)
+    assert not [row for row in body["capabilities"] if row["recipeId"] == payload["recipeId"]]
+    zero = [row for row in body["zeroPlanRecipes"] if row["recipeId"] == payload["recipeId"]]
+    assert zero and zero[0]["zeroReason"] == SOURCE_MASTER_HELD, body
+    refused = client.post(
+        "/api/control-plane/v1/jobs", json=_job_body(payload), headers=_headers("skip-job-izzy-cropped-held"),
+    )
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == SOURCE_MASTER_HELD
