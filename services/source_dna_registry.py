@@ -60,6 +60,26 @@ RETIRED_MASTER_SHAS = frozenset({
     # c434bf96 = pov-dirt-bike footage shared between chase.miles.4l and
     # soul.revival83 (sibling 9ff3fe74, ~103 s overlap).
     "c434bf9678fbaa20b9b081c68260cca75eb3dd109ddc1cb82df556ec59ae5bd5",
+    # 40da2ab7 = izzyfliessolo, channel "Beautiful World 4K Film Music": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "40da2ab7902577407d471052d7dfb07431a8da5164eed3844dbd9d18974d391a",
+    # c63b12c8 = ellie.dayze, channel "Scenic Relaxation": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "c63b12c8ae5d0285102d896b2935c51537d5789a1eaade00e8c7ced0e453b137",
+    # 2cf78822 = kirkenblocks, channel "4K JAPAN": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "2cf788225e3c308525a1f5ec8249c2e36ec736d5736e593a556e6ef062fef2d3",
+    # 7eaf07a4 = pen.pal3, channel "Scenes By Sevy": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "7eaf07a49bb20277397567f128080f16b58ae37ae6de975ee58feeee898cd3c9",
+    # 4d4e59b5 = friend.tech11, channel "Vagabond Mood": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "4d4e59b5f07fcb696bc66f1e3ba24e60702bb61de2d151cb9a6440598bea2d35",
+    # ba2fb2d0 = tinroof.lou, channel "Bushcraft improvisation": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "ba2fb2d05f1b1d49d0bfccb9a3d9b52911532569a4989c443e1ffdfc3f3cf853",
+    # 3b5c85b3 = dashboardconfessions0, channel "AdventureEveryDay": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "3b5c85b33e5a61f510cff7532681161a1b7b18b31c112d4b0ec96c43749d49d0",
+    # 4f6ff7f4 = fog.line72, channel "Nomadic Ambience": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "4f6ff7f4041852bf0e24d6e1ae251f3bd9e875a830131abfbcc754da28a74d2f",
+    # 0140bfd8 = tender.acres, channel "Scenes By Sevy": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "0140bfd8d7e51e8405a1daeb42ca068e10723b668e6dc7190829bbb04d6b5339",
+    # 5f4927b7 = dixie.james67, channel "AdventureEveryDay": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "5f4927b7734e4e9b8d42e0e9940da84830adb905a0dd4471d43e50ea91440749",
 })
 
 
