@@ -145,6 +145,11 @@ HELD_MASTER_SHAS = frozenset({
     # 8752f50f = izzyfliessolo: a cropped copy of 8dfafbc2 (retired, "Beautiful World 4K & Film Music" mark); the crop
     # cuts the mark out of frame (owner crop decision pending).
     "8752f50fb137ec50ffc04fef142730599d9adc737b733aa8b1c0b6b51b7a334b",
+    # lola-veill, YouTube viLVqF3ytHM: "Scenic Relaxation Films" mark at the bottom of every frame; the page's
+    # 1.15x crop keeps it out (owner crop decision pending). All three bound masters come from that video.
+    "4f287f3bdbc84810536675404541895ad89d4f98fa55441b4dba0dfafd576bcf",
+    "df207359064e8f06aab8dc8bc893b1a3a99c0d8c100b611fa0f602c21ed2037c",
+    "feb3c8b24a80723d346b62fc33880408474ca8f5dd52cdb04c62b0b5d77f45f7",
 })
 
 

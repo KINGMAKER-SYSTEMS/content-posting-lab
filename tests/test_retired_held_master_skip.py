@@ -566,3 +566,48 @@ def test_izzy_library_bound_to_the_cropped_master_is_refused_as_held(page, monke
     )
     assert refused.status_code == 409
     assert refused.json()["detail"] == SOURCE_MASTER_HELD
+
+
+# lola-veill (lead 12-13 ruling): every frame of YouTube viLVqF3ytHM carries a
+# fixed "Scenic Relaxation Films" mark; clips are clean only because of the
+# page's crop, so its three masters wait on the owner's crop decision: HELD.
+LOLA_SCENIC_HELD = (
+    "4f287f3bdbc84810536675404541895ad89d4f98fa55441b4dba0dfafd576bcf",
+    "df207359064e8f06aab8dc8bc893b1a3a99c0d8c100b611fa0f602c21ed2037c",
+    "feb3c8b24a80723d346b62fc33880408474ca8f5dd52cdb04c62b0b5d77f45f7",
+)
+
+
+@pytest.mark.parametrize("sha", LOLA_SCENIC_HELD, ids=lambda sha: sha[:8])
+def test_lola_scenic_masters_are_held_not_retired(sha):
+    assert sha in HELD_MASTER_SHAS
+    assert sha not in RETIRED_MASTER_SHAS
+
+
+def test_lola_library_as_bound_today_is_refused_as_held(page, monkeypatch):
+    """lola's library with its three masters, published while they were
+    cuttable, still parses, and the page is refused with source_master_held."""
+    client, bind = page
+    shas = list(LOLA_SCENIC_HELD)
+    library, payload = _published_before_block(monkeypatch, bind, shas, shas)
+    assert [master.sha256 for master in library.masters] == shas
+    body = _capability(client)
+    assert not [row for row in body["capabilities"] if row["recipeId"] == payload["recipeId"]]
+    zero = [row for row in body["zeroPlanRecipes"] if row["recipeId"] == payload["recipeId"]]
+    assert zero and zero[0]["zeroReason"] == SOURCE_MASTER_HELD, body
+    refused = client.post(
+        "/api/control-plane/v1/jobs", json=_job_body(payload), headers=_headers("skip-job-lola-scenic-held"),
+    )
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == SOURCE_MASTER_HELD
+
+
+@pytest.mark.parametrize("sha", LOLA_SCENIC_HELD, ids=lambda sha: sha[:8])
+def test_no_window_is_planned_from_a_lola_scenic_master(monkeypatch, sha):
+    """Next to a clean master, a held lola master is skipped, never cut."""
+    library = _use_library(monkeypatch, [sha, CLEAN_A])
+    resolved = resolve_source_recipe(_publication(library.library_id))
+    assert resolved is not None
+    assert {master.sha256 for master in resolved.masters} == {CLEAN_A}
+    cuts = plan_source_cuts(resolved, 12, set())
+    assert cuts and {cut.master.sha256 for cut in cuts} == {CLEAN_A}
