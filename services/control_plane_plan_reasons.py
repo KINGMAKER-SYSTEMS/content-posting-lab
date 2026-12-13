@@ -155,7 +155,7 @@ REASONS: dict[str, tuple[str, bool, str]] = {
     ),
     SOURCE_MASTER_RETIRED: (
         "source-dna", True,
-        "Every master in this source library is retired; bind a library with a clean master.",
+        "Every master in this source library is retired or held, and at least one is retired; bind a library with a clean master.",
     ),
     SOURCE_MASTER_HELD: (
         "source-dna", True,
