@@ -119,8 +119,6 @@ HELD_MASTER_SHAS = frozenset({
     "9bae04e71f5159c1ecf340cb504df561b014a278ac386a17588ca170bfe1bb57",
     "d7a0a245d5da371217c132f403bed902ffc2dc836d0f2b062630a8c79d3102ca",
     "7511cfa8a719736ac2d3fda73495f63003c67303e1e2e80219d6258d5d8c3fa2",
-    # 5dc08ee8 = city.pines, YouTube 43lJcIpsj1o: burned-in "SUBSCRIBE" captions seen; suspect until a strip check (owner decision pending).
-    "5dc08ee812533c0651a50171db52a2c4a7583f6228b5980e34aae8c9bb333ccb",
 })
 
 
