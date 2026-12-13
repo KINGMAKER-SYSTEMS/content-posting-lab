@@ -80,6 +80,14 @@ RETIRED_MASTER_SHAS = frozenset({
     "0140bfd8d7e51e8405a1daeb42ca068e10723b668e6dc7190829bbb04d6b5339",
     # 5f4927b7 = dixie.james67, channel "AdventureEveryDay": third-party channel mark kept in frame (claude-verify 12-12 ruling).
     "5f4927b7734e4e9b8d42e0e9940da84830adb905a0dd4471d43e50ea91440749",
+    # df1d6063 = dixie.james67, channel "AdventureEveryDay": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "df1d60633490c3eb925efdadbbc42be6f9b940b4d399794e57a21a3e56077f5f",
+    # a67df0c3 = friend.tech11, channel "Vagabond Mood": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "a67df0c382097d46a23e6123395ba3f1860d2e72466f656f8b414a8014d9df06",
+    # 4fa225e5 = izzyfliessolo, channel "Beautiful World 4K Film Music": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "4fa225e534454f060a2ed68336bdd8d65a0366b84901d014ddb56de5306a0899",
+    # 66ad7fbb = dashboardconfessions0, channel "AdventureEveryDay": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "66ad7fbb5871f4d80d08686a813a551c0c3a6a18132c32903cab889eb9b07b7c",
 })
 
 
