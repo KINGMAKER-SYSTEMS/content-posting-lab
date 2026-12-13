@@ -90,6 +90,10 @@ RETIRED_MASTER_SHAS = frozenset({
     "66ad7fbb5871f4d80d08686a813a551c0c3a6a18132c32903cab889eb9b07b7c",
     # 6eb9ef4a = lovenightwalks, channel "Walking Viking": third-party channel mark kept whole just outside the Lab crop (claude-verify 12-12 ruling).
     "6eb9ef4ab3c7ef464105a7b71105f1995efe3bb0b37ed07c49db7f7fea8d396c",
+    # 4f4c6c58 = her-midnight-run: burned-in location title "TAKEBASHI JCT" laid over the picture around 227-232 s (LOCATION-TEXT-1213).
+    "4f4c6c588965b813d622b8c2f9ea0ce6ecef72f79ba73b7d9b85d17afa6b6e41",
+    # 4e2a4757 = rail:8e3687edf4da706b5d73cdb5 (city.pines): burned-in location title "LAMBETH, SOUTH LONDON" in its opening seconds (LOCATION-TEXT-1213).
+    "4e2a4757bc3999ece85072a1af189308e34c9e6f56679e9618e124a09ee4cb30",
 })
 
 # Held masters: paused, not retired. Each one waits on the owner's decision
