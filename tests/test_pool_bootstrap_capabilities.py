@@ -27,11 +27,12 @@ def functions():
     selected = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in {
-            "capabilities", "_capabilities_response", "_pool_supplied_recipe_without_library"
+            "capabilities", "_capabilities_entries", "_capabilities_response",
+            "_pool_supplied_recipe_without_library",
         }:
             node.decorator_list = []
             selected.append(node)
-    assert len(selected) == 3
+    assert len(selected) == 4
     return compile(ast.fix_missing_locations(ast.Module(body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)] + selected, type_ignores=[])), str(path), "exec")
 
 class BootstrapBoundary(unittest.TestCase):
@@ -55,6 +56,7 @@ class BootstrapBoundary(unittest.TestCase):
                  _capabilities_cache_key=lambda *args: "cache-key",
                  _capabilities_cache_lookup=lambda _: None,
                  _capabilities_cache_store=lambda *args: None,
+                 _capabilities_single_flight=lambda key, compute, store: compute(),
                  _capabilities_job_views=lambda *args: ({"jobs":{}, "archive":{}}, {}),
                  compaction=NS(ARCHIVE_INDEX_KEY="archive", ArchiveIndexUnreadable=RuntimeError,
                                 read_archive_index=lambda view: view.get("archive", {})),

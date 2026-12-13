@@ -11,8 +11,8 @@ import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Lock
-from typing import Any
+from threading import Event, Lock
+from typing import Any, Callable
 
 from fastapi import HTTPException
 
@@ -204,15 +204,18 @@ def _registered_recipes() -> list[dict[str, Any]]:
 # supportedConstraints flag is read when each response is built, outside the
 # cached entries.
 #
-# The remaining short TTL is a defensive backstop only, not the mechanism
-# this relies on for the inputs actually in the key above — those make a
-# write, an intent change, a registry edit, a contract edit, or a catalog
-# edit for a bound format ALL hard, immediate misses.
+# The TTL is a backstop, not the mechanism this relies on for the inputs
+# actually in the key above — those make a write, an intent change, a
+# registry edit, a contract edit, or a catalog edit for a bound format ALL
+# hard, immediate misses. It bounds how long a repeat call with every keyed
+# input unchanged reuses one computation: the planning is pure-Python CPU in
+# a one-process Lab, and recomputing it every 2 s per page starved the async
+# /api/health of the GIL under load.
 _capabilities_cache_lock = Lock()
 _capabilities_cache: dict[
     tuple[Any, ...], tuple[float, list[dict[str, Any]], list[dict[str, Any]]],
 ] = {}
-_CAPABILITIES_CACHE_TTL_SECONDS = 2.0
+_CAPABILITIES_CACHE_TTL_SECONDS = 30.0
 _CAPABILITIES_CACHE_MAX_ENTRIES = 4096
 
 # Engine families from recipes/content-engines.v1.json (B9): which engines
@@ -364,6 +367,65 @@ def _capabilities_cache_store(
             # than needing real LRU bookkeeping on the hot path.
             _capabilities_cache.clear()
         _capabilities_cache[key] = (time.monotonic(), entries, zero_plan_recipes)
+
+
+class _CapabilitiesFlight:
+    __slots__ = ("done", "result", "error")
+
+    def __init__(self) -> None:
+        self.done = Event()
+        self.result: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
+        self.error: BaseException | None = None
+
+
+# One in-flight computation per cache key (guarded by _capabilities_cache_lock).
+# An entry lives only while its computation runs, so this never outgrows the
+# number of distinct keys being computed at once.
+_capabilities_flights: dict[tuple[Any, ...], _CapabilitiesFlight] = {}
+
+
+def _capabilities_single_flight(
+    key: tuple[Any, ...],
+    compute: Callable[[], tuple[list[dict[str, Any]], list[dict[str, Any]]]],
+    *,
+    store: bool,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Run ``compute`` once for every caller that asks for ``key`` meanwhile.
+
+    The first caller computes; later callers with the SAME key block (without
+    holding the GIL) until it finishes and get its result. A different key
+    never waits. With ``store`` the result enters the TTL cache before the
+    flight is released, so a caller that missed the cache just before can
+    never start a second computation. A failure is raised to the callers that
+    were already waiting on that one computation and is never stored: the
+    next request after it computes again.
+    """
+    with _capabilities_cache_lock:
+        flight = _capabilities_flights.get(key)
+        leader = flight is None
+        if leader:
+            hit = _capabilities_cache.get(key) if store else None
+            if hit is not None and time.monotonic() - hit[0] <= _CAPABILITIES_CACHE_TTL_SECONDS:
+                return hit[1], hit[2]
+            flight = _capabilities_flights[key] = _CapabilitiesFlight()
+    if not leader:
+        flight.done.wait()
+        if flight.error is not None:
+            raise flight.error
+        return flight.result
+    try:
+        result = compute()
+        if store:
+            _capabilities_cache_store(key, *result)
+        flight.result = result
+        return result
+    except BaseException as error:
+        flight.error = error
+        raise
+    finally:
+        with _capabilities_cache_lock:
+            _capabilities_flights.pop(key, None)
+        flight.done.set()
 
 
 def _generation_related_jobs_view(
