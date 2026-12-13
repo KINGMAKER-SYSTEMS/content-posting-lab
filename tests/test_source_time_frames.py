@@ -382,3 +382,32 @@ def test_supported_constraints_are_advertised_only_behind_the_flag(lab, monkeypa
     advertised = client.get("/api/control-plane/v1/capabilities", headers={"X-RT-Page-Id": PAGE_ID, "Authorization": f"Bearer {TOKEN}"}).json()
     assert advertised["supportedConstraints"] == ["sourceWindowExclusions", "priority"]
     assert advertised["capabilities"] == plain["capabilities"]
+
+
+def test_a_window_naming_this_master_is_skipped_and_one_naming_another_master_is_not():
+    # The Worker sends this page's own vault-pool clips (cut outside the Lab)
+    # as identity + masterSha256 windows. The planner must skip every such
+    # window on this master, whatever page it came from (the list carries no
+    # page), and must not apply a window that names a different master.
+    from services.control_plane_sources import source_window_exclusions
+    duration_ms = 120_000
+    recipe, master = _long_page_master_recipe(duration_ms=duration_ms, floor_ms=0)
+    identity = master.provenance["sourceUrl"]
+    excluded = source_window_exclusions([
+        {"sourceIdentity": identity, "masterSha256": master.sha256, "startMs": 10_000, "endMs": 60_000},
+        {"sourceIdentity": identity, "masterSha256": "f" * 64, "startMs": 70_000, "endMs": 110_000},
+    ])
+    cuts = []
+    served: set[str] = set()
+    for run in range(2_000):
+        batch = plan_source_cuts(recipe, 10, served, excluded, seed=f"own-pool-{run}")
+        if not batch:
+            break
+        cuts.extend(batch)
+        served |= {cut.slot_id for cut in batch}
+    assert cuts, "positive control: the master still plans outside the reserved window"
+    for cut in cuts:
+        assert cut.start_ms + cut.duration_ms <= 10_000 or cut.start_ms >= 60_000, cut.slot_id
+    assert any(cut.start_ms < 110_000 and cut.start_ms + cut.duration_ms > 70_000 for cut in cuts), (
+        "a window naming another master never blocks this one"
+    )
