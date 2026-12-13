@@ -103,6 +103,18 @@ RETIRED_MASTER_SHAS = frozenset({
     "26b306099ba92ec54bcd12a2bb1b40422e45906a8df6acdd51507ed67bcdff02",
     # bfdcf820 = city.pines, YouTube IzX4Uwj9RmM 60-660 s.
     "bfdcf82097ec560827c5527256475fdcb283b9b63bb03875ca5d0b6300e2fe2a",
+    # 1db4dbc0 = izzyfliessolo, channel "Beautiful World 4K & Film Music": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "1db4dbc05f840be50ccc155f76a3964717b3d826e2229a66cd296e03099221b9",
+    # 26625275 = tender.acres, channel "Scenes By Sevy": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "26625275dfda3e2e7e708a9dee2a7a72986cfb393a759c20f1449682df11305a",
+    # 27bd72d1 = tender.acres, channel "Scenes By Sevy": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "27bd72d100aa6f45273c220b7278c4837858d964e8e436306ccec485f7afdb17",
+    # 29c71d49 = tender.acres, channel "Scenes By Sevy": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "29c71d4958eb241704808aa8e7d443fe99b3639c58c2bbbf278d5c6201974d7a",
+    # 2b92acbe = tender.acres, channel "Scenes By Sevy": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "2b92acbe379c1217bd11040e5d5c6d29c72f0437b3e4c0d2bae2a1b0deaeef48",
+    # 6e38aa63 = tender.acres, channel "Scenes By Sevy": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "6e38aa63a11a71d70cc15e9ae7606edb27fa6b49a04f640d1262caf218a486e4",
 })
 
 # Held masters: paused, not retired. Each one waits on the owner's decision

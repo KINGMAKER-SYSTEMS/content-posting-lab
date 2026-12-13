@@ -137,6 +137,20 @@ def test_a_retired_master_may_remain_as_a_librarys_single_original_primary():
     ]
 
 
+def test_izzy_master_with_a_channel_credit_is_refused_as_a_backup():
+    """1db4dbc0 (izzyfliessolo) keeps a "Beautiful World" channel credit in
+    frame (burned text). It is retired, so no library may add it back."""
+    import services.source_dna_registry as registry
+
+    sha = "1db4dbc05f840be50ccc155f76a3964717b3d826e2229a66cd296e03099221b9"
+    value = json.loads((registry.MANIFEST_DIR / "pov-night-core-between-the-lines66-automation-v2.json").read_bytes())
+    value["masters"].append({**value["masters"][0], "sourceId": "zz-retired-backup", "role": "backup",
+                             "sha256": sha, "storageKey": f"source-dna/pov-night-core/retired/{sha}.mp4"})
+    raw = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    with pytest.raises(SourceDnaError, match="retired"):
+        parse_source_dna_manifest(raw, "pov-night-core-between-the-lines66-automation-v2")
+
+
 def test_master_origin_round_trips_when_window_matches_duration_and_offset():
     value = _manifest()
     value["masters"][0]["origin"] = {
