@@ -43,6 +43,7 @@ from services.control_plane_image_video import IMAGE_VIDEO_FORMATS
 from services.control_plane_inventory import (
     _curated_used_windows,
     _dossier_source_recipe,
+    _dossier_source_refusal_reasons,
     _GENERATED_ENGINES,
     _generated_unavailable_prompts,
     _generic_clean_video_reserved_media,
@@ -351,7 +352,18 @@ async def _create_job_impl(
         and source_recipe is None
         and slideshow_recipe is None
     ):
-        raise HTTPException(status_code=409, detail="recipe_executor_unavailable")
+        # A named source refusal (source_master_retired / source_master_held)
+        # is the answer, as on /capabilities; otherwise the generic one. Only
+        # this refusal path resolves once more, to read the reason.
+        source_refusal_reasons = (
+            await asyncio.to_thread(_dossier_source_refusal_reasons, publication)
+            if publication_engine in _SOURCED_ENGINES
+            else []
+        )
+        raise HTTPException(
+            status_code=409,
+            detail=source_refusal_reasons[0] if source_refusal_reasons else "recipe_executor_unavailable",
+        )
     capability_ceiling = (
         MAX_CAPABILITY_QUANTITY
         if generation_recipe is not None

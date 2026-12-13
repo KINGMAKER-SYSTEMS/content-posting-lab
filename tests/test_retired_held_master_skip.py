@@ -1,0 +1,357 @@
+"""A retired or held master is skipped, never cut; the page keeps its other masters.
+
+Retiring one master used to take the whole page library down: a library that
+held only the retired master was refused at resolve time, and a library that
+held the retired master next to clean ones failed to parse, so the named reason
+was lost and POST /v1/jobs answered 409 either way. These cases run the real
+lists (source_dna_registry.RETIRED_MASTER_SHAS / HELD_MASTER_SHAS) through a
+page's ShipStream library, both on /capabilities and on POST /v1/jobs:
+
+- mixed [blocked + clean]: cuts come only from the clean masters;
+- all blocked: refused, with source_master_retired / source_master_held named
+  on both routes;
+- clean only: unchanged.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+import hashlib
+import json
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import routers.control_plane as cp
+import routers.control_plane_recipes as recipes
+from services.control_plane_sources import (
+    SOURCE_MASTER_HELD,
+    SOURCE_MASTER_RETIRED,
+    explain_empty_source_plan,
+    plan_source_cuts,
+    resolve_source_recipe,
+)
+from services.dossier_ingredients import build_dossier_ingredient_catalog, catalog_selection_version
+from services.source_dna_registry import HELD_MASTER_SHAS, RETIRED_MASTER_SHAS
+from tests.master_pages_fixtures import bind_current_intent, master_pages
+from tests.source_dna_fixture import isolate_source_dna_registry
+
+TOKEN = "test-control-plane-token"
+PAGE_ID = "tt-fixture-skip-retired"
+HANDLE = "skip.retired.page"
+FORMAT = "pov-dirt-bike"
+# Real entries of the real lists, so the test follows the lists as shipped.
+RETIRED = "3816ff5c4c79d73eff1694cc21f3644aff18bb68c3a97ca5b8306316feda1314"
+HELD = "3f40700c3b8515c40c83324c9cc4710a19d8be758d718ff359b56635378bdfb1"
+CLEAN_A = "a" * 64
+CLEAN_B = "b" * 64
+
+
+def test_fixture_shas_are_on_the_real_lists():
+    assert RETIRED in RETIRED_MASTER_SHAS and RETIRED not in HELD_MASTER_SHAS
+    assert HELD in HELD_MASTER_SHAS and HELD not in RETIRED_MASTER_SHAS
+    assert not {CLEAN_A, CLEAN_B} & (RETIRED_MASTER_SHAS | HELD_MASTER_SHAS)
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch, tmp_path):
+    isolate_source_dna_registry(monkeypatch, tmp_path)
+    monkeypatch.setenv("CONTENT_LAB_ADVERTISE_ZERO_REASONS", "1")
+
+
+def _intent():
+    return master_pages(
+        PAGE_ID,
+        handle=HANDLE,
+        content_niche="POV - Dirtbike",
+        content_engine="sourced_video",
+        vault_url=f"https://shipstream.test/vault/{HANDLE}",
+    )
+
+
+def _manifest(shas):
+    intent, _ = _intent()
+    return {
+        "schema": "shipstream.source-manifest.v1",
+        "page": HANDLE,
+        "notion": {
+            "pageId": intent["notionPageId"],
+            "contentEngine": intent["contentEngine"],
+            "contentNiche": intent["contentNiche"],
+            "serviceMode": intent["automationMode"],
+        },
+        "format": FORMAT,
+        "sourceAuthority": {
+            "kind": "historical_posted_cut_recovery",
+            "pageHandle": HANDLE,
+            "notionPageId": intent["notionPageId"],
+            "pageBound": True,
+            "replacementEligible": True,
+        },
+        "master": None,
+        "historicalPostedCuts": [{
+            "type": "historical_posted_cut",
+            "pageHandle": HANDLE,
+            "notionPageId": intent["notionPageId"],
+            "sha256": sha,
+            "bytes": 12_345_678 + index,
+            "storageKey": f"vault/{HANDLE}/pool/{sha}.mp4",
+            "uploadedAt": f"2026-08-25T20:3{index}:39.194Z",
+            "media": {"durationSeconds": 600.0},
+        } for index, sha in enumerate(shas)],
+        "cuts": [],
+    }
+
+
+def _use_library(monkeypatch, shas):
+    import services.shipstream_source_manifest as source_manifest
+
+    raw = json.dumps(_manifest(shas)).encode()
+    monkeypatch.setattr(source_manifest, "_fetch_manifest", lambda _url: raw)
+    intent, _ = _intent()
+    return source_manifest.load_shipstream_source_dna_library(
+        intent, page_id=PAGE_ID, expected_format=FORMAT,
+    )
+
+
+def _publication(library_id, recipe_version="dossier-skipretired0001"):
+    intent, revision = _intent()
+    catalog = build_dossier_ingredient_catalog(PAGE_ID, intent, revision)
+    production = {
+        "catalogVersion": "",
+        "providerId": None,
+        "modelId": None,
+        "promptModuleId": None,
+        "referenceSetId": None,
+        "sourceLibraryId": library_id,
+        "variationValues": {},
+        "controls": {"cutDurationMs": 6_000},
+    }
+    production["catalogVersion"] = catalog_selection_version(catalog, FORMAT, production)
+    spec = {
+        "schema": "dossier.recipe-spec.v3",
+        "masterPages": intent,
+        "masterPagesHash": revision,
+        "production": production,
+        "renderTreatment": {
+            "stylePreset": None, "filters": {}, "captionStyle": {},
+            "clipSpeed": 1.0, "clipCrop": {"zoom": 1.0, "focusX": 0.5, "focusY": 0.5},
+        },
+        "demand": {"formatMix": {FORMAT: 1.0}},
+    }
+    canonical = json.dumps(spec, sort_keys=True, separators=(",", ":"))
+    return {
+        "schema": recipes.REQUEST_SCHEMA,
+        "pageId": PAGE_ID,
+        "lane": recipes.LANE,
+        "recipeId": f"{FORMAT}:master",
+        "engine": "sourced_video",
+        "recipeVersion": recipe_version,
+        "dossierRevision": "rev-skip-retired",
+        "recipeSpecHash": "sha256:" + hashlib.sha256(canonical.encode()).hexdigest(),
+        "recipeSpecCanonical": canonical,
+    }
+
+
+def _headers(idempotency):
+    return {
+        "Authorization": f"Bearer {TOKEN}",
+        "X-RT-Lane": recipes.LANE,
+        "X-RT-Page-Id": PAGE_ID,
+        "Idempotency-Key": idempotency,
+    }
+
+
+def _job_body(payload, quantity=3):
+    spec = json.loads(payload["recipeSpecCanonical"])
+    return {
+        "pageId": PAGE_ID,
+        "lane": recipes.LANE,
+        "engine": payload["engine"],
+        "lockedRecipeId": payload["recipeId"],
+        "recipeVersion": payload["recipeVersion"],
+        "quantity": quantity,
+        "constraints": {},
+        "sourceIsolation": {"partitionKey": f"page:{PAGE_ID}"},
+        "policyHash": "sha256:policy",
+        "masterPages": spec["masterPages"],
+        "masterPagesHash": spec["masterPagesHash"],
+    }
+
+
+@pytest.fixture
+def page(monkeypatch, tmp_path):
+    """A Lab app whose page publication binds a ShipStream library of ``shas``."""
+    monkeypatch.setenv("CONTROL_PLANE_TOKEN", TOKEN)
+    monkeypatch.setenv("CONTENT_LAB_RECIPE_ROOT", str(tmp_path / "recipes"))
+    monkeypatch.setattr(cp, "_jobs_path", lambda: tmp_path / "jobs.json")
+    monkeypatch.setattr(cp, "_generation_root", lambda: tmp_path / "generated")
+    monkeypatch.setattr(cp, "_start_dossier_source", lambda *_args, **_kwargs: None)
+    intent, revision = _intent()
+    bind_current_intent(monkeypatch, cp, intent, revision)
+    app = FastAPI()
+    app.include_router(cp.router, prefix="/api/control-plane")
+    app.include_router(recipes.router, prefix="/api/control-plane")
+    client = TestClient(app)
+
+    def bind(shas):
+        library = _use_library(monkeypatch, shas)
+        payload = _publication(library.library_id)
+        registered = client.post(
+            "/api/control-plane/v1/recipes", json=payload, headers=_headers("skip-register-0001"),
+        )
+        assert registered.status_code == 200, registered.text
+        return library, payload
+
+    return client, bind
+
+
+def _capability(client):
+    response = client.get(
+        "/api/control-plane/v1/capabilities",
+        headers={"X-RT-Page-Id": PAGE_ID, "Authorization": f"Bearer {TOKEN}"},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+MIXED = [
+    pytest.param([RETIRED, CLEAN_A], {RETIRED}, id="retired-first+clean"),
+    pytest.param([CLEAN_A, RETIRED, CLEAN_B], {RETIRED}, id="clean+retired+clean"),
+    pytest.param([HELD, CLEAN_A], {HELD}, id="held+clean"),
+    pytest.param([RETIRED, HELD, CLEAN_B], {RETIRED, HELD}, id="retired+held+clean"),
+]
+
+
+@pytest.mark.parametrize("shas, blocked", MIXED)
+def test_mixed_library_resolves_to_its_clean_masters_only(monkeypatch, shas, blocked):
+    library = _use_library(monkeypatch, shas)
+    assert {master.sha256 for master in library.masters} == set(shas)
+    resolved = resolve_source_recipe(_publication(library.library_id))
+    assert resolved is not None
+    assert {master.sha256 for master in resolved.masters} == set(shas) - blocked
+    # The published library identity does not move.
+    assert (resolved.source_library_id, resolved.source_library_hash) == (library.library_id, library.sha256)
+    cuts = plan_source_cuts(resolved, 12, set())
+    assert cuts
+    assert not {cut.master.sha256 for cut in cuts} & blocked
+
+
+@pytest.mark.parametrize("shas, blocked", MIXED)
+def test_mixed_library_cuts_from_clean_masters_on_both_routes(page, shas, blocked):
+    client, bind = page
+    _, payload = bind(shas)
+    body = _capability(client)
+    rows = [row for row in body["capabilities"] if row["recipeId"] == payload["recipeId"]]
+    assert rows and rows[0]["maxQuantity"] > 0, body
+    created = client.post(
+        "/api/control-plane/v1/jobs", json=_job_body(payload), headers=_headers("skip-job-mixed"),
+    )
+    assert created.status_code == 200, created.text
+    job = cp._load_jobs()["jobs"][created.json()["jobId"]]
+    cut_shas = {cut["masterSha256"] for cut in job["sourceCuts"]}
+    assert len(job["sourceCuts"]) == 3
+    assert cut_shas and not cut_shas & blocked
+
+
+ALL_BLOCKED = [
+    pytest.param([RETIRED], SOURCE_MASTER_RETIRED, id="lone-retired-single-original-primary"),
+    pytest.param([HELD], SOURCE_MASTER_HELD, id="lone-held"),
+    pytest.param([RETIRED, HELD], SOURCE_MASTER_RETIRED, id="retired+held"),
+]
+
+
+@pytest.mark.parametrize("shas, reason", ALL_BLOCKED)
+def test_all_blocked_library_refuses_with_named_reason(monkeypatch, shas, reason):
+    library = _use_library(monkeypatch, shas)
+    reasons: list[str] = []
+    assert resolve_source_recipe(_publication(library.library_id), refusal_reasons=reasons) is None
+    assert reasons == [reason]
+
+
+LATER_RETIRED = "c" * 64
+LATER_HELD = "d" * 64
+
+
+def _block_after_publication(monkeypatch, retired=(), held=()):
+    """Retire / hold masters AFTER the page published, as in production: the
+    publication was registered while its library was clean."""
+    import services.control_plane_sources as sources
+    import services.dossier_ingredients as ingredients
+    import services.page_source_library as page_library
+    import services.source_dna_registry as registry
+
+    for module in (sources, ingredients, page_library, registry):
+        monkeypatch.setattr(module, "RETIRED_MASTER_SHAS", RETIRED_MASTER_SHAS | set(retired))
+        monkeypatch.setattr(module, "HELD_MASTER_SHAS", HELD_MASTER_SHAS | set(held))
+
+
+@pytest.mark.parametrize("retired, held, reason", [
+    pytest.param([LATER_RETIRED], [], SOURCE_MASTER_RETIRED, id="lone-retired-single-original-primary"),
+    pytest.param([], [LATER_HELD], SOURCE_MASTER_HELD, id="lone-held"),
+    pytest.param([LATER_RETIRED], [LATER_HELD], SOURCE_MASTER_RETIRED, id="retired+held"),
+])
+def test_all_blocked_library_names_its_reason_on_both_routes(page, monkeypatch, retired, held, reason):
+    client, bind = page
+    _, payload = bind([*retired, *held])
+    _block_after_publication(monkeypatch, retired, held)
+    body = _capability(client)
+    assert not [row for row in body["capabilities"] if row["recipeId"] == payload["recipeId"]]
+    zero = [row for row in body["zeroPlanRecipes"] if row["recipeId"] == payload["recipeId"]]
+    assert zero and zero[0]["zeroReason"] == reason, body
+    refused = client.post(
+        "/api/control-plane/v1/jobs", json=_job_body(payload), headers=_headers("skip-job-blocked"),
+    )
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == reason
+
+
+@pytest.mark.parametrize("retired, held", [
+    pytest.param([LATER_RETIRED], [], id="retired-after-publication"),
+    pytest.param([], [LATER_HELD], id="held-after-publication"),
+])
+def test_mixed_library_keeps_cutting_when_a_master_is_blocked_after_publication(page, monkeypatch, retired, held):
+    """The production case: the page published a clean library, then one of
+    its masters was retired or held. It keeps cutting from the others."""
+    client, bind = page
+    _, payload = bind([*retired, *held, CLEAN_A])
+    _block_after_publication(monkeypatch, retired, held)
+    rows = [row for row in _capability(client)["capabilities"] if row["recipeId"] == payload["recipeId"]]
+    assert rows and rows[0]["maxQuantity"] > 0
+    created = client.post(
+        "/api/control-plane/v1/jobs", json=_job_body(payload), headers=_headers("skip-job-later"),
+    )
+    assert created.status_code == 200, created.text
+    job = cp._load_jobs()["jobs"][created.json()["jobId"]]
+    assert {cut["masterSha256"] for cut in job["sourceCuts"]} == {CLEAN_A}
+
+
+def test_clean_library_is_unchanged(page, monkeypatch):
+    client, bind = page
+    library, payload = bind([CLEAN_A, CLEAN_B])
+    resolved = resolve_source_recipe(payload)
+    assert resolved is not None and resolved.masters == library.masters
+    rows = [row for row in _capability(client)["capabilities"] if row["recipeId"] == payload["recipeId"]]
+    assert rows and rows[0]["maxQuantity"] > 0
+    created = client.post(
+        "/api/control-plane/v1/jobs", json=_job_body(payload), headers=_headers("skip-job-clean"),
+    )
+    assert created.status_code == 200, created.text
+
+
+@pytest.mark.parametrize("blocked", [RETIRED, HELD])
+def test_the_planner_itself_never_cuts_a_blocked_master(monkeypatch, blocked):
+    """Defence in depth: a recipe built any other way still never cuts one."""
+    library = _use_library(monkeypatch, [CLEAN_A])
+    clean = resolve_source_recipe(_publication(library.library_id))
+    assert clean is not None
+    (master,) = clean.masters
+    smuggled = replace(master, sha256=blocked, source_id=f"history-{blocked}")
+    mixed = replace(clean, masters=(smuggled, master))
+    cuts = plan_source_cuts(mixed, 12, set())
+    assert cuts and {cut.master.sha256 for cut in cuts} == {CLEAN_A}
+    only_blocked = replace(clean, masters=(smuggled,))
+    assert plan_source_cuts(only_blocked, 3, set()) == []
+    expected = SOURCE_MASTER_RETIRED if blocked == RETIRED else SOURCE_MASTER_HELD
+    assert explain_empty_source_plan(only_blocked, set()) == expected

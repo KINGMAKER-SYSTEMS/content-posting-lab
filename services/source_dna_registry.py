@@ -92,6 +92,22 @@ RETIRED_MASTER_SHAS = frozenset({
     "6eb9ef4ab3c7ef464105a7b71105f1995efe3bb0b37ed07c49db7f7fea8d396c",
 })
 
+# Held masters: paused, not retired. Each one waits on the owner's decision
+# (here: whether a crop that keeps a source watermark out of frame is enough).
+# The Lab never cuts a held master, exactly like a retired one, but a held
+# master is NOT refused at manifest parse time, so lifting a hold is one step:
+# delete its line here. Kept apart from RETIRED_MASTER_SHAS on purpose.
+HELD_MASTER_SHAS = frozenset({
+    # 3f40700c = pen.pal3: source channel "Scenes By Sevy" marks its videos; a crop keeps the mark out (owner crop decision pending).
+    "3f40700c3b8515c40c83324c9cc4710a19d8be758d718ff359b56635378bdfb1",
+    # healing-in-the-hills, YouTube Owz-bv6s6oM: "Nomadic Ambience" watermark; a crop keeps it out (owner crop decision pending).
+    # Healing's only clean master is d9f9752e..., which is not held.
+    "53baa32e55ce5b3632d7f920b99558151cc97431c958771bc443b78914e5cc36",
+    "9bae04e71f5159c1ecf340cb504df561b014a278ac386a17588ca170bfe1bb57",
+    "d7a0a245d5da371217c132f403bed902ffc2dc836d0f2b062630a8c79d3102ca",
+    "7511cfa8a719736ac2d3fda73495f63003c67303e1e2e80219d6258d5d8c3fa2",
+})
+
 
 class SourceDnaError(ValueError):
     pass
@@ -142,7 +158,20 @@ def _storage_key(value: Any) -> bool:
     return path.as_posix() == value and ".." not in path.parts and len(path.parts) > 1
 
 
-def parse_source_dna_manifest(raw: bytes, expected_library_id: str | None = None) -> SourceDnaLibrary:
+def parse_source_dna_manifest(
+    raw: bytes,
+    expected_library_id: str | None = None,
+    *,
+    keep_retired_masters: bool = False,
+) -> SourceDnaLibrary:
+    """Parse one source-DNA library.
+
+    A committed manifest (the default) may hold a retired master only as its
+    single original primary. ``keep_retired_masters`` is for a library this
+    repo does not own (a ShipStream page library): it may still list a retired
+    master next to clean ones, and resolve_source_recipe and plan_source_cuts
+    skip that master instead of the whole library going dark.
+    """
     if not raw or len(raw) > MAX_MANIFEST_BYTES:
         raise SourceDnaError("source DNA manifest is empty or too large")
     try:
@@ -224,7 +253,11 @@ def parse_source_dna_manifest(raw: bytes, expected_library_id: str | None = None
     if not any(item.role == "primary" for item in masters):
         raise SourceDnaError("source DNA library needs at least one primary master")
     for master in masters:
-        if master.sha256 in RETIRED_MASTER_SHAS and (master.role == "backup" or len(masters) != 1):
+        if (
+            not keep_retired_masters
+            and master.sha256 in RETIRED_MASTER_SHAS
+            and (master.role == "backup" or len(masters) != 1)
+        ):
             raise SourceDnaError(
                 f"source DNA master {master.sha256} is retired; it may only remain as a "
                 "library's single original primary, never as a backup or an added master"
