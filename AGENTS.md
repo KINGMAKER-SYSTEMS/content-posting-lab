@@ -520,6 +520,9 @@ read the relevant one before changing a service.
   `external--<sha256(exact pageId UTF-8)>`, never its handle. The double-hyphen
   prefix cannot be produced by the unchanged ordinary handle slugger. The closed external-owner set lives in the
   contract module so the router and the service read one definition.
+  Within one page capability request, recipe versions with equal material
+  profiles share a successful Syzygy listing. Failures are never cached.
+  Every new request reads afresh and each recipe plans independently.
   The subject listing must supply an indexed SHA-256 for every selectable
   object. Ordinary photo slideshow jobs pin key, size, and hash at admission;
   their snapshot identity includes all three. The runner compares the live
