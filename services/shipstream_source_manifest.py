@@ -690,9 +690,11 @@ def parse_shipstream_source_manifest(
             "masters": projected_masters,
         }
         try:
+            # A page library may still list a master retired after it was
+            # added; the planner skips that master (resolve_source_recipe).
             return parse_source_dna_manifest(json.dumps(
                 document, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-            ).encode(), library_id)
+            ).encode(), library_id, keep_retired_masters=True)
         except SourceDnaError as error:
             raise ShipStreamSourceError(str(error)) from error
 

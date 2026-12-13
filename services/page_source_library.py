@@ -62,6 +62,7 @@ from services import source_dna_registry as registry
 from services.control_plane_sources import SourceRecipe, canonical_source_identity
 from services.shipstream_source_manifest import ShipStreamNotConfigured, shipstream_origin
 from services.source_dna_registry import (
+    HELD_MASTER_SHAS,
     MASTER_FIELDS,
     RETIRED_MASTER_SHAS,
     MasterSource,
@@ -124,7 +125,7 @@ def _parse_master(row: Any, page_id: str, format_slug: str) -> MasterSource | No
     except (SourceDnaError, TypeError, ValueError):
         return None
     (master,) = library.masters
-    if master.sha256 in RETIRED_MASTER_SHAS:
+    if master.sha256 in RETIRED_MASTER_SHAS or master.sha256 in HELD_MASTER_SHAS:
         return None
     return replace(master, role="backup", grade_override=None)
 
@@ -153,7 +154,7 @@ def registered_masters(page_id: str, format_slug: str) -> list[MasterSource]:
         replace(master, role="backup")
         for library in registered_libraries(page_id, format_slug)
         for master in library.masters
-        if master.sha256 not in RETIRED_MASTER_SHAS
+        if master.sha256 not in RETIRED_MASTER_SHAS and master.sha256 not in HELD_MASTER_SHAS
     ]
 
 
@@ -586,6 +587,7 @@ def library_recipe(
     for master in candidates:
         if (
             master.sha256 in RETIRED_MASTER_SHAS
+            or master.sha256 in HELD_MASTER_SHAS
             or master.sha256 in evidence.tainted
             or canonical_source_identity(master.provenance.get("sourceUrl")) is None
             or not footage_named(original_source_keys(master))

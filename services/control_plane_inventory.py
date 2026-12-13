@@ -1012,6 +1012,16 @@ def _dossier_source_recipe(publication: dict[str, Any] | None, refusal_reasons: 
     )
 
 
+def _dossier_source_refusal_reasons(publication: dict[str, Any] | None) -> list[str]:
+    """The named reasons a publication's source recipe is refused (may be [])."""
+    reasons: list[str] = []
+    if publication is not None:
+        resolve_source_recipe(
+            publication, base_recipe_lookup=_registered_recipe, refusal_reasons=reasons,
+        )
+    return reasons
+
+
 def _claim_unique_generated_clip(
     job_id: str, manifest: dict[str, Any],
 ) -> None:
