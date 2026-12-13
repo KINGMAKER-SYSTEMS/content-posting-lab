@@ -519,6 +519,9 @@ def capabilities(
     # A dossier version is executable only when its server-owned base prompt
     # family, exact provider model, runtime credential, and typed treatment are
     # all available. Registration alone never becomes a capability.
+    # One page intent per request. Equal frozen material profiles resolve to
+    # the same library, but each recipe still plans against its own reservations.
+    libraries_by_profile = {}
     for _, publication in registered_bindings:
         publication_engine = publication.get("engine")
         # A listed pool-supplied page with no Lab library id still advertises
@@ -603,7 +606,11 @@ def capabilities(
                 )
                 continue
             try:
-                library = load_syzygy_library(slideshow_recipe_profile, master_pages)
+                if slideshow_recipe_profile not in libraries_by_profile:
+                    libraries_by_profile[slideshow_recipe_profile] = load_syzygy_library(
+                        slideshow_recipe_profile, master_pages,
+                    )
+                library = libraries_by_profile[slideshow_recipe_profile]
             except (SyzygyError, AttributeError):
                 zero_plan_recipes.append(
                     _zero_plan_recipe(publication, LIBRARY_LOAD_FAILED)

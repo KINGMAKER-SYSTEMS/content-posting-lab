@@ -515,6 +515,33 @@ def test_capability_zero_entry_carries_zero_reason(monkeypatch, tmp_path):
     assert entry["zeroReason"] == reasons.LIBRARY_BELOW_MINIMUM
 
 
+def test_capabilities_share_only_successful_reads_within_one_profile_and_request(monkeypatch, tmp_path):
+    recipe, library = _permutation_recipe_and_library()
+    publication = _capability_scaffold(monkeypatch, tmp_path, recipe=recipe, library=library)
+    bindings = [("k", {**publication, "recipeVersion": version}) for version in ("v1", "v2", "v3")]
+    monkeypatch.setattr(cp, "list_registered_recipe_bindings", lambda *_: bindings)
+    monkeypatch.setattr(cp, "resolve_material_profile",
+                        lambda pub, spec: "other" if pub["recipeVersion"] == "v3" else "shared")
+    reads = []
+
+    def load(profile, master_pages):
+        reads.append(profile)
+        if len(reads) == 1:
+            raise ss.SyzygyUnavailable("transient")
+        return library if len(reads) <= 3 else replace(library, objects=library.objects[:2])
+
+    monkeypatch.setattr(cp, "load_syzygy_library", load)
+    first = cp.capabilities(x_rt_page_id="acct:guard-page", x_page_id=None)
+    assert first["zeroPlanRecipes"][0]["zeroReason"] == reasons.LIBRARY_LOAD_FAILED
+    assert [entry["recipeVersion"] for entry in first["capabilities"]] == ["v2", "v3"]
+    assert reads == ["shared", "shared", "other"]
+
+    second = cp.capabilities(x_rt_page_id="acct:guard-page", x_page_id=None)
+    assert reads[3:] == ["shared", "other"]
+    assert [entry["recipeVersion"] for entry in second["capabilities"]] == ["v1", "v2", "v3"]
+    assert all(entry["zeroReason"] == reasons.LIBRARY_BELOW_MINIMUM for entry in second["capabilities"])
+
+
 def test_capability_library_load_failure_lands_in_zero_plan_recipes(monkeypatch, tmp_path):
     recipe, library = _permutation_recipe_and_library()
     _capability_scaffold(
