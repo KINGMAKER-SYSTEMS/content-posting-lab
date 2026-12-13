@@ -88,6 +88,8 @@ RETIRED_MASTER_SHAS = frozenset({
     "4fa225e534454f060a2ed68336bdd8d65a0366b84901d014ddb56de5306a0899",
     # 66ad7fbb = dashboardconfessions0, channel "AdventureEveryDay": third-party channel mark kept in frame (claude-verify 12-12 ruling).
     "66ad7fbb5871f4d80d08686a813a551c0c3a6a18132c32903cab889eb9b07b7c",
+    # 6eb9ef4a = lovenightwalks, channel "Walking Viking": third-party channel mark kept whole just outside the Lab crop (claude-verify 12-12 ruling).
+    "6eb9ef4ab3c7ef464105a7b71105f1995efe3bb0b37ed07c49db7f7fea8d396c",
 })
 
 
