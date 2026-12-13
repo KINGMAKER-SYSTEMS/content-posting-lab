@@ -142,6 +142,9 @@ HELD_MASTER_SHAS = frozenset({
     "9bae04e71f5159c1ecf340cb504df561b014a278ac386a17588ca170bfe1bb57",
     "d7a0a245d5da371217c132f403bed902ffc2dc836d0f2b062630a8c79d3102ca",
     "7511cfa8a719736ac2d3fda73495f63003c67303e1e2e80219d6258d5d8c3fa2",
+    # 8752f50f = izzyfliessolo: a cropped copy of 8dfafbc2 (retired, "Beautiful World 4K & Film Music" mark); the crop
+    # cuts the mark out of frame (owner crop decision pending).
+    "8752f50fb137ec50ffc04fef142730599d9adc737b733aa8b1c0b6b51b7a334b",
 })
 
 
