@@ -357,50 +357,40 @@ def test_the_planner_itself_never_cuts_a_blocked_master(monkeypatch, blocked):
     assert explain_empty_source_plan(only_blocked, set()) == expected
 
 
-# Two masters retired whole (lead 12-13 ruling): the source channel burns a
-# location title into the picture at every stop. Both sit in real ShipStream
-# page libraries next to clean masters, and those libraries were published
-# before the masters were retired.
+
+# her-midnight-run and city.pines (lead 12-13 ruling): their source channels
+# burn a location title into the picture at every stop, so each master cut
+# from those videos is retired whole; one more city.pines master is held
+# (burned "SUBSCRIBE" captions, suspect until a strip check). Each page's
+# ShipStream library binds ONE master, the current one, and it is retired, so
+# neither page keeps a clean master there: the page goes to zero with the
+# named reason, which is the intended result. Libraries were published before
+# the retire, as in production.
 HER_MIDNIGHT_RUN = "4f4c6c588965b813d622b8c2f9ea0ce6ecef72f79ba73b7d9b85d17afa6b6e41"
 CITY_PINES = "4e2a4757bc3999ece85072a1af189308e34c9e6f56679e9618e124a09ee4cb30"
-LOCATION_TITLE = [
-    pytest.param(HER_MIDNIGHT_RUN, id="her-midnight-run"),
-    pytest.param(CITY_PINES, id="city-pines"),
-]
-LOCATION_TITLE_LIBRARIES = [
-    pytest.param(lambda sha: [sha, CLEAN_A], id="retired+clean"),
-    pytest.param(lambda sha: [CLEAN_A, sha, CLEAN_B], id="clean+retired+clean"),
-]
+LOCATION_TITLE_RETIRED = (
+    HER_MIDNIGHT_RUN,
+    "d198468ab411b440d8a5592df20425a66f266a2dfb715a46f8d154749549c9da",  # her, 83aIRXC9x00 60-660 s
+    "26b306099ba92ec54bcd12a2bb1b40422e45906a8df6acdd51507ed67bcdff02",  # her, 83aIRXC9x00 700-1300 s
+    CITY_PINES,
+    "bfdcf82097ec560827c5527256475fdcb283b9b63bb03875ca5d0b6300e2fe2a",  # city, IzX4Uwj9RmM 60-660 s
+)
+LOCATION_TITLE_HELD = (
+    "5dc08ee812533c0651a50171db52a2c4a7583f6228b5980e34aae8c9bb333ccb",  # city, 43lJcIpsj1o
+)
+LOCATION_TITLE_BLOCKED = LOCATION_TITLE_RETIRED + LOCATION_TITLE_HELD
 
 
-@pytest.mark.parametrize("sha", LOCATION_TITLE)
-def test_location_title_masters_are_retired_not_held(sha):
-    assert sha in RETIRED_MASTER_SHAS
-    assert sha not in HELD_MASTER_SHAS
+def test_location_title_masters_are_on_the_right_list():
+    for sha in LOCATION_TITLE_RETIRED:
+        assert sha in RETIRED_MASTER_SHAS and sha not in HELD_MASTER_SHAS, sha
+    for sha in LOCATION_TITLE_HELD:
+        assert sha in HELD_MASTER_SHAS and sha not in RETIRED_MASTER_SHAS, sha
 
 
-@pytest.mark.parametrize("shape", LOCATION_TITLE_LIBRARIES)
-@pytest.mark.parametrize("sha", LOCATION_TITLE)
-def test_location_title_master_library_parses_and_plans_no_window_from_it(monkeypatch, sha, shape):
-    """The page library still parses with the retired master in it, and the
-    planner never takes a cut window from that master."""
-    shas = shape(sha)
-    library = _use_library(monkeypatch, shas)
-    assert {master.sha256 for master in library.masters} == set(shas)
-    resolved = resolve_source_recipe(_publication(library.library_id))
-    assert resolved is not None
-    assert sha not in {master.sha256 for master in resolved.masters}
-    cuts = plan_source_cuts(resolved, 12, set())
-    assert cuts
-    assert sha not in {cut.master.sha256 for cut in cuts}
-
-
-@pytest.mark.parametrize("shape", LOCATION_TITLE_LIBRARIES)
-@pytest.mark.parametrize("sha", LOCATION_TITLE)
-def test_location_title_master_page_keeps_cutting_from_its_clean_masters(page, monkeypatch, sha, shape):
-    """The production order: the page published its library while the master
-    was still cuttable, then the master was retired. /capabilities still offers
-    the page, and a job takes every cut from the clean masters."""
+def _published_before_block(monkeypatch, client_bind, shas, blocked):
+    """Register the page while ``blocked`` were still cuttable, then restore
+    the real lists, as happened in production."""
     import services.control_plane_sources as sources
     import services.dossier_ingredients as ingredients
     import services.page_source_library as page_library
@@ -408,12 +398,59 @@ def test_location_title_master_page_keeps_cutting_from_its_clean_masters(page, m
 
     modules = (sources, ingredients, page_library, registry)
     for module in modules:
-        monkeypatch.setattr(module, "RETIRED_MASTER_SHAS", RETIRED_MASTER_SHAS - {sha})
-    client, bind = page
-    shas = shape(sha)
-    _, payload = bind(shas)
+        monkeypatch.setattr(module, "RETIRED_MASTER_SHAS", RETIRED_MASTER_SHAS - set(blocked))
+        monkeypatch.setattr(module, "HELD_MASTER_SHAS", HELD_MASTER_SHAS - set(blocked))
+    published = client_bind(shas)
     for module in modules:
         monkeypatch.setattr(module, "RETIRED_MASTER_SHAS", RETIRED_MASTER_SHAS)
+        monkeypatch.setattr(module, "HELD_MASTER_SHAS", HELD_MASTER_SHAS)
+    return published
+
+
+@pytest.mark.parametrize("sha", [
+    pytest.param(HER_MIDNIGHT_RUN, id="her-midnight-run"),
+    pytest.param(CITY_PINES, id="city-pines"),
+])
+def test_her_and_city_libraries_as_published_keep_no_clean_master(page, monkeypatch, sha):
+    """The page's library as published (one master, now retired) still parses,
+    and the page is refused with source_master_retired on both routes."""
+    client, bind = page
+    library, payload = _published_before_block(monkeypatch, bind, [sha], [sha])
+    assert [master.sha256 for master in library.masters] == [sha]
+    body = _capability(client)
+    assert not [row for row in body["capabilities"] if row["recipeId"] == payload["recipeId"]]
+    zero = [row for row in body["zeroPlanRecipes"] if row["recipeId"] == payload["recipeId"]]
+    assert zero and zero[0]["zeroReason"] == SOURCE_MASTER_RETIRED, body
+    refused = client.post(
+        "/api/control-plane/v1/jobs", json=_job_body(payload), headers=_headers("skip-job-location-title-live"),
+    )
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == SOURCE_MASTER_RETIRED
+
+
+@pytest.mark.parametrize("sha", LOCATION_TITLE_BLOCKED)
+def test_no_window_is_planned_from_a_location_title_master(monkeypatch, sha):
+    """Next to a clean master, the blocked master is skipped, never cut."""
+    library = _use_library(monkeypatch, [sha, CLEAN_A])
+    assert {master.sha256 for master in library.masters} == {sha, CLEAN_A}
+    resolved = resolve_source_recipe(_publication(library.library_id))
+    assert resolved is not None
+    assert {master.sha256 for master in resolved.masters} == {CLEAN_A}
+    cuts = plan_source_cuts(resolved, 12, set())
+    assert cuts and {cut.master.sha256 for cut in cuts} == {CLEAN_A}
+    # The planner drops it even when a recipe carries it anyway.
+    (clean,) = resolved.masters
+    smuggled = replace(clean, sha256=sha, source_id=f"history-{sha}")
+    cuts = plan_source_cuts(replace(resolved, masters=(smuggled, clean)), 12, set())
+    assert cuts and {cut.master.sha256 for cut in cuts} == {CLEAN_A}
+    assert plan_source_cuts(replace(resolved, masters=(smuggled,)), 3, set()) == []
+
+
+@pytest.mark.parametrize("sha", LOCATION_TITLE_BLOCKED)
+def test_no_job_cut_comes_from_a_location_title_master(page, monkeypatch, sha):
+    """Through /capabilities and POST /v1/jobs, published before the block."""
+    client, bind = page
+    _, payload = _published_before_block(monkeypatch, bind, [sha, CLEAN_A], [sha])
     rows = [row for row in _capability(client)["capabilities"] if row["recipeId"] == payload["recipeId"]]
     assert rows and rows[0]["maxQuantity"] > 0
     created = client.post(
@@ -421,6 +458,5 @@ def test_location_title_master_page_keeps_cutting_from_its_clean_masters(page, m
     )
     assert created.status_code == 200, created.text
     job = cp._load_jobs()["jobs"][created.json()["jobId"]]
-    cut_shas = {cut["masterSha256"] for cut in job["sourceCuts"]}
     assert len(job["sourceCuts"]) == 3
-    assert cut_shas and cut_shas <= set(shas) - {sha}
+    assert {cut["masterSha256"] for cut in job["sourceCuts"]} == {CLEAN_A}

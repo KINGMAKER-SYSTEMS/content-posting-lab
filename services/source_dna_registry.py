@@ -96,6 +96,13 @@ RETIRED_MASTER_SHAS = frozenset({
     # 4e2a4757 = city.pines (acct:rail:8e3687edf4da706b5d73cdb5): the source channel burns a location title into the picture at every stop, found
     # at many times (19.6-21.7 s, "LAMBETH BRIDGE" 445-450 s, "LAMBETH SOUTH LONDON" 471-476 s), so the whole master is retired (lead 12-13 ruling).
     "4e2a4757bc3999ece85072a1af189308e34c9e6f56679e9618e124a09ee4cb30",
+    # Earlier her-midnight-run and city.pines masters cut from the same title-stamping source videos, retired whole for the same reason (lead 12-13 ruling):
+    # d198468a = her-midnight-run, YouTube 83aIRXC9x00 60-660 s.
+    "d198468ab411b440d8a5592df20425a66f266a2dfb715a46f8d154749549c9da",
+    # 26b30609 = her-midnight-run, YouTube 83aIRXC9x00 700-1300 s.
+    "26b306099ba92ec54bcd12a2bb1b40422e45906a8df6acdd51507ed67bcdff02",
+    # bfdcf820 = city.pines, YouTube IzX4Uwj9RmM 60-660 s.
+    "bfdcf82097ec560827c5527256475fdcb283b9b63bb03875ca5d0b6300e2fe2a",
 })
 
 # Held masters: paused, not retired. Each one waits on the owner's decision
@@ -112,6 +119,8 @@ HELD_MASTER_SHAS = frozenset({
     "9bae04e71f5159c1ecf340cb504df561b014a278ac386a17588ca170bfe1bb57",
     "d7a0a245d5da371217c132f403bed902ffc2dc836d0f2b062630a8c79d3102ca",
     "7511cfa8a719736ac2d3fda73495f63003c67303e1e2e80219d6258d5d8c3fa2",
+    # 5dc08ee8 = city.pines, YouTube 43lJcIpsj1o: burned-in "SUBSCRIBE" captions seen; suspect until a strip check (owner decision pending).
+    "5dc08ee812533c0651a50171db52a2c4a7583f6228b5980e34aae8c9bb333ccb",
 })
 
 
