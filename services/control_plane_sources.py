@@ -667,7 +667,13 @@ def _merged_reservations(
     master: MasterSource, identity: str | None,
     exclusions: list[tuple[str, str | None, int, int]] | None,
 ) -> list[tuple[int, int]]:
-    """Other pages' reservations of this master on its library timeline, merged."""
+    """Every reserved window the Worker sends for this master, merged, on its library timeline.
+
+    The Worker's list (constraints.sourceWindowExclusions) holds other pages'
+    cuts and this page's own vault-pool clips (cut outside the Lab, so this
+    job store never saw them). A window applies when its identity matches and
+    it names this master or no master; it carries no page, so none is filtered.
+    """
     merged: list[list[int]] = []
     for begin, end in sorted(
         (start - master.source_offset_ms, end - master.source_offset_ms)
@@ -1217,8 +1223,9 @@ def plan_source_cuts(
     they were cut at). No window within MIN_START_GAP_MS of one of those (same
     length) is ever planned: a cut never renders the same bytes twice.
     ``history`` maps ``sha:start:duration`` to when it was cut (CutUse); a
-    window without one counts as the oldest. Windows overlapping another
-    page's reservation (``exclusions``) are never candidates.
+    window without one counts as the oldest. Windows overlapping a reserved
+    window the Worker sent (``exclusions``: other pages' cuts and this page's
+    own vault-pool clips) are never candidates.
 
     The plan is empty or short only when no further never-cut window fits:
     explain_empty_source_plan names why an empty plan is empty
