@@ -105,6 +105,27 @@ def test_a_retired_master_is_refused_when_re_added_as_backup_or_extra_primary():
             parse_source_dna_manifest(add_retired(role), "pov-night-core-between-the-lines66-automation-v2")
 
 
+@pytest.mark.parametrize("sha", [
+    "4f4c6c588965b813d622b8c2f9ea0ce6ecef72f79ba73b7d9b85d17afa6b6e41",  # her-midnight-run
+    "4e2a4757bc3999ece85072a1af189308e34c9e6f56679e9618e124a09ee4cb30",  # city.pines
+    "d198468ab411b440d8a5592df20425a66f266a2dfb715a46f8d154749549c9da",  # her-midnight-run, earlier master
+    "26b306099ba92ec54bcd12a2bb1b40422e45906a8df6acdd51507ed67bcdff02",  # her-midnight-run, earlier master
+    "bfdcf82097ec560827c5527256475fdcb283b9b63bb03875ca5d0b6300e2fe2a",  # city.pines, earlier master
+])
+def test_masters_with_a_burned_in_location_title_are_refused_as_a_backup(sha):
+    """These masters come from source videos that burn place names into the
+    picture at every stop. They are retired whole, so no committed library may
+    add them back."""
+    import services.source_dna_registry as registry
+
+    value = json.loads((registry.MANIFEST_DIR / "pov-night-core-between-the-lines66-automation-v2.json").read_bytes())
+    value["masters"].append({**value["masters"][0], "sourceId": "zz-retired-backup", "role": "backup",
+                             "sha256": sha, "storageKey": f"source-dna/pov-night-core/retired/{sha}.mp4"})
+    raw = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    with pytest.raises(SourceDnaError, match="retired"):
+        parse_source_dna_manifest(raw, "pov-night-core-between-the-lines66-automation-v2")
+
+
 def test_a_retired_master_may_remain_as_a_librarys_single_original_primary():
     """The retired old-tt library still parses: its 3816ff5c primary is history,
     never cuttable, because nothing offers or resolves that library any more."""

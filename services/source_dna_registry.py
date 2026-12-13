@@ -90,6 +90,19 @@ RETIRED_MASTER_SHAS = frozenset({
     "66ad7fbb5871f4d80d08686a813a551c0c3a6a18132c32903cab889eb9b07b7c",
     # 6eb9ef4a = lovenightwalks, channel "Walking Viking": third-party channel mark kept whole just outside the Lab crop (claude-verify 12-12 ruling).
     "6eb9ef4ab3c7ef464105a7b71105f1995efe3bb0b37ed07c49db7f7fea8d396c",
+    # 4f4c6c58 = her-midnight-run: the source channel burns a location title into the picture at every stop, found at many times
+    # ("TAKEBASHI JCT" from ~215 s, "TANIMACHI JCT" ~535-545 s, "TOKYO TOWER" at the end), so the whole master is retired (lead 12-13 ruling).
+    "4f4c6c588965b813d622b8c2f9ea0ce6ecef72f79ba73b7d9b85d17afa6b6e41",
+    # 4e2a4757 = city.pines (acct:rail:8e3687edf4da706b5d73cdb5): the source channel burns a location title into the picture at every stop, found
+    # at many times (19.6-21.7 s, "LAMBETH BRIDGE" 445-450 s, "LAMBETH SOUTH LONDON" 471-476 s), so the whole master is retired (lead 12-13 ruling).
+    "4e2a4757bc3999ece85072a1af189308e34c9e6f56679e9618e124a09ee4cb30",
+    # Earlier her-midnight-run and city.pines masters cut from the same title-stamping source videos, retired whole for the same reason (lead 12-13 ruling):
+    # d198468a = her-midnight-run, YouTube 83aIRXC9x00 60-660 s.
+    "d198468ab411b440d8a5592df20425a66f266a2dfb715a46f8d154749549c9da",
+    # 26b30609 = her-midnight-run, YouTube 83aIRXC9x00 700-1300 s.
+    "26b306099ba92ec54bcd12a2bb1b40422e45906a8df6acdd51507ed67bcdff02",
+    # bfdcf820 = city.pines, YouTube IzX4Uwj9RmM 60-660 s.
+    "bfdcf82097ec560827c5527256475fdcb283b9b63bb03875ca5d0b6300e2fe2a",
 })
 
 # Held masters: paused, not retired. Each one waits on the owner's decision
