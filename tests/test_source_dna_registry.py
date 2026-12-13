@@ -126,6 +126,26 @@ def test_masters_with_a_burned_in_location_title_are_refused_as_a_backup(sha):
         parse_source_dna_manifest(raw, "pov-night-core-between-the-lines66-automation-v2")
 
 
+@pytest.mark.parametrize("sha", [
+    "400919d4a86fd2b6631a09268934cd08b739693f298c790a095b72eac407dcba",  # izzyfliessolo, 339 s
+    "8dfafbc2385ca61b7a9b35958a3179530ab4159fc0eed720ac411e5e3940f651",  # izzyfliessolo, 600 s
+    "fa5a8c630535623d522064721220469f5f7a47038918fbfd2b9d28d431cf94d7",  # izzyfliessolo, 73 s
+    "b471c36ef6258e71f7ab7b961dbfd1505f3f55b3b531dfb4646c92f2e155fe20",  # izzyfliessolo, 600 s
+])
+def test_izzy_masters_with_a_channel_mark_are_refused_as_a_backup(sha):
+    """These izzyfliessolo masters keep the "Beautiful World 4K & Film Music"
+    channel mark in frame for their whole length. They are retired whole, so no
+    committed library may add them back."""
+    import services.source_dna_registry as registry
+
+    value = json.loads((registry.MANIFEST_DIR / "pov-night-core-between-the-lines66-automation-v2.json").read_bytes())
+    value["masters"].append({**value["masters"][0], "sourceId": "zz-retired-backup", "role": "backup",
+                             "sha256": sha, "storageKey": f"source-dna/pov-night-core/retired/{sha}.mp4"})
+    raw = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    with pytest.raises(SourceDnaError, match="retired"):
+        parse_source_dna_manifest(raw, "pov-night-core-between-the-lines66-automation-v2")
+
+
 def test_a_retired_master_may_remain_as_a_librarys_single_original_primary():
     """The retired old-tt library still parses: its 3816ff5c primary is history,
     never cuttable, because nothing offers or resolves that library any more."""
