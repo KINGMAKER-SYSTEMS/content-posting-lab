@@ -115,6 +115,17 @@ RETIRED_MASTER_SHAS = frozenset({
     "2b92acbe379c1217bd11040e5d5c6d29c72f0437b3e4c0d2bae2a1b0deaeef48",
     # 6e38aa63 = tender.acres, channel "Scenes By Sevy": third-party channel mark kept in frame (claude-verify 12-12 ruling).
     "6e38aa63a11a71d70cc15e9ae7606edb27fa6b49a04f640d1262caf218a486e4",
+    # Earlier izzyfliessolo masters from the same "Beautiful World 4K & Film Music" channel as 40da2ab7 and 4fa225e5: the channel mark sits at
+    # bottom centre for the whole length, a third-party channel mark kept in frame, so each whole master is retired (t-rsi 12-13 frame check, lead 12-13 ruling).
+    # 400919d4 = izzyfliessolo, 339 s master: mark at bottom centre from start to end, no clean span.
+    "400919d4a86fd2b6631a09268934cd08b739693f298c790a095b72eac407dcba",
+    # 8dfafbc2 = izzyfliessolo, 600 s master: mark at bottom centre from start to end.
+    "8dfafbc2385ca61b7a9b35958a3179530ab4159fc0eed720ac411e5e3940f651",
+    # fa5a8c63 = izzyfliessolo, 73 s master: mark at bottom centre from start to end.
+    "fa5a8c630535623d522064721220469f5f7a47038918fbfd2b9d28d431cf94d7",
+    # b471c36e = izzyfliessolo, 600 s master: mark at bottom centre from start to end, plus a full-frame
+    # "Welcome to ... Beautiful World 4k film" card at 574.5-578.5 s.
+    "b471c36ef6258e71f7ab7b961dbfd1505f3f55b3b531dfb4646c92f2e155fe20",
 })
 
 # Held masters: paused, not retired. Each one waits on the owner's decision

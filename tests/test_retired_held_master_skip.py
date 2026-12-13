@@ -452,3 +452,78 @@ def test_no_job_cut_comes_from_a_location_title_master(page, monkeypatch, sha):
     job = cp._load_jobs()["jobs"][created.json()["jobId"]]
     assert len(job["sourceCuts"]) == 3
     assert {cut["masterSha256"] for cut in job["sourceCuts"]} == {CLEAN_A}
+
+
+# izzyfliessolo (lead 12-13 ruling): four earlier masters from the same
+# "Beautiful World 4K & Film Music" channel as the already retired 40da2ab7 and
+# 4fa225e5 keep the channel mark at bottom centre for their whole length, so
+# each is retired whole. izzy's ShipStream library binds ONE master: today it
+# is 40da2ab7 (already retired), and these four sit in its previousMasters, so
+# pointing the page back at any of them must still give zero cuts.
+IZZY_CURRENT = "40da2ab7902577407d471052d7dfb07431a8da5164eed3844dbd9d18974d391a"
+IZZY_CHANNEL_MARK_RETIRED = (
+    "400919d4a86fd2b6631a09268934cd08b739693f298c790a095b72eac407dcba",  # 339 s
+    "8dfafbc2385ca61b7a9b35958a3179530ab4159fc0eed720ac411e5e3940f651",  # 600 s
+    "fa5a8c630535623d522064721220469f5f7a47038918fbfd2b9d28d431cf94d7",  # 73 s
+    "b471c36ef6258e71f7ab7b961dbfd1505f3f55b3b531dfb4646c92f2e155fe20",  # 600 s, plus a channel card at 574.5-578.5 s
+)
+
+
+def test_izzy_channel_mark_masters_are_retired_not_held():
+    for sha in (IZZY_CURRENT, *IZZY_CHANNEL_MARK_RETIRED):
+        assert sha in RETIRED_MASTER_SHAS and sha not in HELD_MASTER_SHAS, sha
+
+
+@pytest.mark.parametrize("sha", [
+    pytest.param(IZZY_CURRENT, id="izzy-current-40da2ab7"),
+    *[pytest.param(sha, id=f"izzy-previous-{sha[:8]}") for sha in IZZY_CHANNEL_MARK_RETIRED],
+])
+def test_izzy_library_bound_to_one_marked_master_keeps_no_clean_master(page, monkeypatch, sha):
+    """izzy's library with its one master (current or a previous one) still
+    parses, and the page is refused with source_master_retired on both routes."""
+    client, bind = page
+    library, payload = _published_before_block(monkeypatch, bind, [sha], [sha])
+    assert [master.sha256 for master in library.masters] == [sha]
+    body = _capability(client)
+    assert not [row for row in body["capabilities"] if row["recipeId"] == payload["recipeId"]]
+    zero = [row for row in body["zeroPlanRecipes"] if row["recipeId"] == payload["recipeId"]]
+    assert zero and zero[0]["zeroReason"] == SOURCE_MASTER_RETIRED, body
+    refused = client.post(
+        "/api/control-plane/v1/jobs", json=_job_body(payload), headers=_headers("skip-job-izzy-mark-live"),
+    )
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == SOURCE_MASTER_RETIRED
+
+
+@pytest.mark.parametrize("sha", IZZY_CHANNEL_MARK_RETIRED)
+def test_no_window_is_planned_from_an_izzy_channel_mark_master(monkeypatch, sha):
+    """Next to a clean master, the retired master is skipped, never cut."""
+    library = _use_library(monkeypatch, [sha, CLEAN_A])
+    assert {master.sha256 for master in library.masters} == {sha, CLEAN_A}
+    resolved = resolve_source_recipe(_publication(library.library_id))
+    assert resolved is not None
+    assert {master.sha256 for master in resolved.masters} == {CLEAN_A}
+    cuts = plan_source_cuts(resolved, 12, set())
+    assert cuts and {cut.master.sha256 for cut in cuts} == {CLEAN_A}
+    # The planner drops it even when a recipe carries it anyway.
+    (clean,) = resolved.masters
+    smuggled = replace(clean, sha256=sha, source_id=f"history-{sha}")
+    cuts = plan_source_cuts(replace(resolved, masters=(smuggled, clean)), 12, set())
+    assert cuts and {cut.master.sha256 for cut in cuts} == {CLEAN_A}
+    assert plan_source_cuts(replace(resolved, masters=(smuggled,)), 3, set()) == []
+
+
+@pytest.mark.parametrize("sha", IZZY_CHANNEL_MARK_RETIRED)
+def test_no_job_cut_comes_from_an_izzy_channel_mark_master(page, monkeypatch, sha):
+    """Through /capabilities and POST /v1/jobs, published before the retire."""
+    client, bind = page
+    _, payload = _published_before_block(monkeypatch, bind, [sha, CLEAN_A], [sha])
+    rows = [row for row in _capability(client)["capabilities"] if row["recipeId"] == payload["recipeId"]]
+    assert rows and rows[0]["maxQuantity"] > 0
+    created = client.post(
+        "/api/control-plane/v1/jobs", json=_job_body(payload), headers=_headers("skip-job-izzy-mark"),
+    )
+    assert created.status_code == 200, created.text
+    job = cp._load_jobs()["jobs"][created.json()["jobId"]]
+    assert len(job["sourceCuts"]) == 3
+    assert {cut["masterSha256"] for cut in job["sourceCuts"]} == {CLEAN_A}
