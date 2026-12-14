@@ -776,6 +776,32 @@ def list_registered_recipe_bindings(
     return resolved
 
 
+def newest_registered_source_library(page_id: str, format_slug: str) -> str | None:
+    """The source library named by this page's newest registered recipe.
+
+    The Worker registers a recipe here each time it publishes one, and a relock
+    rewrites the record, so the newest file is the page's latest publication.
+    None when the page has no recipe for the format or the newest names no library.
+    """
+    _registered_records()  # refresh the cache; each signature carries the file's mtime
+    with _recipe_cache_lock:
+        rows = [
+            (signature[3], str(path), record)
+            for path, (signature, record) in _recipe_cache.items()
+            if record.get("status") == "registered"
+            and record.get("pageId") == page_id
+            and str(record.get("recipeId") or "").partition(":")[0] == format_slug
+        ]
+    if not rows:
+        return None
+    try:
+        spec = json.loads(max(rows, key=lambda row: row[:2])[2]["recipeSpecCanonical"])
+        library_id = spec["production"]["sourceLibraryId"]
+    except (KeyError, TypeError, ValueError):
+        return None
+    return library_id if isinstance(library_id, str) and library_id else None
+
+
 def list_registered_recipes(page_id: str) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for record in _registered_records():

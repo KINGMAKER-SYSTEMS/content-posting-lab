@@ -833,8 +833,17 @@ def _sourced_ingredients(
     # impossible selection_required state. The one exception is a page POOL:
     # a registered library that lists a backup master (source_dna_registry
     # MASTER_ROLES) was curated by a reviewed commit, and its primary is never
-    # replaced by an imported or vault-followed master.
+    # replaced by an imported or vault-followed master. That holds only while
+    # the page still publishes its pool: once its newest recipe names another
+    # library, the page has left the pool and follows ShipStream like the rest.
     pooled = _pooled_library_ids(format_slug, page_id)
+    if pooled:
+        # routers.control_plane_recipes imports this module at load time.
+        from routers.control_plane_recipes import newest_registered_source_library
+
+        published = newest_registered_source_library(page_id, format_slug)
+        if published is not None and published not in pooled:
+            pooled = set()
     bound_master = next((option for option in master_options if option["libraryId"] in pooled), None)
     bound_master = bound_master or next((
         option for option in master_options

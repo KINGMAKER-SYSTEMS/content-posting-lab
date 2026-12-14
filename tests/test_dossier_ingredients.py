@@ -2,6 +2,7 @@
 
 import copy
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -690,9 +691,25 @@ def test_newest_ready_shipstream_import_binds_over_legacy_source_dna(monkeypatch
     assert "master-source-video:selection_required" not in dirtbike["blockers"]
 
 
-def test_an_imported_master_never_replaces_a_pooled_library_primary(monkeypatch, tmp_path):
-    """A registered library holding a backup master is a reviewed page pool:
-    a vault import is listed beside it but never bound over its primary."""
+POOL = "pov-dirt-bike-fixture-v1"
+
+
+@pytest.mark.parametrize(("published", "follows_shipstream"), [
+    pytest.param([], False, id="never-published"),
+    pytest.param([POOL], False, id="publishes-its-pool"),
+    pytest.param(["shipstream-older", POOL], False, id="came-back-to-its-pool"),
+    pytest.param([POOL, None], False, id="newest-names-no-library"),
+    # The page left its pool. The vault has since moved on to a newer import,
+    # which must still bind, or the Worker could never switch the page to it.
+    pytest.param([POOL, "shipstream-older"], True, id="left-its-pool"),
+])
+def test_an_import_replaces_a_pooled_primary_only_after_the_page_left_its_pool(
+    monkeypatch, tmp_path, published, follows_shipstream,
+):
+    """A registered library holding a backup master is a reviewed page pool: a
+    vault import is listed beside it and never bound over its primary while the
+    page publishes the pool. A page whose newest recipe names another library
+    has left the pool and follows ShipStream."""
     import services.dossier_ingredients as ingredients
     from services.shipstream_source_manifest import (
         parse_shipstream_source_projection,
@@ -760,13 +777,31 @@ def test_an_imported_master_never_replaces_a_pooled_library_primary(monkeypatch,
     pooled["masters"].append(backup)
     pooled_path.write_bytes((json.dumps(pooled, sort_keys=True, separators=(",", ":")) + "\n").encode())
 
+    recipes = tmp_path / "recipes"
+    recipes.mkdir()
+    monkeypatch.setenv("CONTENT_LAB_RECIPE_ROOT", str(recipes))
+    # Names sort against publish order, so only the file time can pick the newest.
+    rows = [(page_id, "pov-dirt-bike:master", library) for library in published]
+    # Newer recipes of another page or another format never count.
+    rows += [("tt-other", "pov-dirt-bike:master", "shipstream-other"),
+             (page_id, "pov-scenic:master", "shipstream-other")]
+    for order, (owner, recipe_id, library) in enumerate(rows):
+        path = recipes / f"{9 - order}.json"
+        path.write_text(json.dumps({
+            "status": "registered", "pageId": owner, "recipeId": recipe_id,
+            "recipeSpecCanonical": json.dumps({"production": {"sourceLibraryId": library}}),
+        }))
+        os.utime(path, ns=(order * 10**9, order * 10**9))
+
     catalog = ingredients.build_dossier_ingredient_catalog(page_id, intent, revision)
     dirtbike = _format(catalog, "pov-dirt-bike")
     master = _ingredient(dirtbike, "master-source-video")
 
     assert master["status"] == "bound"
-    assert master["binding"]["libraryId"] == "pov-dirt-bike-fixture-v1"
-    assert imported_sha not in {item["sha256"] for item in master["binding"]["masters"]}
+    assert master["binding"]["libraryId"] == (
+        projection.source_library.library_id if follows_shipstream else POOL
+    )
+    assert (imported_sha in {item["sha256"] for item in master["binding"]["masters"]}) is follows_shipstream
     assert {option["libraryId"] for option in master["options"]} == {
         "pov-dirt-bike-fixture-v1",
         projection.source_library.library_id,
