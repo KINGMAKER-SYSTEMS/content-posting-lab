@@ -572,9 +572,21 @@ CROPPED_MARK_RETIRED = (
     "7c41131175e4b244b6a67dec15e6f902b6b3645ea77715419491ef534bd1ba55",  # lovenightwalks
     "9fe8f9335d685a2402e4287f862fff758d05bbf788d46853ce99058d8dcd4839",  # lovenightwalks
 )
+# Lead 12-14 ruling: other people's own films with recognisable faces, and four
+# masters with another channel's mark. Refused the same way.
+OTHERS_FOOTAGE_RETIRED = (
+    "fe100ca026342ca5f2192f52f4c6496f7a65d90b96ebe4ca476547018a83711c",
+    "11012025b9db971dd139b5da7cc9e6924ff0d76cd0d99d3f3ddefcd95b6e44e1",
+    "1ae9e00d30d44c6a4ed606fbb539199cb39e9adb0c2a20476b970f3b49a49c84",
+    "121d341d6c304233253febbef4bd43feb6092dc234bf2ad025331af9149e8fae",  # dohardthings80
+    "58f7de761bb01e332a731f7c5dad0675544638b981611c8ecdfd30e39aba184c",  # dohardthings80
+    "04ba5432ce66c363413f7205c4f1ee69c048faac40ff08af2c97f68390cbf7cb",  # head.spinz.mp3
+    "5244c1cb3baa4cf074da9ff324580f1e9e842801981ba085b6c6c8ed350f2d31",  # head.spinz.mp3
+    "3c0dce51cc39f9d03cb701b80d90a5bd4aed56e7be40ea918cd8f093723760cd",  # bluehour.kindling
+)
 
 
-@pytest.mark.parametrize("sha", CROPPED_MARK_RETIRED, ids=lambda sha: sha[:8])
+@pytest.mark.parametrize("sha", CROPPED_MARK_RETIRED + OTHERS_FOOTAGE_RETIRED, ids=lambda sha: sha[:8])
 def test_no_window_is_planned_from_a_cropped_mark_master(monkeypatch, sha):
     """Next to a clean master, the retired one is skipped, never cut."""
     library = _use_library(monkeypatch, [sha, CLEAN_A])
@@ -585,7 +597,7 @@ def test_no_window_is_planned_from_a_cropped_mark_master(monkeypatch, sha):
     assert cuts and {cut.master.sha256 for cut in cuts} == {CLEAN_A}
 
 
-@pytest.mark.parametrize("sha", CROPPED_MARK_RETIRED, ids=lambda sha: sha[:8])
+@pytest.mark.parametrize("sha", CROPPED_MARK_RETIRED + OTHERS_FOOTAGE_RETIRED, ids=lambda sha: sha[:8])
 def test_a_library_bound_to_a_cropped_mark_master_is_refused_as_retired(page, monkeypatch, sha):
     """Published while the master was cuttable, bound to it alone: the library
     still parses, and the page is refused with source_master_retired on both routes."""

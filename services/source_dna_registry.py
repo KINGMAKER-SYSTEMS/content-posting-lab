@@ -212,6 +212,24 @@ RETIRED_MASTER_SHAS = frozenset({
     "7c41131175e4b244b6a67dec15e6f902b6b3645ea77715419491ef534bd1ba55",
     # 9fe8f933 = lovenightwalks.
     "9fe8f9335d685a2402e4287f862fff758d05bbf788d46853ce99058d8dcd4839",
+    # stay.golden.ponyb4: other people's own films, with recognisable faces of
+    # people who never agreed to be on our page (lead 12-14 ruling). No mark is
+    # involved; the footage itself is what we avoid.
+    # fe100ca0 = YouTube nDUJe33ojyk, a private home film.
+    "fe100ca026342ca5f2192f52f4c6496f7a65d90b96ebe4ca476547018a83711c",
+    # 11012025 = YouTube iP6E6ZqX9NQ, then TaHOfMxCYZA, joined in one file.
+    "11012025b9db971dd139b5da7cc9e6924ff0d76cd0d99d3f3ddefcd95b6e44e1",
+    # 1ae9e00d = YouTube TPtINdYoz3c.
+    "1ae9e00d30d44c6a4ed606fbb539199cb39e9adb0c2a20476b970f3b49a49c84",
+    # dohardthings80 (lead 12-14). 121d341d = YouTube ruGRqeuq1nI, a personal
+    # gym vlog. 58f7de76 = YouTube D-EUNplrzCg, another channel's name on it.
+    "121d341d6c304233253febbef4bd43feb6092dc234bf2ad025331af9149e8fae",
+    "58f7de761bb01e332a731f7c5dad0675544638b981611c8ecdfd30e39aba184c",
+    # head.spinz.mp3: YouTube -Era91hHjv0, another channel's logo on it.
+    "04ba5432ce66c363413f7205c4f1ee69c048faac40ff08af2c97f68390cbf7cb",
+    "5244c1cb3baa4cf074da9ff324580f1e9e842801981ba085b6c6c8ed350f2d31",
+    # bluehour.kindling: YouTube mvsU37rRu3Q, another channel's name on it.
+    "3c0dce51cc39f9d03cb701b80d90a5bd4aed56e7be40ea918cd8f093723760cd",
 })
 
 # Held masters: paused, not retired. Each one waits on the owner's decision.
