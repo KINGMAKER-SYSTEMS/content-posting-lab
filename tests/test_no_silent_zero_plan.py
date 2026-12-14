@@ -725,7 +725,7 @@ def _capabilities_bindings_loop(tree):
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.FunctionDef)
-            and node.name == "capabilities"
+            and node.name in {"capabilities", "_capabilities_entries"}
         ):
             for child in ast.walk(node):
                 if (

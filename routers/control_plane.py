@@ -69,6 +69,9 @@ from services.control_plane_inventory import (
     _capabilities_cache_key,
     _capabilities_cache_lookup,
     _capabilities_cache_store,
+    _capabilities_single_flight,
+    _CAPABILITIES_CACHE_TTL_SECONDS,
+    _SOURCED_CAPABILITIES_CACHE_TTL_SECONDS,
     _capabilities_catalog_signature,
     _capabilities_job_views,
     _contracts_freshness_signature,
@@ -383,8 +386,6 @@ def capabilities(
         return _capabilities_response([])
     master_pages, master_pages_hash = current
 
-    entries = []
-    zero_plan_recipes: list[dict[str, Any]] = []
     try:
         jobs_snapshot = _read_jobs_snapshot_object()
     except _JobsDecodeFailed as error:
@@ -419,22 +420,55 @@ def capabilities(
     # A registered slideshow binding resolves through a LIVE networked
     # fetch with no cheap pre-fetch version signal at all (see the comment
     # above _capabilities_cache_lock) — never cached, never read from
-    # cache. Checked before paying for the contracts/catalog stats below.
+    # cache. The key is still built for it (a few stat calls) so that
+    # callers asking at the same moment share one computation below.
     cacheable = not _capabilities_binding_has_slideshow(registered_bindings)
-    cache_key = None
+    cache_ttl = (
+        None if not cacheable
+        else _SOURCED_CAPABILITIES_CACHE_TTL_SECONDS
+        if any(publication.get("engine") in _SOURCED_ENGINES
+               for _, publication in registered_bindings)
+        else _CAPABILITIES_CACHE_TTL_SECONDS
+    )
+    contracts_signature = _contracts_freshness_signature()
+    catalog_signature = _capabilities_catalog_signature(registered_bindings)
+    binding_engines = _capabilities_binding_engines(registered_bindings)
+    cache_key = _capabilities_cache_key(
+        page_id, jobs_snapshot.generation, master_pages_hash, registry_hash,
+        contracts_signature, registered_bindings, binding_engines,
+        catalog_signature,
+    )
     if cacheable:
-        contracts_signature = _contracts_freshness_signature()
-        catalog_signature = _capabilities_catalog_signature(registered_bindings)
-        binding_engines = _capabilities_binding_engines(registered_bindings)
-        cache_key = _capabilities_cache_key(
-            page_id, jobs_snapshot.generation, master_pages_hash, registry_hash,
-            contracts_signature, registered_bindings, binding_engines,
-            catalog_signature,
-        )
         cached_entries = _capabilities_cache_lookup(cache_key)
         if cached_entries is not None:
             return _capabilities_response(list(cached_entries[0]), cached_entries[1])
 
+    # The Lab is one process (main.py). Every capabilities request runs in a
+    # worker thread and the planning below is pure-Python CPU, so concurrent
+    # identical requests (the Worker retrying after its own client timeout)
+    # each held the GIL and starved the async /api/health. Callers with the
+    # same key now wait on ONE computation; a different page, or any changed
+    # input, is a different key and never shares a result.
+    entries, zero_plan_recipes = _capabilities_single_flight(
+        cache_key,
+        lambda: _capabilities_entries(
+            page_id, master_pages, jobs_snapshot, registered_bindings, profiles,
+        ),
+        ttl=cache_ttl,
+    )
+    return _capabilities_response(list(entries), zero_plan_recipes)
+
+
+def _capabilities_entries(
+    page_id: str,
+    master_pages: dict[str, Any],
+    jobs_snapshot: Any,
+    registered_bindings: list[tuple[str, dict[str, Any]]],
+    profiles: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The uncached capability computation for one page (entries, zero plans)."""
+    entries: list[dict[str, Any]] = []
+    zero_plan_recipes: list[dict[str, Any]] = []
     # capabilities() for one page only ever needs that page's own jobs, plus
     # (for the two async source-recipe kinds below) the jobs of the specific
     # sourceKinds those checks scope by. Slicing through the snapshot's
@@ -720,9 +754,7 @@ def capabilities(
         if len(entries) >= MAX_CAPABILITIES:
             break
 
-    if cacheable:
-        _capabilities_cache_store(cache_key, entries, zero_plan_recipes)
-    return _capabilities_response(entries, zero_plan_recipes)
+    return entries, zero_plan_recipes
 
 
 # Registry reads must not queue behind network-heavy capability/catalog work

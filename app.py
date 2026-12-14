@@ -395,7 +395,10 @@ async def health_check():
     _schedule_tool_refresh()
     ffmpeg_ok, ytdlp_ok = _tool_status
     providers = _provider_status()
-    budget_status = generation_budget_status()
+    # The budget read opens a SQLite file (5 s busy timeout) and can fall back
+    # to decoding the whole job store. Never run that on the event loop: the
+    # probe would wait on disk instead of answering.
+    budget_status = await asyncio.to_thread(generation_budget_status)
     return {
         "status": "ok" if ffmpeg_ok and ytdlp_ok else "degraded",
         "ffmpeg": ffmpeg_ok,
