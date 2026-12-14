@@ -848,6 +848,12 @@ read the relevant one before changing a service.
   single-component job IDs, including legacy and caller-supplied names, only as
   resolved non-symlink direct children of the project's clip directory. Path
   errors return 400; missing jobs on management routes retain 404.
+  `trim-batch`, `process-batch` and the `ws/{job_id}` socket confine the same
+  way: every caller-supplied source video must resolve inside that clip
+  directory (`_confined_clip_source`, so traversal and symlinks aimed outside
+  are refused) and the socket job ID goes through `_clip_job_path` before a
+  pipeline is scheduled, so no request can clip an arbitrary volume path into
+  the publicly served clips tree or write clips outside it.
 - `project_manager.is_reserved_volume_dir` names the service-state dirs on the
   projects volume (`_post_render`, `control_plane_generated`,
   `control_plane_recipes`, `agenticnews_assets`, `lost+found`, and any name
