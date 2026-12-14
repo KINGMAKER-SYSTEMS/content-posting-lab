@@ -1046,3 +1046,59 @@ def test_the_text_rule_keeps_every_person_it_names(prompt):
 ])
 def test_a_person_after_an_exclusion_list_still_counts(prompt):
     assert moderation_retry.depicts_people(prompt) is True
+
+
+# retry_cost_total: the row validation retries_used already applies ------------
+# moderationRetryCostUsd is written during a job progress write, so a malformed
+# row must be skipped, never raised over.
+
+def test_retry_cost_total_sums_only_attempts_at_or_past_one():
+    attempts = {
+        "0": [{"attempt": 0, "costUsd": FLUX_COST}],   # the first attempt is not a retry
+        "1": [{"attempt": 1, "costUsd": FLUX_COST}, {"attempt": 2, "costUsd": 0.5}],
+    }
+    assert moderation_retry.retry_cost_total(attempts) == 0.545
+
+
+def test_retry_cost_total_rounds_to_four_places():
+    attempts = {"0": [{"attempt": 1, "costUsd": 0.00004}, {"attempt": 2, "costUsd": 0.00004}]}
+    assert moderation_retry.retry_cost_total(attempts) == 0.0001
+
+
+@pytest.mark.parametrize("cost", [None, "0.045", [0.045], {"amount": 0.045}])
+def test_retry_cost_total_ignores_non_numeric_cost(cost):
+    assert moderation_retry.retry_cost_total({"0": [{"attempt": 1, "costUsd": cost}]}) == 0.0
+
+
+def test_retry_cost_total_ignores_a_missing_cost():
+    assert moderation_retry.retry_cost_total({"0": [{"attempt": 1}]}) == 0.0
+
+
+def test_retry_cost_total_ignores_bool_cost():
+    # ``isinstance(True, int)`` holds, so a bool would otherwise add 1.0.
+    attempts = {"0": [{"attempt": 1, "costUsd": True}, {"attempt": 2, "costUsd": FLUX_COST}]}
+    assert moderation_retry.retry_cost_total(attempts) == FLUX_COST
+
+
+@pytest.mark.parametrize("attempts", [
+    None,
+    [],
+    "attempts",
+    {"0": None},                                   # non-list rows
+    {"0": {"attempt": 1, "costUsd": FLUX_COST}},   # dict rows, not a list of them
+    {"0": ["row", None, 7, ["attempt"]]},          # non-dict rows
+    {"0": [{"attempt": "1", "costUsd": FLUX_COST}]},   # string attempt
+    {"0": [{"attempt": None, "costUsd": FLUX_COST}]},  # None attempt
+    {"0": [{"attempt": True, "costUsd": FLUX_COST}]},  # bool attempt is not an int 1
+    {"0": [{}]},                                        # no attempt field
+])
+def test_retry_cost_total_never_raises_on_malformed_input(attempts):
+    assert moderation_retry.retry_cost_total(attempts) == 0.0
+
+
+def test_retry_cost_total_keeps_good_rows_beside_malformed_ones():
+    attempts = {
+        "0": [{"attempt": 1, "costUsd": FLUX_COST}, "junk", {"attempt": 0, "costUsd": 0.9}],
+        None: [{"attempt": 2, "costUsd": "free"}, {"attempt": 1, "costUsd": FLUX_COST}],
+    }
+    assert moderation_retry.retry_cost_total(attempts) == 2 * FLUX_COST
