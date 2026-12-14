@@ -125,6 +125,31 @@ def _confined_clip_source(clipper_dir: Path, raw_path: object) -> Path:
         raise HTTPException(400, "Invalid source path")
 
 
+MIN_CLIP_SECONDS = 0.5
+MAX_CLIP_SEGMENTS = 2000
+
+
+def _check_clip_bounds(clip_min, clip_max) -> tuple[float, float]:
+    """Return validated (clip_min, clip_max) floats or raise ValueError.
+
+    Both must be finite numbers with MIN_CLIP_SECONDS <= clip_min <= clip_max.
+    Zero, negative, NaN, infinite and non-numeric lengths would stall or
+    overflow the segment planner.
+    """
+    try:
+        lo = float(clip_min)
+        hi = float(clip_max)
+    except (TypeError, ValueError):
+        raise ValueError("clip_min and clip_max must be numbers")
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        raise ValueError("clip_min and clip_max must be finite")
+    if lo < MIN_CLIP_SECONDS or hi < lo:
+        raise ValueError(
+            f"clip lengths must satisfy {MIN_CLIP_SECONDS} <= clip_min <= clip_max"
+        )
+    return lo, hi
+
+
 def _plan_segments(
     duration: float,
     clip_min: float,
@@ -138,7 +163,13 @@ def _plan_segments(
         [clip_min, clip_max]; bumps N up if a single clip would exceed clip_max.
       - anything else ("sequential"): chop clip_max-long clips from the start,
         stopping once the remaining tail is shorter than clip_min.
+
+    Raises ValueError for invalid clip bounds, a non-finite duration, or a plan
+    longer than MAX_CLIP_SEGMENTS.
     """
+    clip_min, clip_max = _check_clip_bounds(clip_min, clip_max)
+    if not math.isfinite(duration) or duration < 0:
+        raise ValueError("duration must be a finite, non-negative number")
     if strategy == "even":
         clip_dur = min(clip_max, max(clip_min, duration))
         num_clips = max(1, math.floor(duration / clip_dur))
@@ -146,6 +177,8 @@ def _plan_segments(
         if actual_dur > clip_max:
             num_clips += 1
             actual_dur = duration / num_clips
+        if num_clips > MAX_CLIP_SEGMENTS:
+            raise ValueError(f"clip plan exceeds {MAX_CLIP_SEGMENTS} segments")
         return [(i * actual_dur, actual_dur) for i in range(num_clips)]
 
     segments: list[tuple[float, float]] = []
@@ -154,6 +187,8 @@ def _plan_segments(
         seg_dur = min(clip_max, duration - pos)
         if seg_dur < clip_min:
             break
+        if len(segments) >= MAX_CLIP_SEGMENTS:
+            raise ValueError(f"clip plan exceeds {MAX_CLIP_SEGMENTS} segments")
         segments.append((pos, seg_dur))
         pos += seg_dur
     return segments
@@ -1305,13 +1340,16 @@ async def process_batch(body: dict):
     project = body.get("project", "quick-test")
     raw_batch_id = body.get("batch_id", "")
     batch_id = _validate_batch_id(raw_batch_id) if raw_batch_id else ""
-    clip_length = float(body.get("clip_length", 7))
+    try:
+        clip_length = float(body.get("clip_length", 7))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "clip_length must be a number")
     sources = body.get("sources", [])
 
     if not sources:
         raise HTTPException(400, "No sources provided")
-    if clip_length < 1:
-        raise HTTPException(400, "clip_length must be >= 1 second")
+    if not math.isfinite(clip_length) or clip_length < 1:
+        raise HTTPException(400, "clip_length must be a finite number >= 1 second")
 
     job_id = _make_clip_job_id(project)
 
@@ -1643,13 +1681,20 @@ async def websocket_clipper(ws: WebSocket, job_id: str):
                 if not _ws_job_id_ok(project, job_id):
                     await _send(job_id, "error", {"error": "Invalid clipper job ID"})
                     continue
+                try:
+                    clip_min, clip_max = _check_clip_bounds(
+                        msg.get("clip_min", 8.0), msg.get("clip_max", 15.0),
+                    )
+                except ValueError as e:
+                    await _send(job_id, "error", {"error": str(e)})
+                    continue
                 asyncio.create_task(
                     _run_pipeline(
                         job_id,
                         msg["video_url"],
                         project,
-                        msg.get("clip_min", 8.0),
-                        msg.get("clip_max", 15.0),
+                        clip_min,
+                        clip_max,
                         msg.get("strategy", "sequential"),
                     )
                 )
@@ -1657,6 +1702,13 @@ async def websocket_clipper(ws: WebSocket, job_id: str):
                 project = msg.get("project", "quick-test")
                 if not _ws_job_id_ok(project, job_id):
                     await _send(job_id, "error", {"error": "Invalid clipper job ID"})
+                    continue
+                try:
+                    clip_min, clip_max = _check_clip_bounds(
+                        msg.get("clip_min", 8.0), msg.get("clip_max", 15.0),
+                    )
+                except ValueError as e:
+                    await _send(job_id, "error", {"error": str(e)})
                     continue
                 clipper_dir = _get_clipper_dir(project)
                 try:
@@ -1674,8 +1726,8 @@ async def websocket_clipper(ws: WebSocket, job_id: str):
                             job_id,
                             source,
                             project,
-                            msg.get("clip_min", 8.0),
-                            msg.get("clip_max", 15.0),
+                            clip_min,
+                            clip_max,
                             msg.get("strategy", "sequential"),
                         )
                     )
