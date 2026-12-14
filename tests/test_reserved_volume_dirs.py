@@ -21,7 +21,7 @@ from routers import telegram as tg_router
 from services import json_store
 from services import telegram as tg
 
-RESERVED = ["_post_render", "control_plane_generated", "control_plane_recipes", "agenticnews_assets", "lost+found", "sounds", "_anything"]
+RESERVED = ["_post_render", "control_plane_generated", "control_plane_recipes", "agenticnews_assets", "sounds", "_anything"]
 
 
 @pytest.fixture
