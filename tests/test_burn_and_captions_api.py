@@ -1115,6 +1115,93 @@ def test_caption_ws_disconnect_unregisters_client(monkeypatch, sync_client):
     assert captions_router._ws_clients.get(job_id, []) == []
 
 
+def test_caption_broadcast_double_removal_of_dead_socket():
+    """A dead socket removed twice concurrently must not raise.
+
+    Issue #666: _run_pipeline gathers several _broadcast calls per batch;
+    when two of them both mark the same dead client, the second
+    `clients.remove(ws)` used to raise ValueError (the handler's finally
+    removes it too), aborting the gather. Register a fake dead websocket
+    (send_text raises) and call _broadcast concurrently twice with
+    asyncio.gather: it must not raise and the socket is removed once.
+    """
+
+    class DeadWS:
+        async def send_text(self, _msg):
+            raise RuntimeError("socket gone")
+
+    job_id = "job-ws-dead"
+    dead = DeadWS()
+    captions_router._ws_clients[job_id] = [dead]
+    try:
+        async def both():
+            await asyncio.gather(
+                captions_router._broadcast(job_id, "a", {}),
+                captions_router._broadcast(job_id, "b", {}),
+            )
+
+        asyncio.run(both())
+        assert captions_router._ws_clients[job_id] == []
+    finally:
+        captions_router._ws_clients.pop(job_id, None)
+
+
+def test_caption_pipeline_survives_dying_browser(monkeypatch, sync_client):
+    """One disconnected browser must not kill the whole scrape (issue #666).
+
+    _broadcast fails on the dead socket mid-pipeline (raising for both
+    concurrent batches); the gather and the pipeline run on and the CSV is
+    still written.
+    """
+    import scraper.frame_extractor as fe
+    import scraper.caption_extractor as ce
+    import scraper.sentiment_analyzer as sa
+
+    urls = [f"https://www.tiktok.com/@creator/video/{n}" for n in range(1, 8)]
+
+    async def fake_list(url, max_videos, sort):
+        return urls
+
+    async def fake_thumb(url, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\xff\xd8\xff")
+        return str(path)
+
+    async def fake_caption(frame):
+        return "a caption"
+
+    async def fake_mood(caption):
+        return "chill"
+
+    monkeypatch.setattr(fe, "list_profile_videos", fake_list)
+    monkeypatch.setattr(fe, "get_thumbnail", fake_thumb)
+    monkeypatch.setattr(ce, "extract_caption", fake_caption)
+    monkeypatch.setattr(sa, "analyze_mood", fake_mood)
+
+    job_id = "job-ws-dead-2"
+    broadcasts: list[str] = []
+
+    async def flaky_broadcast(job_id_, event, data):
+        broadcasts.append(event)
+        if len(broadcasts) % 2 == 0:
+            raise RuntimeError("browser disconnected")
+
+    monkeypatch.setattr(captions_router, "_broadcast", flaky_broadcast)
+
+    asyncio.run(
+        captions_router._run_pipeline(
+            job_id, "@creator", 7, "latest", "quick-test"
+        )
+    )
+
+    csv_path = get_project_caption_dir("quick-test") / "creator" / "captions.csv"
+    assert csv_path.exists(), "CSV must be written despite the dead socket"
+    lines = csv_path.read_text().splitlines()
+    assert len(lines) == 1 + len(urls)  # header + one row per video
+    assert "all_complete" in broadcasts
+    assert "error" not in broadcasts
+
+
 # ── /history and /rename-batch endpoints ──────────────────────────────────
 
 

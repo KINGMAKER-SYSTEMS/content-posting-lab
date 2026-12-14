@@ -28,15 +28,33 @@ async def _broadcast(job_id: str, event: str, data: dict):
     clients = _ws_clients.get(job_id, [])
     log.debug("broadcast job=%s event=%s clients=%d", job_id[:8], event, len(clients))
     msg = json.dumps({"event": event, **data})
+    # Iterate over a copy: concurrent broadcasts (the pipeline gathers several
+    # _broadcast calls per batch) may remove the same dead socket, and the
+    # websocket handler's finally-block removes it too. A plain `clients.remove`
+    # on an already-removed socket would raise ValueError and abort the gather.
     dead: list[WebSocket] = []
-    for ws in clients:
+    for ws in list(clients):
         try:
             await ws.send_text(msg)
         except Exception as e:
             log.warning("broadcast send failed: %s", e)
             dead.append(ws)
     for ws in dead:
-        clients.remove(ws)
+        if ws in clients:
+            clients.remove(ws)
+
+
+async def _safe_broadcast(job_id: str, event: str, data: dict):
+    """Broadcast without letting a client failure kill the pipeline.
+
+    A disconnected browser must not abort the scrape: one bad socket (or a
+    broadcast that raises for any other reason) is logged and skipped so the
+    gather and the rest of the pipeline run on and the CSV is still written.
+    """
+    try:
+        await _broadcast(job_id, event, data)
+    except Exception as e:
+        log.warning("broadcast failed job=%s event=%s: %s", job_id[:8], event, e)
 
 
 def _video_id(url: str) -> str:
@@ -118,14 +136,14 @@ async def _run_pipeline(
     username = m.group(1).rstrip(".") if m else ""
     if not _valid_batch_name(username):
         log.warning("rejected profile URL with unusable username (job=%s)", job_id[:8])
-        await _broadcast(job_id, "error", {"error": "Invalid profile URL"})
+        await _safe_broadcast(job_id, "error", {"error": "Invalid profile URL"})
         return
 
     # Project-scoped output directory (always project-scoped for Railway persistence)
     try:
         caption_dir = _caption_dir(project)
     except HTTPException as exc:
-        await _broadcast(job_id, "error", {"error": exc.detail})
+        await _safe_broadcast(job_id, "error", {"error": exc.detail})
         return
     job_dir = _batch_dir(caption_dir, username, field="username")
     frames_dir = job_dir / "frames"
@@ -133,16 +151,16 @@ async def _run_pipeline(
 
     try:
         # Phase 1: List video URLs via yt-dlp (no browser)
-        await _broadcast(
+        await _safe_broadcast(
             job_id, "status", {"text": f"Listing videos for @{username}..."}
         )
         video_urls = await list_profile_videos(profile_url, max_videos, sort)
         total = len(video_urls)
 
-        await _broadcast(job_id, "urls_collected", {"count": total, "urls": video_urls})
+        await _safe_broadcast(job_id, "urls_collected", {"count": total, "urls": video_urls})
 
         if total == 0:
-            await _broadcast(
+            await _safe_broadcast(
                 job_id,
                 "all_complete",
                 {"results": [], "csv": None, "username": username},
@@ -166,7 +184,7 @@ async def _run_pipeline(
                 "error": None,
             }
             try:
-                await _broadcast(
+                await _safe_broadcast(
                     job_id, "downloading", {"index": i, "total": total, "video_id": vid}
                 )
                 thumb_path = frames_dir / f"{vid}.jpg"
@@ -174,7 +192,7 @@ async def _run_pipeline(
                 await asyncio.wait_for(get_thumbnail(url, thumb_path), timeout=45)
                 row["frame_path"] = str(thumb_path)
                 b64 = base64.b64encode(thumb_path.read_bytes()).decode()
-                await _broadcast(
+                await _safe_broadcast(
                     job_id,
                     "frame_ready",
                     {
@@ -188,7 +206,7 @@ async def _run_pipeline(
             except asyncio.TimeoutError:
                 log.warning("thumbnail timed out for %s", vid)
                 row["error"] = "Thumbnail download timed out"
-                await _broadcast(
+                await _safe_broadcast(
                     job_id,
                     "frame_error",
                     {
@@ -201,7 +219,7 @@ async def _run_pipeline(
             except Exception as e:
                 log.error("thumbnail failed for %s: %s", vid, e)
                 row["error"] = str(e)
-                await _broadcast(
+                await _safe_broadcast(
                     job_id,
                     "frame_error",
                     {
@@ -221,12 +239,12 @@ async def _run_pipeline(
 
         # Phase 3: GPT-4.1 vision caption extraction (concurrent, small batches to avoid rate limits)
         OCR_BATCH = 3
-        await _broadcast(job_id, "ocr_starting", {"total": total})
+        await _safe_broadcast(job_id, "ocr_starting", {"total": total})
 
         async def _ocr_one(row: dict):
             i = row["index"]
             if row["error"] or not row["frame_path"]:
-                await _broadcast(
+                await _safe_broadcast(
                     job_id,
                     "ocr_done",
                     {
@@ -238,7 +256,7 @@ async def _run_pipeline(
                     },
                 )
                 return
-            await _broadcast(
+            await _safe_broadcast(
                 job_id,
                 "ocr_started",
                 {
@@ -269,7 +287,7 @@ async def _run_pipeline(
                 log.error("OCR failed for %s: %s", row['video_id'], e)
                 row["error"] = str(e)
                 caption = ""
-            await _broadcast(
+            await _safe_broadcast(
                 job_id,
                 "ocr_done",
                 {
@@ -305,7 +323,7 @@ async def _run_pipeline(
                         }
                     )
 
-        await _broadcast(
+        await _safe_broadcast(
             job_id,
             "all_complete",
             {
@@ -330,10 +348,10 @@ async def _run_pipeline(
         # The deployment has no Playwright fallback for profile listing. Say
         # exactly that to the client instead of a generic failure.
         log.warning("profile listing unavailable for job=%s", job_id[:8])
-        await _broadcast(job_id, "error", {"error": str(e)})
+        await _safe_broadcast(job_id, "error", {"error": str(e)})
     except Exception as e:
         log.error("pipeline failed for job=%s: %s", job_id[:8], e, exc_info=True)
-        await _broadcast(job_id, "error", {"error": str(e)})
+        await _safe_broadcast(job_id, "error", {"error": str(e)})
 
 
 # ── WebSocket endpoint ────────────────────────────────────────────────
