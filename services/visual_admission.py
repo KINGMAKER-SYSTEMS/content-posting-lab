@@ -15,6 +15,7 @@ import hashlib
 import fcntl
 import io
 import json
+import logging
 import os
 import selectors
 import shutil
@@ -72,9 +73,33 @@ MAX_FRAMES = 600
 MAX_PIXELS = 4096 * 2160
 MAX_VISION_BYTES = 32 * 1024 * 1024
 TIMEOUT = 420
-# 0 preserves the historical native OCR default. A positive value is the OCR
-# working long edge; decode and GLM inputs remain native regardless.
-OCR_LONG_EDGE = int(os.environ.get("CONTENT_LAB_OCR_LONG_EDGE", "0") or 0)
+
+
+def _ocr_long_edge() -> int:
+    """Read CONTENT_LAB_OCR_LONG_EDGE without letting a typo break the import.
+
+    0 preserves the historical native OCR default. A positive value is the OCR
+    working long edge; decode and GLM inputs remain native regardless. Blank,
+    unparseable (for example ``720p``) and negative values fall back to 0 with
+    one warning, so a misconfigured knob never turns every visual-admission
+    request into an import-time 500.
+    """
+    raw = os.environ.get("CONTENT_LAB_OCR_LONG_EDGE", "").strip()
+    if not raw:
+        return 0
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if value < 0:
+        logging.getLogger(__name__).warning(
+            "CONTENT_LAB_OCR_LONG_EDGE=%r is not a whole number of pixels >= 0; "
+            "using 0 (native OCR resolution)", raw)
+        return 0
+    return value
+
+
+OCR_LONG_EDGE = _ocr_long_edge()
 OCR_WORD_CONFIDENCE = 80
 _GATE = threading.BoundedSemaphore(1)
 
