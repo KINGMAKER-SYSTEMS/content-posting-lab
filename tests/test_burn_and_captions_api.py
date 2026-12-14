@@ -214,6 +214,98 @@ def test_burn_zip_download_cleans_up_tmp_file(sync_client, monkeypatch):
     assert all(not os.path.exists(p) for p in created_paths)
 
 
+# ── /batches/{batch_id}/rename ─────────────────────────────────────────────
+#
+# A batch id names one directory under the project's burn dir, the same rule
+# /overlay and /zip use. A dot-segment id used to be joined straight onto the
+# burn dir, so `..` resolved to the project directory itself and its
+# batch_meta.json landed outside any batch dir.
+
+
+def test_burn_rename_rejects_dot_segment_batch_ids(sync_client):
+    """`..` (percent-encoded) and a hidden id are refused with 400 and write no
+    batch_meta.json into the project directory that `..` resolves to."""
+    sync_client.post("/api/projects", json={"name": "Rename Traversal"})
+    project_dir = get_project_burn_dir("rename-traversal").parent
+
+    resp = sync_client.patch(
+        "/api/burn/batches/%2e%2e/rename",
+        params={"project": "rename-traversal"},
+        json={"label": "x"},
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "Invalid batch id"
+    # The project directory is the parent of burned/; nothing may be written there.
+    assert not (project_dir / "batch_meta.json").exists()
+    assert not (get_project_burn_dir("rename-traversal") / "batch_meta.json").exists()
+
+    resp = sync_client.patch(
+        "/api/burn/batches/.hidden/rename",
+        params={"project": "rename-traversal"},
+        json={"label": "x"},
+    )
+    assert resp.status_code == 400
+    assert not (project_dir / "batch_meta.json").exists()
+
+
+def test_burn_rename_persists_label(sync_client):
+    """The happy path stores the label and /batches reports it."""
+    sync_client.post("/api/projects", json={"name": "Rename Happy"})
+    _seed_burn_batch("rename-happy", "batch-r", {"burned_000.mp4": b"x"})
+
+    resp = sync_client.patch(
+        "/api/burn/batches/batch-r/rename",
+        params={"project": "rename-happy"},
+        json={"label": "Rooftop Shoot"},
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "label": "Rooftop Shoot"}
+
+    meta = burn_router._load_batch_meta(
+        get_project_burn_dir("rename-happy") / "batch-r"
+    )
+    assert meta["label"] == "Rooftop Shoot"
+
+    listed = sync_client.get("/api/burn/batches", params={"project": "rename-happy"})
+    assert listed.status_code == 200
+    batch = [b for b in listed.json()["batches"] if b["id"] == "batch-r"][0]
+    assert batch["label"] == "Rooftop Shoot"
+
+
+def test_burn_rename_blank_label_returns_400(sync_client):
+    sync_client.post("/api/projects", json={"name": "Rename Blank"})
+    _seed_burn_batch("rename-blank", "batch-b", {"burned_000.mp4": b"x"})
+
+    resp = sync_client.patch(
+        "/api/burn/batches/batch-b/rename",
+        params={"project": "rename-blank"},
+        json={"label": "   "},
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "Label is required"
+
+
+def test_burn_rename_unknown_batch_returns_404(sync_client):
+    sync_client.post("/api/projects", json={"name": "Rename Missing"})
+    resp = sync_client.patch(
+        "/api/burn/batches/no-such-batch/rename",
+        params={"project": "rename-missing"},
+        json={"label": "x"},
+    )
+    assert resp.status_code == 404
+    assert resp.json()["error"] == "Batch not found"
+
+
+def test_burn_zip_rejects_dot_segment_batch_id(sync_client):
+    """`..` must not make the glob run in the project directory."""
+    sync_client.post("/api/projects", json={"name": "Zip Traversal"})
+    resp = sync_client.get(
+        "/api/burn/zip/%2e%2e", params={"project": "zip-traversal"}
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "Invalid batch id"
+
+
 def test_burn_batch_status_unknown_batch(sync_client):
     """Polling an unknown/not-yet-registered batch returns a safe empty shape,
     never a 500 — the frontend may poll before /overlay registers the batch."""

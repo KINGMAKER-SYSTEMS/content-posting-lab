@@ -74,6 +74,21 @@ def _make_batch_id(project: str, burn_dir: Path, label: str | None = None) -> st
     return f"{prefix}-{ts}-{run}"
 
 
+def _is_safe_batch_id(batch_id: object) -> bool:
+    """True when `batch_id` names one directory under the project's burn dir.
+
+    Every route that joins a caller-supplied batch id onto the burn dir uses
+    this check: '.'-prefixed ids (so no '..' or hidden dirs) and any '/', '\\'
+    or NUL are refused, which keeps the target a direct child.
+    """
+    return (
+        isinstance(batch_id, str)
+        and bool(batch_id)
+        and not batch_id.startswith(".")
+        and not any(ch in batch_id for ch in ("/", "\\", "\x00"))
+    )
+
+
 def _save_batch_meta(batch_dir: Path, meta: dict) -> None:
     """Write batch metadata sidecar JSON (atomic: tmp + fsync + rename)."""
     meta_path = batch_dir / "batch_meta.json"
@@ -519,12 +534,7 @@ async def burn_overlay(request: Request):
     log.info("overlay #%d project=%s batch=%s video=%s overlay=%s cc=%s", idx, project, batch_id, video_rel, 'yes' if overlay_b64 else 'no', 'yes' if color_correction else 'no')
 
     # batch_id names one directory under the burn dir; the output is written there.
-    if (
-        not isinstance(batch_id, str)
-        or not batch_id
-        or batch_id.startswith(".")
-        or any(ch in batch_id for ch in ("/", "\\", "\x00"))
-    ):
+    if not _is_safe_batch_id(batch_id):
         return JSONResponse({"index": idx, "ok": False, "error": "Invalid batch id"}, status_code=400)
 
     try:
@@ -629,6 +639,8 @@ async def rename_batch(
     project: str = Query(..., description="Project name"),
 ):
     """Rename a burn batch by updating its metadata label."""
+    if not _is_safe_batch_id(batch_id):
+        return JSONResponse({"error": "Invalid batch id"}, status_code=400)
     new_label = (body.get("label") or "").strip()
     if not new_label:
         return JSONResponse({"error": "Label is required"}, status_code=400)
@@ -785,6 +797,8 @@ async def download_burn_zip(
     so the first bytes reach the client immediately. This prevents Railway's
     ~30s proxy timeout from killing large batch downloads.
     """
+    if not _is_safe_batch_id(batch_id):
+        return JSONResponse({"error": "Invalid batch id"}, status_code=400)
     try:
         burn_dir = get_project_burn_dir(project)
     except ValueError as e:
