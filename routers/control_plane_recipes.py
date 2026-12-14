@@ -12,9 +12,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import threading
+import time
 from copy import deepcopy
 from pathlib import Path
 from threading import Lock
@@ -69,6 +71,7 @@ REGISTRATION_FIELDS = frozenset({"dossierRevision", "idempotencyKey"})
 PRIOR_REGISTRATIONS_FIELD = "priorRegistrations"
 MAX_PRIOR_REGISTRATIONS = 64
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _recipe_cache_lock = Lock()
@@ -776,30 +779,49 @@ def list_registered_recipe_bindings(
     return resolved
 
 
+# A copy or restore rewrites many records within minutes, and their file times then say nothing about publish order.
+_RECIPE_ORDER_GAP_NS = 10 * 60 * 10**9
+
+
 def newest_registered_source_library(page_id: str, format_slug: str) -> str | None:
     """The source library named by this page's newest registered recipe.
 
     The Worker registers a recipe here each time it publishes one, and a relock
-    rewrites the record, so the newest file is the page's latest publication.
-    None when the page has no recipe for the format or the newest names no library.
+    rewrites the record. No field in a record gives that order (dossierRevision
+    goes down as well as up), so the file time is the only sign of it. None, so
+    the caller changes nothing, when the page has no recipe for the format, the
+    newest names no library, or the file times cannot be trusted: a time that is
+    missing or in the future, or a record naming another library within
+    ``_RECIPE_ORDER_GAP_NS`` of the newest. The last cases are logged.
     """
     _registered_records()  # refresh the cache; each signature carries the file's mtime
     with _recipe_cache_lock:
         rows = [
-            (signature[3], str(path), record)
-            for path, (signature, record) in _recipe_cache.items()
+            (signature[3], record)
+            for signature, record in _recipe_cache.values()
             if record.get("status") == "registered"
             and record.get("pageId") == page_id
             and str(record.get("recipeId") or "").partition(":")[0] == format_slug
         ]
     if not rows:
         return None
-    try:
-        spec = json.loads(max(rows, key=lambda row: row[:2])[2]["recipeSpecCanonical"])
-        library_id = spec["production"]["sourceLibraryId"]
-    except (KeyError, TypeError, ValueError):
+    newest = max(written for written, _ in rows)
+    named = set()
+    for written, record in rows:
+        if newest - written > _RECIPE_ORDER_GAP_NS:
+            continue
+        try:
+            library_id = json.loads(record["recipeSpecCanonical"])["production"]["sourceLibraryId"]
+        except (KeyError, TypeError, ValueError):
+            library_id = None
+        named.add(library_id if isinstance(library_id, str) and library_id else None)
+    if len(named) > 1 or min(written for written, _ in rows) <= 0 or newest > time.time_ns():
+        logger.warning(
+            "recipe file times give no publish order for %s %s; its source library binding is left as it was",
+            page_id, format_slug,
+        )
         return None
-    return library_id if isinstance(library_id, str) and library_id else None
+    return named.pop()
 
 
 def list_registered_recipes(page_id: str) -> list[dict[str, Any]]:

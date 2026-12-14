@@ -694,22 +694,35 @@ def test_newest_ready_shipstream_import_binds_over_legacy_source_dna(monkeypatch
 POOL = "pov-dirt-bike-fixture-v1"
 
 
-@pytest.mark.parametrize(("published", "follows_shipstream"), [
-    pytest.param([], False, id="never-published"),
-    pytest.param([POOL], False, id="publishes-its-pool"),
-    pytest.param(["shipstream-older", POOL], False, id="came-back-to-its-pool"),
-    pytest.param([POOL, None], False, id="newest-names-no-library"),
+HOUR = 3600
+FUTURE = 10**10  # year 2286
+
+
+@pytest.mark.parametrize(("published", "written", "follows_shipstream", "warns"), [
+    pytest.param([], [], False, False, id="never-published"),
+    pytest.param([POOL], [HOUR], False, False, id="publishes-its-pool"),
+    pytest.param(["shipstream-older", POOL], [HOUR, 2 * HOUR], False, False, id="came-back-to-its-pool"),
+    pytest.param([POOL, None], [HOUR, 2 * HOUR], False, False, id="newest-names-no-library"),
     # The page left its pool. The vault has since moved on to a newer import,
     # which must still bind, or the Worker could never switch the page to it.
-    pytest.param([POOL, "shipstream-older"], True, id="left-its-pool"),
+    pytest.param([POOL, "shipstream-older"], [HOUR, 2 * HOUR], True, False, id="left-its-pool"),
+    pytest.param([POOL, "shipstream-older", "shipstream-older"], [HOUR, 2 * HOUR, 2 * HOUR], True, False,
+                 id="left-its-pool-equal-times-agree"),
+    # File times that give no order (a copy or a restore loses them): the page
+    # would have left its pool, but nothing changes and a warning is logged.
+    pytest.param([POOL, "shipstream-older"], [HOUR, HOUR], False, True, id="times-equal"),
+    pytest.param([POOL, "shipstream-older"], [HOUR, HOUR + 60], False, True, id="times-bunched-by-a-copy"),
+    pytest.param([POOL, "shipstream-older"], [0, HOUR], False, True, id="time-missing"),
+    pytest.param([POOL, "shipstream-older"], [HOUR, FUTURE], False, True, id="time-in-the-future"),
 ])
 def test_an_import_replaces_a_pooled_primary_only_after_the_page_left_its_pool(
-    monkeypatch, tmp_path, published, follows_shipstream,
+    monkeypatch, tmp_path, caplog, published, written, follows_shipstream, warns,
 ):
     """A registered library holding a backup master is a reviewed page pool: a
     vault import is listed beside it and never bound over its primary while the
     page publishes the pool. A page whose newest recipe names another library
-    has left the pool and follows ShipStream."""
+    has left the pool and follows ShipStream. File times are the only sign of
+    which recipe is newest, so times that give no order change nothing."""
     import services.dossier_ingredients as ingredients
     from services.shipstream_source_manifest import (
         parse_shipstream_source_projection,
@@ -781,17 +794,17 @@ def test_an_import_replaces_a_pooled_primary_only_after_the_page_left_its_pool(
     recipes.mkdir()
     monkeypatch.setenv("CONTENT_LAB_RECIPE_ROOT", str(recipes))
     # Names sort against publish order, so only the file time can pick the newest.
-    rows = [(page_id, "pov-dirt-bike:master", library) for library in published]
+    rows = [(page_id, "pov-dirt-bike:master", library, at) for library, at in zip(published, written, strict=True)]
     # Newer recipes of another page or another format never count.
-    rows += [("tt-other", "pov-dirt-bike:master", "shipstream-other"),
-             (page_id, "pov-scenic:master", "shipstream-other")]
-    for order, (owner, recipe_id, library) in enumerate(rows):
+    rows += [("tt-other", "pov-dirt-bike:master", "shipstream-other", 9 * HOUR),
+             (page_id, "pov-scenic:master", "shipstream-other", 9 * HOUR)]
+    for order, (owner, recipe_id, library, at) in enumerate(rows):
         path = recipes / f"{9 - order}.json"
         path.write_text(json.dumps({
             "status": "registered", "pageId": owner, "recipeId": recipe_id,
             "recipeSpecCanonical": json.dumps({"production": {"sourceLibraryId": library}}),
         }))
-        os.utime(path, ns=(order * 10**9, order * 10**9))
+        os.utime(path, (at, at))
 
     catalog = ingredients.build_dossier_ingredient_catalog(page_id, intent, revision)
     dirtbike = _format(catalog, "pov-dirt-bike")
@@ -802,6 +815,7 @@ def test_an_import_replaces_a_pooled_primary_only_after_the_page_left_its_pool(
         projection.source_library.library_id if follows_shipstream else POOL
     )
     assert (imported_sha in {item["sha256"] for item in master["binding"]["masters"]}) is follows_shipstream
+    assert ("give no publish order" in caplog.text) is warns
     assert {option["libraryId"] for option in master["options"]} == {
         "pov-dirt-bike-fixture-v1",
         projection.source_library.library_id,

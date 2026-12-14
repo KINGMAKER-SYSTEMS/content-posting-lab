@@ -11,3 +11,8 @@ offered the old pool, so the Worker could not switch the page to a newer
 import. The pool now wins only while the page's newest registered recipe names
 it (or the page has no recipe). between.the.lines66, the other pool page, still
 publishes its pool and is unchanged.
+
+Records carry no publish order of their own (dossierRevision goes down as well
+as up), so the newest file time decides. When those times are missing, in the
+future, or within ten minutes of each other for different libraries (what a copy
+or a restore leaves), the binding stays as it was and a warning is logged.
