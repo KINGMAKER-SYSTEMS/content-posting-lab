@@ -563,6 +563,53 @@ def test_burn_folder_rename_collision(sync_client):
     assert (root / "beta").exists()
 
 
+def test_burn_folder_rename_same_name_noop(sync_client):
+    """A rename whose sanitized leaf equals the current leaf is a 200 no-op.
+
+    dst_path resolves to src_path, which exists, so the no-op branch must be
+    checked before the collision (409) branch or it is unreachable.
+    """
+    created = sync_client.post("/api/projects", json={"name": "Rename Noop"})
+    assert created.status_code == 201
+
+    # Videos folder: same name and padded names that sanitize to the same leaf.
+    video_dir = get_project_video_dir("rename-noop") / "alpha"
+    video_dir.mkdir(parents=True, exist_ok=True)
+    (video_dir / "clip.mp4").write_bytes(b"video")
+
+    for new_name in ("alpha", " alpha ", "ALPHA"):
+        resp = sync_client.patch(
+            "/api/burn/folders/rename",
+            params={"project": "rename-noop"},
+            json={"folder": "alpha", "new_name": new_name},
+        )
+        assert resp.status_code == 200, f"rename to {new_name!r}: {resp.text}"
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["old_folder"] == "alpha"
+        assert body["new_folder"] == "alpha"
+        # Disk state untouched.
+        assert (video_dir / "clip.mp4").read_bytes() == b"video"
+
+    # clips/ folder: keeps the clips/ prefix in the response folder.
+    clips_dir = get_project_clips_dir("rename-noop") / "job_xyz"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    (clips_dir / "clip_001.mp4").write_bytes(b"clip")
+
+    for new_name in ("job_xyz", " job_xyz "):
+        resp = sync_client.patch(
+            "/api/burn/folders/rename",
+            params={"project": "rename-noop"},
+            json={"folder": "clips/job_xyz", "new_name": new_name},
+        )
+        assert resp.status_code == 200, f"rename to {new_name!r}: {resp.text}"
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["old_folder"] == "clips/job_xyz"
+        assert body["new_folder"] == "clips/job_xyz"
+        assert (clips_dir / "clip_001.mp4").read_bytes() == b"clip"
+
+
 def test_burn_folder_rename_rejects_virtual_and_root(sync_client):
     created = sync_client.post("/api/projects", json={"name": "Rename Virt"})
     assert created.status_code == 201
