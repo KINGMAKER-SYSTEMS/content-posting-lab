@@ -124,3 +124,52 @@ def tmp_projects(lab):
 def test_move_rejects_path_escape_and_missing_page(lab):
     assert lab.post("/api/pages/acct:truck-page/clips/move", json={"path": "../x.mp4", "toProject": "coffee"}).status_code == 400
     assert lab.post("/api/pages/nope/content", ).status_code == 404 if False else lab.get("/api/pages/nope/content").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "bad_project",
+    ["../x", "!!!", "_post_render", "control_plane_generated"],
+)
+def test_assign_project_rejects_invalid_project_name_with_400(lab, bad_project):
+    before = roster.ROSTER_PATH.read_bytes()
+    res = lab.post("/api/pages/acct:truck-page/project", json={"project": bad_project})
+    assert res.status_code == 400
+    assert roster.ROSTER_PATH.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "bad_project",
+    ["../x", "!!!", "_post_render", "control_plane_generated", ""],
+)
+def test_move_clip_rejects_invalid_target_project_with_400(lab, bad_project):
+    before = roster.ROSTER_PATH.read_bytes()
+    res = lab.post(
+        "/api/pages/acct:truck-page/clips/move",
+        json={"path": "a.mp4", "toProject": bad_project},
+    )
+    assert res.status_code == 400
+    assert roster.ROSTER_PATH.read_bytes() == before
+    assert (project_manager.PROJECTS_DIR / "trucks" / "videos" / "a.mp4").is_file()
+
+
+def test_move_clip_rejects_invalid_stored_source_project_with_400(lab):
+    roster.set_page("acct:bad-source", {"name": "bad.page", "project": "../x"})
+    before = roster.ROSTER_PATH.read_bytes()
+    res = lab.post(
+        "/api/pages/acct:bad-source/clips/move",
+        json={"path": "a.mp4", "toProject": "coffee"},
+    )
+    assert res.status_code == 400
+    assert roster.ROSTER_PATH.read_bytes() == before
+
+
+def test_move_clip_compares_sanitized_source_and_target_names(lab):
+    roster.set_page("acct:truck-page", {"project": "Trucks"})
+    before = roster.ROSTER_PATH.read_bytes()
+    res = lab.post(
+        "/api/pages/acct:truck-page/clips/move",
+        json={"path": "a.mp4", "toProject": "trucks"},
+    )
+    assert res.status_code == 400
+    assert roster.ROSTER_PATH.read_bytes() == before
+    assert (project_manager.PROJECTS_DIR / "trucks" / "videos" / "a.mp4").is_file()

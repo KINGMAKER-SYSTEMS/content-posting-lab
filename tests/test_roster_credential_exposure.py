@@ -20,6 +20,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import project_manager
 import services.roster as roster
 import services.telegram as tg
 from services import json_store
@@ -44,6 +45,7 @@ CREDENTIAL_KEYS = set(SENTINELS)
 def isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(roster, "ROSTER_PATH", tmp_path / "page_roster.json")
     monkeypatch.setattr(tg, "CONFIG_PATH", tmp_path / "telegram_config.json")
+    monkeypatch.setattr(project_manager, "PROJECTS_DIR", tmp_path / "projects")
     monkeypatch.setattr(json_store, "_LOCKS", {})
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("APP_API_KEY", raising=False)
@@ -135,6 +137,7 @@ def test_project_pages_never_carry_credentials(client):
 
 def test_put_response_never_carries_credentials_and_keeps_them_on_disk(client):
     _seed_credentialed()
+    (project_manager.PROJECTS_DIR / "proj2").mkdir(parents=True)
     r = client.put("/api/roster/acct1", json={"project": "proj2"})
     assert r.status_code == 200
     assert r.json()["page"]["project"] == "proj2"

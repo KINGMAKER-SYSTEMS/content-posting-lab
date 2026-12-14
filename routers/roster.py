@@ -18,6 +18,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from project_manager import get_project, sanitize_project_name
 from services.roster import (
     get_page,
     list_all_pages,
@@ -83,8 +84,19 @@ async def get_project_pages(project_name: str):
 async def update_page(integration_id: str, req: UpdatePageRequest):
     """Assign or update a page in the roster."""
     data: dict = {}
-    if req.project is not None:
-        data["project"] = req.project
+    if "project" in req.model_fields_set:
+        project = (req.project or "").strip() or None
+        if project is not None:
+            try:
+                project = sanitize_project_name(project)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if get_project(project) is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"project not found: {project}",
+                )
+        data["project"] = project
     if req.drive_folder_url is not None:
         data["drive_folder_url"] = req.drive_folder_url
         folder_id = parse_drive_folder_id(req.drive_folder_url)
