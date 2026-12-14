@@ -289,6 +289,109 @@ def test_replay_different_bytes_and_media_failure(client, monkeypatch):
     assert submit(client, b'new body', booking(b'new body')).status_code == 422
 
 
+def _post(client, content, data, headers=None):
+    all_headers = {
+        'Authorization': 'Bearer test-token', 'X-RT-Page-Id': 'acct:burnt-mill-rd',
+        'Idempotency-Key': 'request-1', 'X-RT-Finished-Clip-Booking': json.dumps(data),
+    }
+    all_headers.update(headers or {})
+    return client.post('/v1/finished-clips', content=content, headers=all_headers)
+
+
+def _stored(tmp_path, body, page='acct:burnt-mill-rd'):
+    sha = hashlib.sha256(body).hexdigest()
+    folder = tmp_path / hashlib.sha256(page.encode()).hexdigest()
+    return sha, folder / f'{sha}.json', folder / f'{sha}.mp4'
+
+
+def test_streamed_body_over_cap_is_refused_without_content_length(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(finished_clips, 'MAX_BYTES', 16)
+    body = b'x' * 17
+    data = booking(body, bytes=16)
+
+    def pieces():  # a generator body is sent chunked: no Content-Length to pre-check
+        for start in range(0, len(body), 4):
+            yield body[start:start + 4]
+
+    response = _post(client, pieces(), data)
+    assert response.status_code == 413
+    assert response.json()['detail'] == 'clip_too_large'
+    assert not list(tmp_path.rglob('*.mp4')) and not list(tmp_path.rglob('*.json'))
+
+
+def test_streamed_cap_counts_bytes_not_the_declared_length(client, monkeypatch):
+    monkeypatch.setattr(finished_clips, 'MAX_BYTES', 16)
+    body = b'x' * 17
+    # A Content-Length under the cap does not license a longer body.
+    response = _post(client, body, booking(body, bytes=16), headers={'Content-Length': '16'})
+    assert response.status_code == 413
+    assert response.json()['detail'] == 'clip_too_large'
+    # A body of exactly the cap, streamed in pieces, is accepted.
+    exact = b'y' * 16
+    assert _post(client, iter([exact[:8], exact[8:]]), booking(exact)).status_code == 200
+
+
+def test_content_length_over_cap_is_refused_before_reading(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(finished_clips, 'MAX_BYTES', 16)
+    body = b'x' * 17
+    response = _post(client, body, booking(body, bytes=16))
+    assert response.status_code == 413
+    assert response.json()['detail'] == 'clip_too_large'
+    assert not list(tmp_path.rglob('*.mp4'))
+
+
+def test_invalid_content_length_is_refused(client):
+    body = b'small body'
+    response = _post(client, body, booking(body), headers={'Content-Length': 'abc'})
+    assert response.status_code == 400
+    assert response.json()['detail'] == 'content_length_invalid'
+
+
+def test_replay_after_stored_video_overwritten_is_a_storage_mismatch(client, tmp_path):
+    body = b'original clip bytes'
+    data = booking(body)
+    assert submit(client, body, data).status_code == 200
+    sha, receipt, video = _stored(tmp_path, body)
+    video.write_bytes(b'something else!!!!')
+    receipt_before = receipt.read_bytes()
+    response = submit(client, body, data)
+    assert response.status_code == 409
+    assert response.json()['detail'] == 'finished_clip_storage_mismatch'
+    assert receipt.read_bytes() == receipt_before
+    assert video.read_bytes() == b'something else!!!!'
+    # Same-size substitution is caught by the hash, not only by the size.
+    video.write_bytes(b'z' * len(body))
+    assert submit(client, body, data).status_code == 409
+    assert video.read_bytes() == b'z' * len(body)
+    assert receipt.read_bytes() == receipt_before
+
+
+def test_orphan_video_with_other_bytes_is_refused(client, tmp_path):
+    body = b'booked clip bytes'
+    sha, receipt, video = _stored(tmp_path, body)
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b'q' * len(body))  # renamed video, receipt never written
+    response = submit(client, body, booking(body))
+    assert response.status_code == 409
+    assert response.json()['detail'] == 'finished_clip_storage_mismatch'
+    assert not receipt.exists()
+    assert video.read_bytes() == b'q' * len(body)
+    assert not list(video.parent.glob('*.part'))
+
+
+def test_download_after_stored_video_overwritten_is_a_storage_mismatch(client, tmp_path):
+    body = b'download me'
+    assert submit(client, body, booking(body)).status_code == 200
+    sha, receipt, video = _stored(tmp_path, body)
+    headers = {'Authorization': 'Bearer test-token', 'X-RT-Page-Id': 'acct:burnt-mill-rd'}
+    ok = client.get(f'/v1/finished-clips/{sha}/download', headers=headers)
+    assert ok.status_code == 200 and ok.content == body
+    video.write_bytes(b'tampered!!!')
+    response = client.get(f'/v1/finished-clips/{sha}/download', headers=headers)
+    assert response.status_code == 409
+    assert response.json()['detail'] == 'finished_clip_storage_mismatch'
+
+
 def test_authentication_required(client):
     body = b'private bytes'
     response = client.post('/v1/finished-clips', content=body, headers={
