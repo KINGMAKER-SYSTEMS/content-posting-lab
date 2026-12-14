@@ -6,9 +6,13 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# A newer push supersedes an older run on a pull request branch, so those are
+# cancelled. On main every commit keeps its own run: a cancelled backend suite
+# makes the "backend (pytest, regressions only)" gate fail, and a cancelled
+# main run then reads as a red main (it held every merge on 12-14, issue #652).
 concurrency:
   group: tests-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
