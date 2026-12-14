@@ -327,3 +327,111 @@ def test_present_audio_resolves_to_path(patched_dirs, track_tmp, monkeypatch):
 
     assert captured["audio_path"] == audio_file
     assert jobs[job_id]["status"] == "complete"
+
+
+# ── Timing validation (infinite-loop / OOM guard) ────────────────────────
+
+import asyncio
+import math
+
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+
+BAD_SPEEDS = [0, -0.5, -1.0, 1e-6, float("nan"), float("inf"), float("-inf")]
+BAD_DURATIONS = [0, -1.0, float("nan"), float("inf"), 1e9]
+
+
+def _v2(duration=2.0, shuffle_speed=0.4, block2_duration=2.0):
+    return RenderV2Request(
+        project="p",
+        block1=BlockOneConfig(images=["a.jpg"], duration=duration, shuffle_speed=shuffle_speed),
+        block2=BlockTwoConfig(source="b.jpg", source_type="image", duration=block2_duration),
+    )
+
+
+def _meme(duration=2.0, shuffle_speed=0.4, beats=None):
+    return MemeRenderRequest(
+        project="p", images=["a.jpg"], batch_size=1,
+        duration=duration, shuffle_speed=shuffle_speed, beats=beats,
+    )
+
+
+@pytest.fixture
+def no_executor(monkeypatch):
+    """Fail the test if a bad request ever reaches the thread pool."""
+    def boom(*a, **k):
+        raise AssertionError("render was scheduled for an invalid request")
+
+    monkeypatch.setattr(slideshow, "_run_render_v2", boom)
+    monkeypatch.setattr(slideshow, "_run_meme_batch", boom)
+
+
+def _call_400(coro):
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(coro)
+    assert exc.value.status_code == 400
+
+
+@pytest.mark.parametrize("speed", BAD_SPEEDS)
+def test_render_v2_rejects_bad_shuffle_speed(speed, no_executor):
+    _call_400(slideshow.start_render_v2(_v2(shuffle_speed=speed)))
+
+
+@pytest.mark.parametrize("duration", BAD_DURATIONS)
+def test_render_v2_rejects_bad_duration(duration, no_executor):
+    _call_400(slideshow.start_render_v2(_v2(duration=duration)))
+    _call_400(slideshow.start_render_v2(_v2(block2_duration=duration)))
+
+
+@pytest.mark.parametrize("speed", BAD_SPEEDS)
+def test_render_meme_rejects_bad_shuffle_speed(speed, no_executor):
+    _call_400(slideshow.start_meme_render(_meme(shuffle_speed=speed)))
+
+
+@pytest.mark.parametrize("duration", BAD_DURATIONS)
+def test_render_meme_rejects_bad_duration(duration, no_executor):
+    _call_400(slideshow.start_meme_render(_meme(duration=duration)))
+    _call_400(slideshow.start_meme_render(_meme(duration=duration, beats=[0.5, 1.0])))
+
+
+@pytest.mark.parametrize("speed", BAD_SPEEDS)
+@pytest.mark.parametrize("duration", [2.0, *BAD_DURATIONS])
+def test_build_block1_cmd_refuses_bad_timing(speed, duration, patched_dirs):
+    if duration == 2.0 and math.isfinite(speed) and speed >= slideshow.MIN_SHUFFLE_SPEED_S:
+        pytest.skip("valid combination")
+    with pytest.raises(ValueError):
+        slideshow._build_block1_cmd(
+            ["a.jpg"], patched_dirs["images"] if isinstance(patched_dirs, dict) else patched_dirs,
+            duration, speed, None, Path("out.mp4"),
+        )
+
+
+def test_build_block1_cmd_segment_count_is_bounded(patched_dirs):
+    images_dir = patched_dirs["images"] if isinstance(patched_dirs, dict) else patched_dirs
+    # Largest legal request: 120 s at the minimum speed would be 6000 segments -> refused.
+    with pytest.raises(ValueError):
+        slideshow._build_block1_cmd(
+            ["a.jpg"], images_dir, slideshow.MAX_BLOCK_DURATION_S,
+            slideshow.MIN_SHUFFLE_SPEED_S, None, Path("out.mp4"),
+        )
+    # A legal request stays at or under the cap.
+    cmd = slideshow._build_block1_cmd(
+        ["a.jpg"], images_dir, 120.0, 0.4, None, Path("out.mp4"),
+    )
+    assert cmd.count("-loop") <= slideshow.MAX_BLOCK1_SEGMENTS
+
+
+def test_http_layer_returns_400_for_non_finite_json(no_executor):
+    app = FastAPI()
+    app.include_router(slideshow.router, prefix="/api/slideshow")
+    client = TestClient(app)
+    raw = (
+        '{"project":"p","block1":{"images":["a.jpg"],"duration":2,"shuffle_speed":%s},'
+        '"block2":{"source":"b.jpg","source_type":"image","duration":2}}'
+    )
+    for bad in ("0", "-0.5", "1e-6", "NaN", "Infinity"):
+        r = client.post(
+            "/api/slideshow/render-v2", content=raw % bad,
+            headers={"content-type": "application/json"},
+        )
+        assert r.status_code == 400, bad
