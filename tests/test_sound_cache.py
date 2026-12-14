@@ -88,3 +88,87 @@ async def test_uses_atomic_save_not_bare_write(stub_pipeline, monkeypatch):
     monkeypatch.setattr(sc, "atomic_save", spy)
     await sc.prepare_sound("deadbeefcafe", "Bella Kay - Wonder Wander")
     assert any(str(p).endswith(".beats.json") for p in calls)
+
+
+@pytest.mark.parametrize(
+    "bad_sound_id",
+    [
+        "../../x",
+        "../outside",
+        "foo/bar",
+        "abc",
+        "https://www.tiktok.com/music/test-123",
+        "١٢٣",  # Arabic-Indic Unicode digits (str.isdigit() is True)
+        "²",  # Unicode superscript digit (str.isdigit() is True)
+        "7" * 33,  # exceeds 32-digit bound
+        "123456\n",
+    ],
+)
+async def test_prepare_sound_rejects_invalid_sound_id(tmp_path, monkeypatch, bad_sound_id):
+    """Non-ASCII-digit or path-traversal sound_ids must fail before building any path."""
+    sounds_dir = tmp_path / "a" / "b" / "sounds"
+    sounds_dir.mkdir(parents=True)
+    monkeypatch.setattr(sc, "get_global_sounds_dir", lambda: sounds_dir)
+
+    async def fake_find(label):
+        return {"slug": "bella-kay"}
+
+    async def fake_detail(slug):
+        return {
+            "sound_id": bad_sound_id,
+            "matched_videos": [{"url": "https://tiktok.com/x", "views": 99}],
+        }
+
+    download_called = False
+
+    def fake_download(video_url, output_mp3):
+        nonlocal download_called
+        download_called = True
+        output_mp3.parent.mkdir(parents=True, exist_ok=True)
+        output_mp3.write_bytes(b"\x00")
+
+    monkeypatch.setattr(sc, "find_campaign_by_label", fake_find)
+    monkeypatch.setattr(sc, "fetch_campaign_detail", fake_detail)
+    monkeypatch.setattr(sc, "_download_and_extract", fake_download)
+    monkeypatch.setattr(
+        sc, "_analyze_beats",
+        lambda audio_path: {"duration": 12.5, "bpm": 120.0, "beats": [0.0]},
+    )
+    sc._prepare_locks.clear()
+
+    with pytest.raises(ValueError, match="invalid TikTok sound_id"):
+        await sc.prepare_sound("deadbeefcafe", "Bella Kay - Wonder Wander")
+
+    assert not download_called
+    assert sc._prepare_locks == {}
+    # Nothing written inside or outside sounds_dir (e.g. tmp_path/a/x.mp3).
+    assert list(tmp_path.rglob("*.mp3")) == []
+    assert list(tmp_path.rglob("*.json")) == []
+
+
+async def test_prepare_sound_rejects_invalid_official_sound_fallback(tmp_path, monkeypatch):
+    """Fallback official_sound field must undergo the same ASCII-digit check."""
+    sounds_dir = tmp_path / "a" / "b" / "sounds"
+    sounds_dir.mkdir(parents=True)
+    monkeypatch.setattr(sc, "get_global_sounds_dir", lambda: sounds_dir)
+
+    async def fake_find(label):
+        return {"slug": "bella-kay"}
+
+    async def fake_detail(slug):
+        return {
+            "sound_id": None,
+            "official_sound": "../../escape",
+            "matched_videos": [{"url": "https://tiktok.com/x", "views": 99}],
+        }
+
+    monkeypatch.setattr(sc, "find_campaign_by_label", fake_find)
+    monkeypatch.setattr(sc, "fetch_campaign_detail", fake_detail)
+    sc._prepare_locks.clear()
+
+    with pytest.raises(ValueError, match="invalid TikTok sound_id"):
+        await sc.prepare_sound("deadbeefcafe", "Bella Kay - Wonder Wander")
+
+    assert sc._prepare_locks == {}
+    assert list(tmp_path.rglob("*.mp3")) == []
+    assert list(tmp_path.rglob("*.json")) == []
