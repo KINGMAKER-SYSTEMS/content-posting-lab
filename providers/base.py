@@ -361,7 +361,7 @@ def slugify(text: str, max_len: int = 40) -> str:
     """Turn a prompt into a filesystem-safe folder name."""
     s = text.lower().strip()
     s = re.sub(r"[^a-z0-9]+", "_", s).strip("_")
-    return s[:max_len] or "untitled"
+    return s[:max_len].strip("_") or "untitled"
 
 
 def _strip_video_audio(path: Path) -> None:
