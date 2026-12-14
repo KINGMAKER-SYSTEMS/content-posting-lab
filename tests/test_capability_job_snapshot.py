@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from routers import control_plane as cp
 from services.json_store import atomic_save
+from tests.test_control_plane_dossier_execution import lab  # noqa: F401 (fixture)
 
 
 @pytest.fixture
@@ -436,3 +437,41 @@ def test_failed_local_write_releases_publication_ticket(job_path, monkeypatch):
         cp._update_job("one", status="completed")
     assert cp._jobs_publish_pending == {}
     assert cp._read_jobs_snapshot() is old
+
+
+
+@pytest.mark.asyncio
+async def test_generation_attempts_published_to_snapshot_are_independent_copies(lab, monkeypatch):
+    """The executor keeps mutating its live `attempts`; the shared snapshot
+    must stay equal to the JSON on disk."""
+    from tests.test_generation_moderation_isolation import (
+        MODERATION, install_provider, queue_silhouettes,
+    )
+
+    job_id, _, _ = queue_silhouettes(lab, monkeypatch, 1)
+    install_provider(monkeypatch, [MODERATION, "done", "done"], [])
+    real_update = cp._update_job
+    published = []  # (object the snapshot served, its JSON when published)
+
+    def spy(update_id, **fields):
+        result = real_update(update_id, **fields)
+        if update_id == job_id and fields.get("generationAttempts"):
+            served = cp._read_jobs_snapshot_object().data["jobs"][job_id]["generationAttempts"]
+            on_disk = json.loads(cp._jobs_path().read_text())["jobs"][job_id]["generationAttempts"]
+            assert served == on_disk
+            published.append((served, json.dumps(served, sort_keys=True)))
+        return result
+
+    monkeypatch.setattr(cp, "_update_job", spy)
+    await cp._run_dossier_generation(job_id)
+    assert cp._load_jobs()["jobs"][job_id]["status"] == "completed"
+    # The retry run publishes more than once; the executor keeps editing its own
+    # map and rows between publications. What an earlier publication served must
+    # not have changed since (it did while the live dict was shared).
+    assert len(published) >= 2
+    assert [json.dumps(served, sort_keys=True) for served, _ in published] == [
+        before for _, before in published
+    ]
+    assert published[0][1] != published[-1][1]
+    final = cp._read_jobs_snapshot_object().data["jobs"][job_id]["generationAttempts"]
+    assert final == json.loads(cp._jobs_path().read_text())["jobs"][job_id]["generationAttempts"]
