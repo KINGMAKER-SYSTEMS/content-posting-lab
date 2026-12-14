@@ -132,18 +132,27 @@ async def telegram_status():
 
 @router.put("/bot-token")
 async def update_bot_token(req: BotTokenRequest):
-    """Set bot token, stop old bot if running, start new bot."""
-    if _tg_bot.get_bot() is not None:
-        await _tg_bot.stop_bot()
+    """Validate and set the bot token without losing a working session on failure."""
+    previous_token = load_config().get("bot_token")
+    was_running = _tg_bot.get_bot() is not None
 
-    set_bot_token(req.token)
-
+    # start_bot constructs aiogram's Bot before replacing its existing session.
+    # Validate first while the old bot and persisted token are untouched.
     try:
         await _tg_bot.start_bot(req.token)
     except Exception as exc:
-        clear_bot_token()
+        if previous_token is None:
+            clear_bot_token()
+        else:
+            set_bot_token(previous_token)
+            if was_running and _tg_bot.get_bot() is None:
+                try:
+                    await _tg_bot.start_bot(previous_token)
+                except Exception:
+                    logging.exception("Failed to restore previous Telegram bot session")
         raise HTTPException(status_code=400, detail=f"Failed to start bot: {exc}")
 
+    set_bot_token(req.token)
     config = load_config()
     return {"ok": True, "bot_username": config.get("bot_username")}
 
