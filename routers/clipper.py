@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from project_manager import PROJECTS_DIR, sanitize_project_name
 import services.r2 as r2
-from services.fsutil import safe_rmtree, safe_unlink
+from services.fsutil import is_within, safe_rmtree, safe_unlink
 from services.json_store import atomic_load, atomic_save
 
 log = logging.getLogger("clipper")
@@ -96,6 +96,33 @@ def _delete_staging_dir(clipper_dir: Path, batch_id: str) -> bool:
         log.warning("refusing staging cleanup for %s: %s", candidate, exc)
         return False
     return safe_rmtree(resolved_candidate)
+
+
+def _confined_clip_source(clipper_dir: Path, raw_path: object) -> Path:
+    """Resolve a caller-supplied source video as a real file inside ``clips/``.
+
+    trim-batch, process-batch and the WebSocket pipeline all take a source path
+    from the request body. Unconfined, that path reaches ffmpeg/ffprobe and the
+    bytes are copied into the publicly served ``/projects/.../clips/`` tree (and
+    R2), so any file on the volume -- reserved service-state directories or
+    another project's media -- could be republished. Only paths whose real path
+    stays inside this project's clipper directory (uploaded job directories and
+    ``_staging_<batch_id>``) are accepted, which also refuses symlinks aimed
+    outside it.
+    """
+    if isinstance(raw_path, os.PathLike):
+        raw_path = os.fspath(raw_path)
+    if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path:
+        raise HTTPException(400, "Invalid source path")
+    try:
+        candidate = Path(raw_path)
+        if not is_within(candidate, clipper_dir):
+            raise HTTPException(400, "Source path must be inside the clipper directory")
+        return candidate.resolve()
+    except HTTPException:
+        raise
+    except (OSError, ValueError, RuntimeError):
+        raise HTTPException(400, "Invalid source path")
 
 
 def _plan_segments(
@@ -460,7 +487,12 @@ async def _run_pipeline(
     log.info("pipeline START job=%s url=%s", job_id[:8], video_url[:80])
 
     clipper_dir = _get_clipper_dir(project)
-    job_dir = clipper_dir / job_id
+    try:
+        job_dir = _clip_job_path(clipper_dir, job_id)
+    except HTTPException:
+        log.warning("refusing pipeline for invalid job ID %r", job_id)
+        await _send(job_id, "error", {"error": "Invalid clipper job ID"})
+        return
     job_dir.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -1144,15 +1176,21 @@ async def trim_batch(body: dict):
         raise HTTPException(400, "No trims provided")
 
     clipper_dir = _get_clipper_dir(project)
+    # Every source must already live inside this project's clip directory;
+    # check them all before the first write so a bad path publishes nothing.
+    sources = [
+        _confined_clip_source(clipper_dir, trim.get("path") if isinstance(trim, dict) else None)
+        for trim in trims
+    ]
     job_id = _make_clip_job_id(project)
-    job_dir = clipper_dir / job_id
+    job_dir = _clip_job_path(clipper_dir, job_id)
     job_dir.mkdir(parents=True, exist_ok=True)
 
     sanitized = sanitize_project_name(project)
     results: list[dict] = []
 
     for i, trim in enumerate(trims):
-        source = Path(trim["path"])
+        source = sources[i]
         if not source.exists():
             results.append({"index": i, "ok": False, "error": "Source not found"})
             continue
@@ -1277,13 +1315,22 @@ async def process_batch(body: dict):
 
     job_id = _make_clip_job_id(project)
 
+    # Confine every source before any job row, directory, clip or R2 upload is
+    # created: an arbitrary volume path would otherwise be clipped into the
+    # publicly served clips tree.
+    clipper_dir = _get_clipper_dir(project)
+    confined_sources = [
+        _confined_clip_source(clipper_dir, src.get("path") if isinstance(src, dict) else None)
+        for src in sources
+    ]
+
     # Pre-calculate total clips
     total_clips = 0
-    for src in sources:
+    for src, confined in zip(sources, confined_sources):
         trim_start = float(src.get("trim_start", 0))
         trim_end = float(src.get("trim_end", 0))
         trim_duration = trim_end - trim_start
-        if not Path(src["path"]).exists() or trim_duration < 0.5:
+        if not confined.exists() or trim_duration < 0.5:
             total_clips += 1
         else:
             total_clips += max(1, math.floor(trim_duration / clip_length))
@@ -1330,19 +1377,27 @@ async def _run_batch_job(
     """Background task: process all clips, update _batch_jobs in-memory state."""
     job = _batch_jobs[job_id]
     clipper_dir = _get_clipper_dir(project)
-    job_dir = clipper_dir / job_id
+    job_dir = _clip_job_path(clipper_dir, job_id)
     job_dir.mkdir(parents=True, exist_ok=True)
     sanitized = sanitize_project_name(project)
 
     try:
         source_plans: list[dict] = []
         for src_idx, src in enumerate(sources):
-            source = Path(src["path"])
+            # Re-check here as well: this job outlives the request that created
+            # it, and a source that moves outside the clip directory between
+            # admission and execution must not be read.
+            try:
+                source = _confined_clip_source(clipper_dir, src.get("path"))
+            except HTTPException:
+                source = None
             trim_start = float(src.get("trim_start", 0))
             trim_end = float(src.get("trim_end", 0))
             trim_duration = trim_end - trim_start
-            if not source.exists() or trim_duration < 0.5:
-                source_plans.append({"skip": True, "src_idx": src_idx, "src": src})
+            if source is None or not source.exists() or trim_duration < 0.5:
+                source_plans.append({
+                    "skip": True, "src_idx": src_idx, "src": src, "source": source,
+                })
                 continue
             num = max(1, math.floor(trim_duration / clip_length))
             source_plans.append({
@@ -1361,7 +1416,13 @@ async def _run_batch_job(
 
             if plan.get("skip"):
                 clip_counter += 1
-                error = "Source not found" if not Path(src["path"]).exists() else "Trim too short"
+                skipped_source = plan.get("source")
+                if skipped_source is None:
+                    error = "Source path outside the clipper directory"
+                elif not skipped_source.exists():
+                    error = "Source not found"
+                else:
+                    error = "Trim too short"
                 results.append({"index": clip_counter - 1, "ok": False, "error": error})
                 job["clip"] = clip_counter
                 job["clips"] = list(results)
@@ -1496,7 +1557,10 @@ async def _run_pipeline_local(
         log.info("will create %d clips (strategy=%s)", total, strategy)
 
         clipper_dir = _get_clipper_dir(project)
-        job_dir = clipper_dir / job_id
+        # Job IDs arrive from the browser over the socket; resolve the job
+        # directory the same way the management routes do so `..`, separators
+        # and symlinks can never write clips outside `clips/`.
+        job_dir = _clip_job_path(clipper_dir, job_id)
 
         await _send(job_id, "clip_plan", {"total": total, "segments": [
             {"start": s, "duration": d} for s, d in segments
@@ -1550,6 +1614,21 @@ async def _run_pipeline_local(
 
 # ── WebSocket endpoint ────────────────────────────────────────────────
 
+def _ws_job_id_ok(project: str, job_id: str) -> bool:
+    """True when ``job_id`` names a direct clipper child for ``project``.
+
+    The socket carries the same caller-supplied job ID as the REST job routes,
+    so it is confined the same way: `..`, path separators and symlinked job
+    directories are refused before any pipeline can write clip files.
+    """
+    try:
+        _clip_job_path(_get_clipper_dir(project), job_id)
+    except HTTPException:
+        log.warning("WS refused invalid clipper job ID %r", job_id)
+        return False
+    return True
+
+
 @router.websocket("/ws/{job_id}")
 async def websocket_clipper(ws: WebSocket, job_id: str):
     await ws.accept()
@@ -1560,18 +1639,33 @@ async def websocket_clipper(ws: WebSocket, job_id: str):
             raw = await ws.receive_text()
             msg = json.loads(raw)
             if msg.get("action") == "start":
+                project = msg.get("project", "quick-test")
+                if not _ws_job_id_ok(project, job_id):
+                    await _send(job_id, "error", {"error": "Invalid clipper job ID"})
+                    continue
                 asyncio.create_task(
                     _run_pipeline(
                         job_id,
                         msg["video_url"],
-                        msg.get("project", "quick-test"),
+                        project,
                         msg.get("clip_min", 8.0),
                         msg.get("clip_max", 15.0),
                         msg.get("strategy", "sequential"),
                     )
                 )
             elif msg.get("action") == "start_local":
-                source = Path(msg["source_path"])
+                project = msg.get("project", "quick-test")
+                if not _ws_job_id_ok(project, job_id):
+                    await _send(job_id, "error", {"error": "Invalid clipper job ID"})
+                    continue
+                clipper_dir = _get_clipper_dir(project)
+                try:
+                    source = _confined_clip_source(clipper_dir, msg.get("source_path"))
+                except HTTPException:
+                    await _send(job_id, "error", {
+                        "error": "Source path must be inside the clipper directory",
+                    })
+                    continue
                 if not source.exists():
                     await _send(job_id, "error", {"error": "Uploaded file not found on server"})
                 else:
@@ -1579,7 +1673,7 @@ async def websocket_clipper(ws: WebSocket, job_id: str):
                         _run_pipeline_local(
                             job_id,
                             source,
-                            msg.get("project", "quick-test"),
+                            project,
                             msg.get("clip_min", 8.0),
                             msg.get("clip_max", 15.0),
                             msg.get("strategy", "sequential"),
