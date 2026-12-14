@@ -57,6 +57,7 @@ FONT_DIR = BASE_DIR / "fonts"
 
 # Limit concurrent ffmpeg burn processes to avoid resource exhaustion
 _burn_semaphore = asyncio.Semaphore(4)
+_BURN_TIMEOUT_SECONDS = 600
 
 
 def _make_batch_id(project: str, burn_dir: Path, label: str | None = None) -> str:
@@ -357,7 +358,19 @@ async def _burn_video(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        _, stderr = await proc.communicate()
+        try:
+            _, stderr = await asyncio.wait_for(
+                proc.communicate(), timeout=_BURN_TIMEOUT_SECONDS
+            )
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            # Reap this child before releasing the burn permit or removing files.
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            await proc.communicate()
+            raise
 
         if proc.returncode != 0:
             raise RuntimeError(stderr.decode()[-2000:])
@@ -656,12 +669,30 @@ async def _burn_background(
 ) -> None:
     """Run a single burn in the background, updating _burn_jobs status."""
     _burn_jobs.setdefault(batch_id, {})[idx] = {"status": "burning"}
+    tmp_path = None
     try:
+        # Staging files never match the batch/ZIP burned_*.mp4 glob.
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=".burn-", suffix=".mp4", dir=Path(mp4_path).parent
+        )
+        os.close(fd)
         if overlay_b64 or color_correction:
             async with _burn_semaphore:
-                await _burn_video(video_abs, overlay_b64, mp4_path, color_correction)
+                await _burn_video(video_abs, overlay_b64, tmp_path, color_correction)
         else:
-            shutil.copy2(video_abs, mp4_path)
+            copy_task = asyncio.create_task(
+                asyncio.to_thread(shutil.copy2, video_abs, tmp_path)
+            )
+            try:
+                await asyncio.shield(copy_task)
+            except asyncio.CancelledError:
+                # A thread cannot be cancelled: settle it before unlinking staging.
+                try:
+                    await copy_task
+                except Exception:
+                    pass
+                raise
+        os.replace(tmp_path, mp4_path)
 
         out_file = f"{batch_id}/burned_{idx:03d}.mp4"
         log.info("burn OK #%d -> %s", idx, out_file)
@@ -671,14 +702,22 @@ async def _burn_background(
             "ok": True,
             "file": out_file,
         }
-    except Exception as e:
-        log.error("burn FAIL #%d: %s", idx, e, exc_info=True)
+    except (Exception, asyncio.CancelledError) as e:
+        safe_unlink(mp4_path)
+        # Do not expose provider stderr or filesystem paths/credentials.
+        error = f"Burn failed ({type(e).__name__})"
+        log.error("burn FAIL #%d: %s", idx, error)
         _burn_jobs[batch_id][idx] = {
             "status": "error",
             "index": idx,
             "ok": False,
-            "error": str(e)[:2000],
+            "error": error,
         }
+        if isinstance(e, asyncio.CancelledError):
+            raise
+    finally:
+        if tmp_path:
+            safe_unlink(tmp_path)
 
 
 @router.post("/overlay")
