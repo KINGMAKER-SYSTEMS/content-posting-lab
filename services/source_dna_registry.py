@@ -126,6 +126,14 @@ RETIRED_MASTER_SHAS = frozenset({
     # b471c36e = izzyfliessolo, 600 s master: mark at bottom centre from start to end, plus a full-frame
     # "Welcome to ... Beautiful World 4k film" card at 574.5-578.5 s.
     "b471c36ef6258e71f7ab7b961dbfd1505f3f55b3b531dfb4646c92f2e155fe20",
+    # Three more masters cut from the same "Scenes By Sevy" video as 7eaf07a4 (YouTube fKwwyst4e6M). That channel's mark shows in the clips
+    # cut from 7eaf07a4 and c883570f, so no part of the video is used for new clips (lead 12-14 ruling).
+    # 6e8db409 = snowedin.cozy, its current master (video 1800-2400 s).
+    "6e8db40948400c0936e99c621a73a32a09085b68d6a2d7a9d9eefd8b13c90728",
+    # 117775dd = snowedin.cozy, earlier master.
+    "117775dd342ca0f2771f2a68d9f4b3b04260a29d180659c49bfdfa21b1427de2",
+    # c883570f = pen.pal3, earlier master.
+    "c883570f6d72645c25f697658d870de09f31d80862265a42b880d44c8d247ae7",
 })
 
 # Held masters: paused, not retired. Each one waits on the owner's decision
