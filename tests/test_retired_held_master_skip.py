@@ -583,6 +583,7 @@ OTHERS_FOOTAGE_RETIRED = (
     "04ba5432ce66c363413f7205c4f1ee69c048faac40ff08af2c97f68390cbf7cb",  # head.spinz.mp3
     "5244c1cb3baa4cf074da9ff324580f1e9e842801981ba085b6c6c8ed350f2d31",  # head.spinz.mp3
     "3c0dce51cc39f9d03cb701b80d90a5bd4aed56e7be40ea918cd8f093723760cd",  # bluehour.kindling
+    "a2f1587b763984cd078d2573172193c86673d7080e5b721754072681066b1cd3",  # friend.tech11
 )
 
 

@@ -230,6 +230,9 @@ RETIRED_MASTER_SHAS = frozenset({
     "5244c1cb3baa4cf074da9ff324580f1e9e842801981ba085b6c6c8ed350f2d31",
     # bluehour.kindling: YouTube mvsU37rRu3Q, another channel's name on it.
     "3c0dce51cc39f9d03cb701b80d90a5bd4aed56e7be40ea918cd8f093723760cd",
+    # friend.tech11 (lead 12-14): YouTube Ic5dV0E-nw8, a walk through a city with
+    # strangers close to the camera, one of them possibly a teenager.
+    "a2f1587b763984cd078d2573172193c86673d7080e5b721754072681066b1cd3",
 })
 
 # Held masters: paused, not retired. Each one waits on the owner's decision.
