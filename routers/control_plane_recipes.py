@@ -781,6 +781,7 @@ def list_registered_recipe_bindings(
 
 # A copy or restore rewrites many records within minutes, and their file times then say nothing about publish order.
 _RECIPE_ORDER_GAP_NS = 10 * 60 * 10**9
+_recipe_order_warned: set[tuple[str, str]] = set()
 
 
 def newest_registered_source_library(page_id: str, format_slug: str) -> str | None:
@@ -790,37 +791,56 @@ def newest_registered_source_library(page_id: str, format_slug: str) -> str | No
     rewrites the record. No field in a record gives that order (dossierRevision
     goes down as well as up), so the file time is the only sign of it. None, so
     the caller changes nothing, when the page has no recipe for the format, the
-    newest names no library, or the file times cannot be trusted: a time that is
-    missing or in the future, or a record naming another library within
-    ``_RECIPE_ORDER_GAP_NS`` of the newest. The last cases are logged.
+    newest names no library, or the order cannot be trusted: the records cannot
+    all be read, a time is missing or in the future, two records share the
+    newest time, or a record naming another library was written within
+    ``_RECIPE_ORDER_GAP_NS`` of the newest. Records that close together which
+    name the same library need no order. An untrusted order is logged once per
+    page and format until it can be trusted again.
     """
-    _registered_records()  # refresh the cache; each signature carries the file's mtime
-    with _recipe_cache_lock:
+    reason = None
+    rows: list[tuple[int, dict[str, Any]]] = []
+    try:
+        _registered_records()  # refresh the cache; each signature carries the file's mtime
+        present = set(_root().glob("*.json"))
+    except OSError:
+        reason = "the recipe store cannot be read"
+    else:
+        with _recipe_cache_lock:
+            cached = dict(_recipe_cache)
+        # An unreadable record may be this page's newest one.
+        if present - cached.keys():
+            reason = "a recipe record cannot be read"
         rows = [
             (signature[3], record)
-            for signature, record in _recipe_cache.values()
+            for signature, record in cached.values()
             if record.get("status") == "registered"
             and record.get("pageId") == page_id
             and str(record.get("recipeId") or "").partition(":")[0] == format_slug
         ]
-    if not rows:
+    if reason is None and not rows:
         return None
-    newest = max(written for written, _ in rows)
-    named = set()
-    for written, record in rows:
-        if newest - written > _RECIPE_ORDER_GAP_NS:
-            continue
-        try:
-            library_id = json.loads(record["recipeSpecCanonical"])["production"]["sourceLibraryId"]
-        except (KeyError, TypeError, ValueError):
-            library_id = None
-        named.add(library_id if isinstance(library_id, str) and library_id else None)
-    if len(named) > 1 or min(written for written, _ in rows) <= 0 or newest > time.time_ns():
-        logger.warning(
-            "recipe file times give no publish order for %s %s; its source library binding is left as it was",
-            page_id, format_slug,
-        )
+    named: set[str | None] = set()
+    if reason is None:
+        times = [written for written, _ in rows]
+        newest = max(times)
+        for written, record in rows:
+            if newest - written > _RECIPE_ORDER_GAP_NS:
+                continue
+            try:
+                library_id = json.loads(record["recipeSpecCanonical"])["production"]["sourceLibraryId"]
+            except (KeyError, TypeError, ValueError):
+                library_id = None
+            named.add(library_id if isinstance(library_id, str) and library_id else None)
+        if min(times) <= 0 or newest > time.time_ns() or times.count(newest) > 1 or len(named) > 1:
+            reason = "the recipe file times give no publish order"
+    key = (page_id, format_slug)
+    if reason is not None:
+        if key not in _recipe_order_warned:
+            _recipe_order_warned.add(key)
+            logger.warning("%s for %s %s; its source library binding is left as it was", reason, page_id, format_slug)
         return None
+    _recipe_order_warned.discard(key)
     return named.pop()
 
 

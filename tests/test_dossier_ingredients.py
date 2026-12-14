@@ -706,11 +706,14 @@ FUTURE = 10**10  # year 2286
     # The page left its pool. The vault has since moved on to a newer import,
     # which must still bind, or the Worker could never switch the page to it.
     pytest.param([POOL, "shipstream-older"], [HOUR, 2 * HOUR], True, False, id="left-its-pool"),
-    pytest.param([POOL, "shipstream-older", "shipstream-older"], [HOUR, 2 * HOUR, 2 * HOUR], True, False,
-                 id="left-its-pool-equal-times-agree"),
+    # A relock a minute after the switch names the same library: no order needed.
+    pytest.param([POOL, "shipstream-older", "shipstream-older"], [HOUR, 2 * HOUR, 2 * HOUR + 60], True, False,
+                 id="left-its-pool-then-relocked"),
     # File times that give no order (a copy or a restore loses them): the page
     # would have left its pool, but nothing changes and a warning is logged.
     pytest.param([POOL, "shipstream-older"], [HOUR, HOUR], False, True, id="times-equal"),
+    pytest.param([POOL, "shipstream-older", "shipstream-older"], [HOUR, 2 * HOUR, 2 * HOUR], False, True,
+                 id="newest-times-equal"),
     pytest.param([POOL, "shipstream-older"], [HOUR, HOUR + 60], False, True, id="times-bunched-by-a-copy"),
     pytest.param([POOL, "shipstream-older"], [0, HOUR], False, True, id="time-missing"),
     pytest.param([POOL, "shipstream-older"], [HOUR, FUTURE], False, True, id="time-in-the-future"),
@@ -793,6 +796,7 @@ def test_an_import_replaces_a_pooled_primary_only_after_the_page_left_its_pool(
     recipes = tmp_path / "recipes"
     recipes.mkdir()
     monkeypatch.setenv("CONTENT_LAB_RECIPE_ROOT", str(recipes))
+    monkeypatch.setattr("routers.control_plane_recipes._recipe_order_warned", set())
     # Names sort against publish order, so only the file time can pick the newest.
     rows = [(page_id, "pov-dirt-bike:master", library, at) for library, at in zip(published, written, strict=True)]
     # Newer recipes of another page or another format never count.
@@ -954,3 +958,50 @@ def test_a_retired_master_library_is_never_offered_in_the_dossier(monkeypatch):
         entry["sourceLibraryId"] == "pov-dirt-bike-retired-v1"
         for entry in dirtbike["productionSelections"]
     )
+
+
+def _recipe_file(root, name, library, written):
+    path = root / name
+    path.write_text(json.dumps({
+        "status": "registered", "pageId": "tt-order", "recipeId": "pov-scenic:master",
+        "recipeSpecCanonical": json.dumps({"production": {"sourceLibraryId": library}}),
+    }))
+    os.utime(path, (written, written))
+    return path
+
+
+def test_newest_library_is_unknown_while_a_record_or_the_store_cannot_be_read(monkeypatch, tmp_path, caplog):
+    """An unreadable record could be the newest, so nothing is guessed. One
+    warning per page until the order is readable again, then the answer is back."""
+    import routers.control_plane_recipes as recipes
+
+    monkeypatch.setenv("CONTENT_LAB_RECIPE_ROOT", str(tmp_path))
+    monkeypatch.setattr(recipes, "_recipe_order_warned", set())
+    _recipe_file(tmp_path, "a.json", "pool", HOUR)
+    _recipe_file(tmp_path, "b.json", "shipstream", 2 * HOUR)
+    assert recipes.newest_registered_source_library("tt-order", "pov-scenic") == "shipstream"
+
+    broken = tmp_path / "c.json"
+    broken.write_text("{")
+    for _ in range(2):
+        assert recipes.newest_registered_source_library("tt-order", "pov-scenic") is None
+    assert caplog.text.count("a recipe record cannot be read") == 1
+    broken.unlink()
+    assert recipes.newest_registered_source_library("tt-order", "pov-scenic") == "shipstream"
+
+    def refuse():
+        raise PermissionError("recipe root")
+
+    monkeypatch.setattr(recipes, "_root", refuse)
+    assert recipes.newest_registered_source_library("tt-order", "pov-scenic") is None
+    assert "the recipe store cannot be read" in caplog.text
+
+
+@pytest.mark.parametrize(("apart", "library"), [(10 * 60, None), (10 * 60 + 1, "shipstream")])
+def test_two_libraries_need_more_than_ten_minutes_between_them(monkeypatch, tmp_path, apart, library):
+    import routers.control_plane_recipes as recipes
+
+    monkeypatch.setenv("CONTENT_LAB_RECIPE_ROOT", str(tmp_path))
+    _recipe_file(tmp_path, "a.json", "pool", HOUR)
+    _recipe_file(tmp_path, "b.json", "shipstream", HOUR + apart)
+    assert recipes.newest_registered_source_library("tt-order", "pov-scenic") == library
