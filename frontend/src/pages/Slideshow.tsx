@@ -902,10 +902,10 @@ export function SlideshowPage() {
                   ) : (<p className="text-xs text-muted-foreground text-center py-4">Upload images first.</p>)
                 ) : (
                   projectVideos.length > 0 ? (
-                    <select value={b2Source} onChange={(e) => setB2Source(e.target.value)}
+                    <select aria-label="Block 2 video" value={b2Source} onChange={(e) => setB2Source(e.target.value)}
                       className="w-full rounded-[var(--border-radius)] border border-border bg-muted px-2 py-1.5 text-xs font-bold text-foreground">
                       <option value="">Select a video...</option>
-                      {projectVideos.map((v) => (<option key={v.name} value={v.name}>{v.name}</option>))}
+                      {projectVideos.map((v) => (<option key={v.path} value={v.path}>{v.path}</option>))}
                     </select>
                   ) : (<p className="text-xs text-muted-foreground text-center py-4">No project videos found.</p>)
                 )}
