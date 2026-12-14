@@ -9,15 +9,19 @@ import base64
 import logging
 import math
 import os
+import re
 import shutil
 import tempfile
+import unicodedata
 import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.background import BackgroundTask
 
 from project_manager import (
     BASE_DIR,
@@ -98,6 +102,61 @@ def _save_batch_meta(batch_dir: Path, meta: dict) -> None:
 def _load_batch_meta(batch_dir: Path) -> dict | None:
     """Load batch metadata if it exists."""
     return atomic_load(batch_dir / "batch_meta.json", default=None)
+
+
+# Characters that would end the quoted-string, start a new header parameter or
+# split the header (CR/LF), plus every other C0/DEL control character.
+_DISPOSITION_UNSAFE_CHARS = re.compile(r'["\\;\x00-\x1f\x7f]')
+
+# A batch label is free-form, so bound what one Content-Disposition may carry:
+# servers cap header size (h11 defaults to 16 KiB) and `filename*` percent-encodes
+# up to three bytes per character.
+_DISPOSITION_MAX_STEM_CHARS = 120
+
+
+def _fold_ascii(text: str) -> str:
+    """Fold `text` to printable ASCII with no header-breaking characters.
+
+    Quotes, backslashes, semicolons and control characters are dropped, every
+    non-ASCII character is decomposed away where it can be (`é` becomes `e`) and
+    otherwise dropped, whitespace is collapsed, and leading/trailing dots and
+    spaces go so the result can neither grow a path segment nor break out of the
+    quoted string.
+    """
+    folded = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    folded = _DISPOSITION_UNSAFE_CHARS.sub("", folded)
+    folded = " ".join(folded.split())
+    return folded.strip(". ")
+
+
+def _ascii_attachment_name(name: str, fallback_stem: str) -> str:
+    """Fold a batch label into a plain ASCII filename usable in a quoted string.
+
+    Starlette encodes header values as latin-1 when it builds a response, so a
+    label carrying a curly apostrophe, em-dash or emoji would raise
+    UnicodeEncodeError and fail the download. The ASCII form is the always-safe
+    `filename=` parameter; a label with nothing left to keep falls back to the
+    (already validated) batch id.
+    """
+    folded = _fold_ascii(name) or _fold_ascii(fallback_stem) or "batch"
+    return f"{folded}.zip"
+
+
+def _attachment_content_disposition(stem: str, fallback_stem: str) -> str:
+    """Build an attachment Content-Disposition for `{stem}.zip`, latin-1 safe.
+
+    A plain ASCII stem keeps its exact `filename="{stem}.zip"` form. Anything
+    else also carries the RFC 5987 `filename*` value, percent-encoded UTF-8, so
+    the browser still shows the operator's label (quotes and newlines arrive
+    encoded, never as raw header bytes).
+    """
+    stem = stem[:_DISPOSITION_MAX_STEM_CHARS]
+    filename = f"{stem}.zip"
+    ascii_name = _ascii_attachment_name(stem, fallback_stem)
+    header = f'attachment; filename="{ascii_name}"'
+    if ascii_name != filename:
+        header += "; filename*=UTF-8''" + quote(filename, safe="")
+    return header
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
@@ -812,25 +871,21 @@ async def download_burn_zip(
     if not mp4s:
         return JSONResponse({"error": "No burned files in batch"}, status_code=404)
 
-    # Use label from metadata for ZIP filename if available
+    # Use label from metadata for ZIP filename if available. The label is
+    # free-form (and can legitimately hold Unicode punctuation or emoji), so it
+    # only ever reaches the header through the sanitizer below.
     meta = _load_batch_meta(batch_dir)
     zip_label = meta.get("label") if meta else None
-    zip_name = f"{zip_label or batch_id}.zip"
+    zip_stem = batch_id
+    if isinstance(zip_label, str) and zip_label.strip():
+        zip_stem = zip_label.strip()
+    disposition = _attachment_content_disposition(zip_stem, batch_id)
 
     # Build ZIP to temp file with ZIP_STORED (no compression = near-instant).
     # Then stream it in chunks so Railway's proxy sees continuous data and
     # doesn't kill the connection on large batches.
     tmp_fd, tmp_path = tempfile.mkstemp(suffix=".zip")
     os.close(tmp_fd)
-    try:
-        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_STORED) as zf:
-            for mp4 in mp4s:
-                zf.write(mp4, mp4.name)
-    except Exception:
-        safe_unlink(tmp_path)
-        raise
-
-    zip_size = os.path.getsize(tmp_path)
 
     async def _stream_chunks():
         """Stream the ZIP file in 1 MB chunks, then clean up."""
@@ -845,11 +900,26 @@ async def download_burn_zip(
         finally:
             safe_unlink(tmp_path)
 
-    return StreamingResponse(
-        _stream_chunks(),
-        media_type="application/zip",
-        headers={
-            "Content-Disposition": f'attachment; filename="{zip_name}"',
-            "Content-Length": str(zip_size),
-        },
-    )
+    # The temp archive must not outlive a failed build or a failed response.
+    # Response construction encodes the headers (latin-1) before the body is
+    # streamed, so an error there never reaches _stream_chunks's finally-block:
+    # one except covers both the build and the construction, and the background
+    # task is a net for a stream that never starts (safe_unlink is idempotent
+    # on an already-removed file).
+    try:
+        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_STORED) as zf:
+            for mp4 in mp4s:
+                zf.write(mp4, mp4.name)
+        zip_size = os.path.getsize(tmp_path)
+        return StreamingResponse(
+            _stream_chunks(),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": disposition,
+                "Content-Length": str(zip_size),
+            },
+            background=BackgroundTask(safe_unlink, tmp_path),
+        )
+    except Exception:
+        safe_unlink(tmp_path)
+        raise
