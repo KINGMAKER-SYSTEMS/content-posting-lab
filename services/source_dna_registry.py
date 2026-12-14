@@ -158,13 +158,18 @@ RETIRED_MASTER_SHAS = frozenset({
     # YouTube a-8XiE7W7u4, "Beautiful World 4K & Film Music": a cropped copy of 8dfafbc2 above.
     "8752f50fb137ec50ffc04fef142730599d9adc737b733aa8b1c0b6b51b7a334b",
     # Every other master cut from a video where another channel's mark is in the
-    # picture (lead 12-14 ruling). Except for Walking Viking, each one's stretch
-    # of the uncropped video was sampled and shows the mark:
+    # picture (lead 12-14 ruling). Each one's stretch of
+    # the uncropped video was sampled and shows the mark, except where noted and
+    # for Walking Viking (ruled on the whole video):
     # YouTube Owz-bv6s6oM, "Nomadic Ambience", bottom left:
     # 4e1ee5cb = healing.in.the.hills, 1790-2170 s.
     "4e1ee5cb7d34dfd473382fc51c2180b7b45a9aeab4495741ac5e79785a6ecaf0",
     # f341e499 = healing.in.the.hills, 120-599 s.
     "f341e4995bb7173d865eed59b3c18ac50e0c08a0f7fefe2233f5f26c6d6e55e5",
+    # 1316ec4a and d9f9752e = healing.in.the.hills, 7.5 s pool clips. Their place
+    # in the video is not known; the mark shows at all four places sampled.
+    "1316ec4a1d7bd43ee8aacbe8485eae3bb922062c6add4f5818d2dccaa2481923",
+    "d9f9752eee4c6c30095a35947ca31a1c66edcf9ef7c8a77f832943d389e34186",
     # 882ea386 = thingsleftunsaid52, 2520-3120 s.
     "882ea386ab19c1e1297068d1e71bfc6e9d147e63320c2ca91372b5c22a6879f0",
     # cd6988f8 = thingsleftunsaid52, 2520-3120 s.

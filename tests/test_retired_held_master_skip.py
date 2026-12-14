@@ -551,6 +551,8 @@ CROPPED_MARK_RETIRED = (
     # Every other master cut from a video where another channel's mark shows.
     "4e1ee5cb7d34dfd473382fc51c2180b7b45a9aeab4495741ac5e79785a6ecaf0",  # healing.in.the.hills
     "f341e4995bb7173d865eed59b3c18ac50e0c08a0f7fefe2233f5f26c6d6e55e5",  # healing.in.the.hills
+    "1316ec4a1d7bd43ee8aacbe8485eae3bb922062c6add4f5818d2dccaa2481923",  # healing.in.the.hills, pool clip
+    "d9f9752eee4c6c30095a35947ca31a1c66edcf9ef7c8a77f832943d389e34186",  # healing.in.the.hills, pool clip
     "882ea386ab19c1e1297068d1e71bfc6e9d147e63320c2ca91372b5c22a6879f0",  # thingsleftunsaid52
     "cd6988f8dddb68faec4df2d924a8c62e06db8121430b18cf70d6a914caed2dbe",  # thingsleftunsaid52
     "ea72b757093442f6a54d08aeedc3366c78b87de2b82a5daffbcac62192c6cb48",  # lovenightwalks
