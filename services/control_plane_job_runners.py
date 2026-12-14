@@ -109,6 +109,15 @@ def _prediction_checkpoint_key(call_index: int, attempt: int) -> str:
     return str(call_index) if attempt == 0 else f"{call_index}:{attempt}"
 
 
+def _attempts_copy(attempts: Any) -> Any:
+    """Independent deep copy of the attempts map for `_update_job`.
+
+    `_update_job` publishes its values by reference into the shared read-only
+    job snapshot; the executor keeps mutating `attempts` and its row dicts.
+    """
+    return json.loads(json.dumps(attempts))
+
+
 def _reserve_moderation_retry(
     job_id: str, call_index: int, attempts: dict[str, list[dict[str, Any]]],
     entry: dict[str, Any],
@@ -509,7 +518,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                         # Recovery accepts a variant prompt hash only from a
                         # durable succeeded row, so persist it before claims.
                         await asyncio.to_thread(_update_job, job_id,
-                            generationAttempts=attempts,
+                            generationAttempts=_attempts_copy(attempts),
                             moderationRetryCostUsd=moderation_retry.retry_cost_total(attempts))
                     break
                 provider_error = str(entry.get("error") or "")
@@ -538,7 +547,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                 if terminal is not None:
                     break
                 await asyncio.to_thread(_update_job, job_id,
-                    generationAttempts=attempts,
+                    generationAttempts=_attempts_copy(attempts),
                     moderationRetryCostUsd=moderation_retry.retry_cost_total(attempts))
                 log.info("job=%s generation=%d attempt=%d moderation refusal; considering varied retry",
                          job_id, call_index, attempt)
@@ -590,7 +599,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                     # into the cache (Tides review of PR #185, round 2,
                     # minor finding: SERVED 2 / ON_DISK 1 without this).
                     providerFailures=list(provider_failures),
-                    generationAttempts=attempts,
+                    generationAttempts=_attempts_copy(attempts),
                     moderationRetryCostUsd=moderation_retry.retry_cost_total(attempts),
                 )
                 if last.get("outcome") == "refused":
@@ -805,7 +814,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                 progress=int(((call_index + 1) / calls) * 100),
                 providerCallsCompleted=provider_calls_completed,
                 completedGenerationCalls=list(completed_calls),
-                generationAttempts=attempts,
+                generationAttempts=_attempts_copy(attempts),
                 moderationRetryCostUsd=moderation_retry.retry_cost_total(attempts),
             )
         if provider_failures:
