@@ -1325,6 +1325,72 @@ def test_scan_project_captions_missing_project_returns_empty():
     assert captions_svc.scan_project_captions("does-not-exist-xyz") == []
 
 
+def test_load_captions_short_row_defaults_missing_columns_to_empty_strings(tmp_path):
+    from services import captions as captions_svc
+
+    csv_path = tmp_path / "captions.csv"
+    csv_path.write_text(
+        "caption,video_id,video_url,creator,sound_id,song,mood,views\n"
+        "short row\n",
+        encoding="utf-8",
+    )
+
+    caps = captions_svc.load_captions(csv_path)
+    assert caps == [
+        {
+            "text": "short row",
+            "video_id": "",
+            "video_url": "",
+            "creator": "",
+            "sound_id": "",
+            "song": "",
+            "mood": "",
+            "views": 0,
+        }
+    ]
+
+
+def test_burn_captions_skips_unreadable_csvs(sync_client, caplog):
+    import csv as csv_mod
+
+    sync_client.post("/api/projects", json={"name": "Bad Csv Suite"})
+    base = get_project_caption_dir("bad-csv-suite")
+
+    # Good CSV
+    (base / "good-artist").mkdir(parents=True, exist_ok=True)
+    (base / "good-artist" / "captions.csv").write_text(
+        "video_id,video_url,caption,mood\n"
+        "1,https://tiktok.com/@g/video/1,surviving caption,hype\n",
+        encoding="utf-8",
+    )
+    # Non-UTF-8 + NUL bytes (UnicodeDecodeError)
+    (base / "bad-utf8").mkdir(parents=True, exist_ok=True)
+    bad_utf8 = base / "bad-utf8" / "captions.csv"
+    bad_utf8.write_bytes(b"\xff\xfe\x00")
+
+    # Oversized CSV field (csv.Error across Python versions)
+    (base / "bad-csv-err").mkdir(parents=True, exist_ok=True)
+    bad_csv_err = base / "bad-csv-err" / "captions.csv"
+    bad_csv_err.write_text(
+        "video_id,caption\n1," + ("x" * (csv_mod.field_size_limit() + 1)) + "\n",
+        encoding="utf-8",
+    )
+
+    # Directory named captions.csv (OSError / IsADirectoryError)
+    (base / "bad-dir" / "captions.csv").mkdir(parents=True, exist_ok=True)
+
+    with caplog.at_level("WARNING", logger="services.captions"):
+        resp = sync_client.get("/api/burn/captions", params={"project": "bad-csv-suite"})
+
+    assert resp.status_code == 200
+    sources = resp.json()["sources"]
+    assert [s["username"] for s in sources] == ["good-artist"]
+    assert sources[0]["captions"][0]["text"] == "surviving caption"
+    assert str(bad_utf8) in caplog.text
+    assert str(bad_csv_err) in caplog.text
+    assert str(base / "bad-dir" / "captions.csv") in caplog.text
+
+
 def test_caption_rename_batch_validation_and_collisions(sync_client):
     sync_client.post("/api/projects", json={"name": "Ren Guard"})
     base = get_project_caption_dir("ren-guard")
