@@ -989,12 +989,19 @@ def test_newest_library_is_unknown_while_a_record_or_the_store_cannot_be_read(mo
     broken.unlink()
     assert recipes.newest_registered_source_library("tt-order", "pov-scenic") == "shipstream"
 
-    def refuse():
+    def refuse(*_args):
         raise PermissionError("recipe root")
 
-    monkeypatch.setattr(recipes, "_root", refuse)
-    assert recipes.newest_registered_source_library("tt-order", "pov-scenic") is None
-    assert "the recipe store cannot be read" in caplog.text
+    # A directory that cannot be listed (pathlib's glob reports it as empty),
+    # then a root that cannot be opened at all.
+    for target in ("os.listdir", "routers.control_plane_recipes._root"):
+        caplog.clear()
+        recipes._recipe_order_warned.clear()
+        with monkeypatch.context() as broken_store:
+            broken_store.setattr(target, refuse)
+            assert recipes.newest_registered_source_library("tt-order", "pov-scenic") is None
+        assert caplog.text.count("the recipe store cannot be read") == 1
+    assert recipes.newest_registered_source_library("tt-order", "pov-scenic") == "shipstream"
 
 
 @pytest.mark.parametrize(("apart", "library"), [(10 * 60, None), (10 * 60 + 1, "shipstream")])

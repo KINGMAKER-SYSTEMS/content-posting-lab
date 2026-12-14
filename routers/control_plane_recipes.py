@@ -802,7 +802,9 @@ def newest_registered_source_library(page_id: str, format_slug: str) -> str | No
     rows: list[tuple[int, dict[str, Any]]] = []
     try:
         _registered_records()  # refresh the cache; each signature carries the file's mtime
-        present = set(_root().glob("*.json"))
+        root = _root()
+        # Not glob: it hides a directory that cannot be listed and looks empty.
+        present = {root / name for name in os.listdir(root) if name.endswith(".json")}
     except OSError:
         reason = "the recipe store cannot be read"
     else:
