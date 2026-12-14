@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse
 
 from project_manager import get_project_caption_dir
+from services.fsutil import is_within
 
 log = logging.getLogger("captions")
 
@@ -43,6 +44,55 @@ def _video_id(url: str) -> str:
     return m.group(1) if m else "unknown"
 
 
+# ── Batch-name containment ────────────────────────────────────────────
+#
+# Caption batches are single directories directly under the project's
+# captions/ dir. Every caller-supplied name (rename old/new, export username,
+# the username scraped out of a profile URL) must be exactly one such
+# component: no separators, no "." / ".." / dot-prefixed names, no traversal
+# and no symlinked entry.
+
+_BATCH_NAME_MAX = 100
+
+
+def _valid_batch_name(raw) -> bool:
+    """True when ``raw`` can name exactly one entry directly under captions/."""
+    if not isinstance(raw, str):
+        return False
+    name = raw.strip()
+    if not name or name in {".", ".."} or name.startswith("."):
+        return False
+    if len(name) > _BATCH_NAME_MAX:
+        return False
+    if ".." in name or "\x00" in name or "/" in name or "\\" in name:
+        return False
+    return True
+
+
+def _batch_name(raw, field: str = "batch name") -> str:
+    """Return a validated batch name, or HTTP 400 for anything else."""
+    name = raw.strip() if isinstance(raw, str) else ""
+    if not _valid_batch_name(name):
+        raise HTTPException(400, f"Invalid {field}")
+    return name
+
+
+def _caption_dir(project: str | None) -> Path:
+    """The project's captions dir, or HTTP 400 for an unusable project name."""
+    try:
+        return get_project_caption_dir(project or "quick-test")
+    except ValueError:
+        raise HTTPException(400, "Invalid project") from None
+
+
+def _batch_dir(caption_dir: Path, raw, field: str = "batch name") -> Path:
+    """``caption_dir``/<validated raw> as a real, non-symlinked direct child."""
+    path = caption_dir / _batch_name(raw, field)
+    if path.parent != caption_dir or path.is_symlink() or not is_within(path, caption_dir):
+        raise HTTPException(400, f"Invalid {field}")
+    return path
+
+
 # ── Pipeline ─────────────────────────────────────────────────────────
 
 
@@ -64,10 +114,20 @@ async def _run_pipeline(
     elif not pu.startswith("http"):
         profile_url = f"https://www.tiktok.com/@{pu}"
     m = re.search(r"@([\w.]+)", profile_url)
-    username = m.group(1) if m else "unknown"
+    # A profile URL like "@.." must never steer the write outside captions/.
+    username = m.group(1).rstrip(".") if m else ""
+    if not _valid_batch_name(username):
+        log.warning("rejected profile URL with unusable username (job=%s)", job_id[:8])
+        await _broadcast(job_id, "error", {"error": "Invalid profile URL"})
+        return
 
     # Project-scoped output directory (always project-scoped for Railway persistence)
-    job_dir = get_project_caption_dir(project or "quick-test") / username
+    try:
+        caption_dir = _caption_dir(project)
+    except HTTPException as exc:
+        await _broadcast(job_id, "error", {"error": exc.detail})
+        return
+    job_dir = _batch_dir(caption_dir, username, field="username")
     frames_dir = job_dir / "frames"
     frames_dir.mkdir(parents=True, exist_ok=True)
 
@@ -323,8 +383,9 @@ async def export_captions(
     project: str | None = Query(default=None),
 ):
     """Download captions CSV for a username, optionally scoped to a project."""
-    csv_path = get_project_caption_dir(project or "quick-test") / username / "captions.csv"
-    if not csv_path.exists():
+    batch_dir = _batch_dir(_caption_dir(project), username, field="username")
+    csv_path = batch_dir / "captions.csv"
+    if csv_path.is_symlink() or not is_within(csv_path, batch_dir) or not csv_path.is_file():
         raise HTTPException(404, "CSV not found")
     return FileResponse(csv_path, filename=f"{username}_captions.csv")
 
@@ -386,19 +447,16 @@ async def rename_caption_batch(body: dict):
     """
     project = body.get("project", "quick-test")
     old_name = body.get("old_name", "")
-    new_name = body.get("new_name", "").strip()
+    new_name = body.get("new_name", "")
 
     if not old_name or not new_name:
         raise HTTPException(400, "Both old_name and new_name are required")
 
-    # Sanitize new_name
-    new_name = new_name.replace("/", "").replace("\\", "").replace("..", "").strip()
-    if not new_name:
-        raise HTTPException(400, "Invalid new name")
-
-    caption_dir = get_project_caption_dir(project)
-    old_path = caption_dir / old_name
-    new_path = caption_dir / new_name
+    # Both names must resolve to one real, non-symlinked child of captions/.
+    caption_dir = _caption_dir(project)
+    old_path = _batch_dir(caption_dir, old_name, field="old_name")
+    new_name = _batch_name(new_name, field="new_name")
+    new_path = _batch_dir(caption_dir, new_name, field="new_name")
 
     if not old_path.exists():
         raise HTTPException(404, f"Batch '{old_name}' not found")
