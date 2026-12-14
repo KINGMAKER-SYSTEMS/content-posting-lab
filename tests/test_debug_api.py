@@ -97,3 +97,62 @@ def test_every_endpoint_requires_key_when_configured(
         sync_client.request(method, path, headers={"X-Agent-Key": "nope"}).status_code
         == 401
     ), f"{method} {path} accepted a wrong agent key"
+
+
+def test_stream_serializes_non_json_extra_data(monkeypatch):
+    import asyncio
+    import json
+    from collections import deque
+    from pathlib import Path
+
+    import debug_logger
+    from routers.debug import stream_logs
+
+    monkeypatch.setattr(debug_logger, "_buffer", deque(maxlen=debug_logger.MAX_ENTRIES))
+    monkeypatch.setattr(debug_logger, "_subscribers", [])
+    monkeypatch.setattr(debug_logger, "_seq", 0)
+
+    class _FakeRequest:
+        def __init__(self) -> None:
+            self.checks = 0
+
+        async def is_disconnected(self) -> bool:
+            self.checks += 1
+            return self.checks > 2
+
+    class _Opaque:
+        def __str__(self) -> str:
+            return "opaque-marker"
+
+    async def _run() -> list[str]:
+        resp = await stream_logs(_FakeRequest(), level=None, module="test.sse", job_id=None)
+        gen = resp.body_iterator
+        chunks: list[str] = []
+        chunks.append(await anext(gen))
+        debug_logger.emit(
+            "info",
+            "test.sse",
+            "with non-json extra",
+            extra={"path": Path("/tmp/demo.mp4"), "opaque": _Opaque(), "tags": {"a"}},
+        )
+        chunks.append(await anext(gen))
+        debug_logger.emit(
+            "info",
+            "test.sse",
+            "with tuple-key extra",
+            extra={(1, 2): "tuple-key-value"},
+        )
+        chunks.append(await anext(gen))
+        with pytest.raises(StopAsyncIteration):
+            await anext(gen)
+        return chunks
+
+    chunks = asyncio.run(_run())
+    assert json.loads(chunks[0].removeprefix("data: "))["event"] == "connected"
+    first = json.loads(chunks[1].removeprefix("data: "))
+    assert first["message"] == "with non-json extra"
+    assert first["extra"]["path"] == "/tmp/demo.mp4"
+    assert first["extra"]["opaque"] == "opaque-marker"
+    second = json.loads(chunks[2].removeprefix("data: "))
+    assert second["message"] == "with tuple-key extra"
+    assert "tuple-key-value" in second["extra"]

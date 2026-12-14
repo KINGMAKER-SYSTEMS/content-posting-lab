@@ -1,6 +1,8 @@
 """Unit tests for debug_logger ring buffer, query filters, stats, and SSE fanout."""
 
 import asyncio
+import logging
+import threading
 from collections import deque
 from types import SimpleNamespace
 
@@ -179,3 +181,168 @@ def test_get_stats_empty_and_populated():
         "newest": e3["ts"],
     }
     debug_logger.unsubscribe(q)
+
+
+def test_setup_logging_swallows_bad_format_and_calls_handle_error(monkeypatch):
+    root = logging.getLogger()
+    orig_handlers = list(root.handlers)
+    orig_level = root.level
+    handled: list[logging.LogRecord] = []
+    orig_handle_error = debug_logger._handler.handleError
+
+    def _spy_handle_error(record: logging.LogRecord) -> None:
+        handled.append(record)
+        orig_handle_error(record)
+
+    monkeypatch.setattr(debug_logger._handler, "handleError", _spy_handle_error)
+
+    try:
+        # Remove pytest's LogCaptureHandler (whose handleError intentionally re-raises)
+        # so root holds only the handlers installed by setup_logging().
+        root.handlers.clear()
+        debug_logger.setup_logging()
+        logger = logging.getLogger("test.bad_format")
+        logger.info("%d", "x")
+        logger.warning("bad %d", "oops")
+        logger.info("good %d", 42)
+    finally:
+        root.handlers[:] = orig_handlers
+        root.setLevel(orig_level)
+
+    assert len(handled) == 2
+    entries = debug_logger.query(module="test.bad_format")
+    assert [e["message"] for e in entries] == ["good 42"]
+
+
+def test_debug_buffer_handler_catches_emit_exception(monkeypatch):
+    handler = debug_logger.DebugBufferHandler()
+    handled: list[logging.LogRecord] = []
+    monkeypatch.setattr(handler, "handleError", handled.append)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("ring buffer failed")
+
+    monkeypatch.setattr(debug_logger, "emit", _boom)
+
+    record = logging.LogRecord("test.boom", logging.ERROR, __file__, 1, "hello", (), None)
+    handler.emit(record)
+    assert handled == [record]
+
+
+def test_worker_thread_log_reaches_subscribed_queue(monkeypatch):
+    root = logging.getLogger()
+    orig_handlers = list(root.handlers)
+    orig_level = root.level
+
+    async def _run() -> tuple[dict, int]:
+        loop = asyncio.get_running_loop()
+        orig_call = loop.call_soon_threadsafe
+        threadsafe_calls = 0
+
+        def _spy_call_soon_threadsafe(*args, **kwargs):
+            nonlocal threadsafe_calls
+            threadsafe_calls += 1
+            return orig_call(*args, **kwargs)
+
+        monkeypatch.setattr(loop, "call_soon_threadsafe", _spy_call_soon_threadsafe)
+
+        q = debug_logger.subscribe()
+        try:
+            waiter = asyncio.create_task(asyncio.wait_for(q.get(), timeout=2.0))
+            await asyncio.sleep(0.02)
+
+            errors: list[BaseException] = []
+
+            def _worker() -> None:
+                try:
+                    logging.getLogger("worker.thread").info("from worker %d", 99)
+                except BaseException as exc:  # pragma: no cover - assertion target
+                    errors.append(exc)
+
+            t = threading.Thread(target=_worker)
+            t.start()
+            entry = await waiter
+            t.join(timeout=2.0)
+            assert not t.is_alive()
+            assert errors == []
+            return entry, threadsafe_calls
+        finally:
+            debug_logger.unsubscribe(q)
+
+    try:
+        debug_logger.setup_logging()
+        entry, threadsafe_calls = asyncio.run(_run())
+    finally:
+        root.handlers[:] = orig_handlers
+        root.setLevel(orig_level)
+
+    assert entry["module"] == "worker.thread"
+    assert entry["level"] == "INFO"
+    assert entry["message"] == "from worker 99"
+    assert threadsafe_calls >= 1
+
+
+def test_worker_thread_full_queue_drops_subscriber_and_closed_loop_cleaned(monkeypatch):
+    monkeypatch.setattr(debug_logger, "MAX_SSE_QUEUE", 1)
+
+    async def _run_full_drop() -> None:
+        slow = debug_logger.subscribe()
+        fast = debug_logger.subscribe()
+        try:
+            t1 = threading.Thread(target=lambda: debug_logger.emit("info", "worker", "one"))
+            t1.start()
+            t1.join(timeout=2.0)
+            first = await asyncio.wait_for(fast.get(), timeout=2.0)
+            assert first["message"] == "one"
+
+            t2 = threading.Thread(target=lambda: debug_logger.emit("info", "worker", "two"))
+            t2.start()
+            t2.join(timeout=2.0)
+            second = await asyncio.wait_for(fast.get(), timeout=2.0)
+            assert second["message"] == "two"
+            assert slow not in debug_logger._subscribers
+            assert fast in debug_logger._subscribers
+        finally:
+            debug_logger.unsubscribe(slow)
+            debug_logger.unsubscribe(fast)
+
+    asyncio.run(_run_full_drop())
+
+    # A subscriber whose loop closed before unsubscribe is cleaned up on next emit.
+    closed_loop = asyncio.new_event_loop()
+    try:
+        async def _sub() -> asyncio.Queue:
+            return debug_logger.subscribe()
+
+        stale = closed_loop.run_until_complete(_sub())
+    finally:
+        closed_loop.close()
+
+    assert stale in debug_logger._subscribers
+    debug_logger.emit("info", "worker", "after loop closed")
+    assert stale not in debug_logger._subscribers
+
+
+def test_concurrent_subscriber_mutation_during_emit():
+    stop = threading.Event()
+    errors: list[BaseException] = []
+
+    def _mutator() -> None:
+        try:
+            while not stop.is_set():
+                q = debug_logger.subscribe()
+                debug_logger.unsubscribe(q)
+        except BaseException as exc:  # pragma: no cover - assertion target
+            errors.append(exc)
+
+    t = threading.Thread(target=_mutator)
+    t.start()
+    try:
+        for i in range(200):
+            debug_logger.emit("info", "concurrent", f"msg-{i}")
+    finally:
+        stop.set()
+        t.join(timeout=2.0)
+
+    assert not t.is_alive()
+    assert errors == []
