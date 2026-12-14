@@ -9,6 +9,7 @@ import logging
 import re
 import secrets as _secrets
 import shutil
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -486,136 +487,151 @@ async def create_source_import(
     fingerprint = "sha256:" + hashlib.sha256(json.dumps(
         canonical_body, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     ).encode()).hexdigest()
-    from contextlib import ExitStack
 
-    restart_existing = False
-    # Hold any acquired import claim through the retry transaction and root
-    # replacement. A queued old runner then sees the new attempt after locking.
-    with lock_for(_jobs_path()), ExitStack() as claim_stack:
-        store = _load_jobs()
-        existing_id = _idempotency_job_id(store, idempotency_key)
-        if existing_id and existing_id in store["jobs"]:
-            existing = store["jobs"][existing_id]
-            import_claimed = False
-            if (
-                existing.get("sourceKind") != "page_source_import"
-                or existing.get("sourceImportRequestHash") != fingerprint
-            ):
-                raise HTTPException(status_code=409, detail="idempotency key belongs to a different request")
-            if (
-                existing.get("status") in GENERATION_ACTIVE_STATUSES
-                and existing.get("runtimeId") != _GENERATION_RUNTIME_ID
-            ):
-                if not _has_source_import_claim(existing):
-                    return {"schema": RESPONSE_SCHEMA, "jobId": existing["jobId"], "status": existing["status"]}
-                import_claimed = claim_stack.enter_context(runner_lock(_jobs_path(), existing_id))
-                if not import_claimed:
-                    return {"schema": RESPONSE_SCHEMA, "jobId": existing["jobId"], "status": existing["status"]}
-                existing.update({
-                    "status": "failed",
-                    "error": "source_import_runtime_restarted",
-                    "completedAt": datetime.now(timezone.utc).isoformat(),
-                })
-            if (
-                existing.get("status") == "failed"
-                and existing.get("error") == "source_import_runtime_restarted"
-                and _has_source_import_claim(existing)
-            ):
-                if not import_claimed:
+    # The locked store transaction (decode, fsync, claim) runs in a worker
+    # thread; only the runner launch happens back on the event loop.
+    def _create_locked():
+        restart_existing = False
+        # Hold any acquired import claim through the retry transaction and root
+        # replacement. A queued old runner then sees the new attempt after locking.
+        with lock_for(_jobs_path()), ExitStack() as claim_stack:
+            store = _load_jobs()
+            existing_id = _idempotency_job_id(store, idempotency_key)
+            if existing_id and existing_id in store["jobs"]:
+                existing = store["jobs"][existing_id]
+                import_claimed = False
+                if (
+                    existing.get("sourceKind") != "page_source_import"
+                    or existing.get("sourceImportRequestHash") != fingerprint
+                ):
+                    raise HTTPException(status_code=409, detail="idempotency key belongs to a different request")
+                if (
+                    existing.get("status") in GENERATION_ACTIVE_STATUSES
+                    and existing.get("runtimeId") != _GENERATION_RUNTIME_ID
+                ):
+                    if not _has_source_import_claim(existing):
+                        return {"schema": RESPONSE_SCHEMA, "jobId": existing["jobId"], "status": existing["status"]}, None
                     import_claimed = claim_stack.enter_context(runner_lock(_jobs_path(), existing_id))
                     if not import_claimed:
-                        raise HTTPException(status_code=409, detail="source import recovery is still finishing")
-                active_others = [
-                    row for row_id, row in store["jobs"].items()
-                    if row_id != existing_id
-                    and isinstance(row, dict)
+                        return {"schema": RESPONSE_SCHEMA, "jobId": existing["jobId"], "status": existing["status"]}, None
+                    existing.update({
+                        "status": "failed",
+                        "error": "source_import_runtime_restarted",
+                        "completedAt": datetime.now(timezone.utc).isoformat(),
+                    })
+                if (
+                    existing.get("status") == "failed"
+                    and existing.get("error") == "source_import_runtime_restarted"
+                    and _has_source_import_claim(existing)
+                ):
+                    if not import_claimed:
+                        import_claimed = claim_stack.enter_context(runner_lock(_jobs_path(), existing_id))
+                        if not import_claimed:
+                            raise HTTPException(status_code=409, detail="source import recovery is still finishing")
+                    active_others = [
+                        row for row_id, row in store["jobs"].items()
+                        if row_id != existing_id
+                        and isinstance(row, dict)
+                        and row.get("sourceKind") == "page_source_import"
+                        and row.get("status") in GENERATION_ACTIVE_STATUSES
+                    ]
+                    if any(row.get("pageId") == page_id for row in active_others):
+                        raise HTTPException(status_code=409, detail="source import is already active for this page")
+                    if len(active_others) >= MAX_CONCURRENT_SOURCE_IMPORTS:
+                        raise HTTPException(status_code=409, detail="source import capacity is currently full")
+                    job_id = existing["jobId"]
+                    parent = (_generation_root() / page_id / "source-imports" / job_id).resolve()
+                    previous_root = Path(existing.get("artifactRoot", "")).resolve()
+                    if previous_root not in (parent, parent / existing["sourceImportAttemptId"]):
+                        raise HTTPException(status_code=409, detail="source import artifact root is invalid")
+                    attempt_id = _secrets.token_hex(16)
+                    job_root = source_import_layout.attempt_root(parent, attempt_id, previous_root=previous_root)
+                    # Never clear a parent containing private historical attempts.
+                    # Flat phase-A jobs retain their old layout after the old owned
+                    # runner has drained; B jobs always retain private isolation.
+                    job_root.mkdir(parents=True, exist_ok=(job_root == parent), mode=0o700)
+                    existing.update({
+                        "status": "queued",
+                        "progress": 0,
+                        "clips": [],
+                        "artifactRoot": str(job_root),
+                        "runtimeId": _GENERATION_RUNTIME_ID,
+                        "sourceImportClaimVersion": 1,
+                        "sourceImportAttemptId": attempt_id,
+                        "token": _secrets.token_urlsafe(JOB_TOKEN_BYTES),
+                        "restartedAt": datetime.now(timezone.utc).isoformat(),
+                    })
+                    existing.pop("error", None)
+                    existing.pop("completedAt", None)
+                    _save_jobs(store)
+                    restart_existing = True
+                else:
+                    return {
+                        "schema": RESPONSE_SCHEMA,
+                        "jobId": existing["jobId"],
+                        "status": existing["status"],
+                    }, None
+
+            if not restart_existing:
+                active_imports = [
+                    row for row in store["jobs"].values()
+                    if isinstance(row, dict)
                     and row.get("sourceKind") == "page_source_import"
                     and row.get("status") in GENERATION_ACTIVE_STATUSES
                 ]
-                if any(row.get("pageId") == page_id for row in active_others):
+                if any(row.get("pageId") == page_id for row in active_imports):
                     raise HTTPException(status_code=409, detail="source import is already active for this page")
-                if len(active_others) >= MAX_CONCURRENT_SOURCE_IMPORTS:
+                if len(active_imports) >= MAX_CONCURRENT_SOURCE_IMPORTS:
                     raise HTTPException(status_code=409, detail="source import capacity is currently full")
-                job_id = existing["jobId"]
-                parent = (_generation_root() / page_id / "source-imports" / job_id).resolve()
-                previous_root = Path(existing.get("artifactRoot", "")).resolve()
-                if previous_root not in (parent, parent / existing["sourceImportAttemptId"]):
-                    raise HTTPException(status_code=409, detail="source import artifact root is invalid")
+
+                job_id = JOB_ID_PREFIX + _secrets.token_hex(8)
                 attempt_id = _secrets.token_hex(16)
-                job_root = source_import_layout.attempt_root(parent, attempt_id, previous_root=previous_root)
-                # Never clear a parent containing private historical attempts.
-                # Flat phase-A jobs retain their old layout after the old owned
-                # runner has drained; B jobs always retain private isolation.
-                job_root.mkdir(parents=True, exist_ok=(job_root == parent), mode=0o700)
-                existing.update({
+                parent = (_generation_root() / page_id / "source-imports" / job_id).resolve()
+                job_root = source_import_layout.attempt_root(parent, attempt_id)
+                job_root.mkdir(parents=True, exist_ok=False, mode=0o700)
+                now = datetime.now(timezone.utc).isoformat()
+                job = {
+                    "jobId": job_id,
+                    "idempotencyKey": idempotency_key,
+                    "sourceImportRequestHash": fingerprint,
+                    "pageId": page_id,
+                    "lane": x_rt_lane,
+                    "engine": content_engine,
+                    "format": format_slug,
+                    "sourceUrl": source_url,
+                    "sourceKind": "page_source_import",
+                    "sourceImportClaimVersion": 1,
+                    "sourceImportAttemptId": attempt_id,
                     "status": "queued",
                     "progress": 0,
                     "clips": [],
                     "artifactRoot": str(job_root),
-                    "runtimeId": _GENERATION_RUNTIME_ID,
-                    "sourceImportClaimVersion": 1,
-                    "sourceImportAttemptId": attempt_id,
+                    "quantityRequested": 1,
                     "token": _secrets.token_urlsafe(JOB_TOKEN_BYTES),
-                    "restartedAt": datetime.now(timezone.utc).isoformat(),
-                })
-                existing.pop("error", None)
-                existing.pop("completedAt", None)
-                _save_jobs(store)
-                restart_existing = True
-            else:
-                return {
-                    "schema": RESPONSE_SCHEMA,
-                    "jobId": existing["jobId"],
-                    "status": existing["status"],
+                    "masterPages": master_pages,
+                    "masterPagesHash": body["masterPagesHash"],
+                    "runtimeId": _GENERATION_RUNTIME_ID,
+                    "createdAt": now,
                 }
+                job[compaction.INSERT_SEQ_KEY] = compaction.allocate_insert_seq(store)
+                store["jobs"][job_id] = job
+                store["byIdempotency"][idempotency_key] = job_id
+                _save_jobs(store)
 
-        if not restart_existing:
-            active_imports = [
-                row for row in store["jobs"].values()
-                if isinstance(row, dict)
-                and row.get("sourceKind") == "page_source_import"
-                and row.get("status") in GENERATION_ACTIVE_STATUSES
-            ]
-            if any(row.get("pageId") == page_id for row in active_imports):
-                raise HTTPException(status_code=409, detail="source import is already active for this page")
-            if len(active_imports) >= MAX_CONCURRENT_SOURCE_IMPORTS:
-                raise HTTPException(status_code=409, detail="source import capacity is currently full")
+        return None, job_id
 
-            job_id = JOB_ID_PREFIX + _secrets.token_hex(8)
-            attempt_id = _secrets.token_hex(16)
-            parent = (_generation_root() / page_id / "source-imports" / job_id).resolve()
-            job_root = source_import_layout.attempt_root(parent, attempt_id)
-            job_root.mkdir(parents=True, exist_ok=False, mode=0o700)
-            now = datetime.now(timezone.utc).isoformat()
-            job = {
-                "jobId": job_id,
-                "idempotencyKey": idempotency_key,
-                "sourceImportRequestHash": fingerprint,
-                "pageId": page_id,
-                "lane": x_rt_lane,
-                "engine": content_engine,
-                "format": format_slug,
-                "sourceUrl": source_url,
-                "sourceKind": "page_source_import",
-                "sourceImportClaimVersion": 1,
-                "sourceImportAttemptId": attempt_id,
-                "status": "queued",
-                "progress": 0,
-                "clips": [],
-                "artifactRoot": str(job_root),
-                "quantityRequested": 1,
-                "token": _secrets.token_urlsafe(JOB_TOKEN_BYTES),
-                "masterPages": master_pages,
-                "masterPagesHash": body["masterPagesHash"],
-                "runtimeId": _GENERATION_RUNTIME_ID,
-                "createdAt": now,
-            }
-            job[compaction.INSERT_SEQ_KEY] = compaction.allocate_insert_seq(store)
-            store["jobs"][job_id] = job
-            store["byIdempotency"][idempotency_key] = job_id
-            _save_jobs(store)
+    def _launch(result):
+        replay, created = result
+        if replay is not None:
+            return
+        _start_page_source_import(created)
 
-    _start_page_source_import(job_id)
+    # Imported here: routers.control_plane_jobs imports this module.
+    from routers.control_plane_jobs import _settle_transaction_then_launch
+
+    replay, job_id = await _settle_transaction_then_launch(_create_locked, _launch)
+    if replay is not None:
+        return replay
     return {"schema": RESPONSE_SCHEMA, "jobId": job_id, "status": "queued"}
 
 
