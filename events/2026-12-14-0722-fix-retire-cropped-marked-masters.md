@@ -10,4 +10,12 @@ a-8XiE7W7u4). They were held while the owner decided whether a crop that leaves
 another channel's mark out of frame is enough. It is not: such footage is
 avoided. HELD_MASTER_SHAS is now empty; holding a master still works the same.
 
-The Lab already cut nothing from these five, so no page changes what it makes.
+The Lab already cut nothing from these five, so retiring them changes no page's output.
+
+Twenty more masters are retired with them, from the other videos where another
+channel's mark is in the picture: healing.in.the.hills 2, thingsleftunsaid52 2,
+lovenightwalks 4, fog.line72 1, ellie.dayze 2, dashboardconfessions0 5,
+friend.tech11 3, tinroof.lou 1. The Lab could still cut these, so a page with no
+other master stops making clips until it gets a new video. Two short healing
+pool clips from Owz-bv6s6oM (1316ec4a, d9f9752e) are not listed: their place in
+the video is not known yet.
