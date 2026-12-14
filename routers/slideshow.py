@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json as _json
+import math
 import random
 import re
 import shutil
@@ -420,6 +421,34 @@ class RenderV2Request(BaseModel):
     fps: int = 30
 
 
+MAX_BLOCK_DURATION_S = 120.0
+MIN_SHUFFLE_SPEED_S = 0.02
+MAX_BLOCK1_SEGMENTS = 400
+
+
+def _check_duration(name: str, value: float) -> None:
+    if not math.isfinite(value) or value <= 0 or value > MAX_BLOCK_DURATION_S:
+        raise ValueError(
+            f"{name} must be a finite number above 0 and at most {MAX_BLOCK_DURATION_S:g} seconds"
+        )
+
+
+def _check_shuffle_speed(value: float) -> None:
+    if not math.isfinite(value) or value < MIN_SHUFFLE_SPEED_S:
+        raise ValueError(f"shuffle_speed must be a finite number of at least {MIN_SHUFFLE_SPEED_S:g} seconds")
+
+
+def _validate_block1_timing(duration: float, shuffle_speed: float, beats: list[float] | None = None) -> None:
+    """Refuse timing that would build an unbounded or non-terminating segment list."""
+    _check_duration("duration", duration)
+    if not beats:
+        _check_shuffle_speed(shuffle_speed)
+        if math.ceil(duration / shuffle_speed) > MAX_BLOCK1_SEGMENTS:
+            raise ValueError(
+                f"duration / shuffle_speed would need more than {MAX_BLOCK1_SEGMENTS} slide segments"
+            )
+
+
 def _validate_audio(filename: str, audio_dir: Path) -> Path:
     """Validate an audio filename and confine its resolved path to its project dir."""
     if not _SAFE_FILENAME_RE.match(filename):
@@ -459,6 +488,8 @@ def _build_block1_cmd(
     If `beats` is provided, photo switches land on the beat timestamps.
     Otherwise, photos cycle at fixed `shuffle_speed` intervals.
     """
+    _validate_block1_timing(duration, shuffle_speed, beats)
+
     # Validate all images first
     image_paths = [_validate_image(img, images_dir) for img in images]
     if not image_paths:
@@ -496,7 +527,7 @@ def _build_block1_cmd(
         # Fixed-interval mode: cycle photos at shuffle_speed cadence
         remaining = duration
         i = 0
-        while remaining > 0.05:
+        while remaining > 0.05 and i < MAX_BLOCK1_SEGMENTS:
             seg_dur = min(shuffle_speed, remaining)
             sequence.append((shuffled[i % len(shuffled)], seg_dur))
             remaining -= shuffle_speed
@@ -748,6 +779,11 @@ async def start_render_v2(body: RenderV2Request):
         raise HTTPException(status_code=400, detail="Block 2 needs a source")
     if body.block2.source_type not in ("image", "video"):
         raise HTTPException(status_code=400, detail="Block 2 source_type must be 'image' or 'video'")
+    try:
+        _validate_block1_timing(body.block1.duration, body.block1.shuffle_speed)
+        _check_duration("block2.duration", body.block2.duration)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     job_id = str(uuid.uuid4())
     jobs[job_id] = {"status": "pending", "progress": 0, "message": "Queued..."}
@@ -967,6 +1003,10 @@ async def start_meme_render(body: MemeRenderRequest):
         raise HTTPException(status_code=400, detail="No images selected")
     if body.batch_size < 1 or body.batch_size > 50:
         raise HTTPException(status_code=400, detail="Batch size must be 1-50")
+    try:
+        _validate_block1_timing(body.duration, body.shuffle_speed, body.beats)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     job_id = str(uuid.uuid4())
     jobs[job_id] = {"status": "pending", "progress": 0, "message": "Queued..."}
