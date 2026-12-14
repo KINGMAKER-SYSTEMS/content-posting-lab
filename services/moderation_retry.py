@@ -259,10 +259,22 @@ def retries_used(store: dict[str, Any], page_id: str, utc_day: str) -> int:
 
 
 def retry_cost_total(attempts: dict[str, list[dict[str, Any]]]) -> float:
+    """Sum costUsd over billed retry rows, rounded to four places.
+
+    Feeds ``moderationRetryCostUsd`` inside job progress writes, so a malformed
+    row or container is skipped rather than raising: ``retries_used`` uses the
+    same dict/list and exact-int ``attempt`` checks.
+    """
+    if not isinstance(attempts, dict):
+        return 0.0
     total = 0.0
     for rows in attempts.values():
-        for row in rows:
+        for row in rows if isinstance(rows, list) else []:
+            if (not isinstance(row, dict) or type(row.get("attempt")) is not int
+                    or row["attempt"] < 1):
+                continue
             cost = row.get("costUsd")
-            if row.get("attempt", 0) >= 1 and isinstance(cost, (int, float)):
-                total += cost
+            if isinstance(cost, bool) or not isinstance(cost, (int, float)):
+                continue
+            total += cost
     return round(total, 4)
