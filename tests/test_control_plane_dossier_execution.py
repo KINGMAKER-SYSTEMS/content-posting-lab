@@ -1168,47 +1168,59 @@ async def test_queued_generation_runner_accepts_unrelated_registry_digest_drift(
 
 
 @pytest.mark.asyncio
+async def fake_generate_one(
+    provider_job_id, index, provider, prompt, aspect_ratio, resolution,
+    duration, image_data_uri, jobs, output_dir, url_prefix, constant_bytes=None, **extra,
+):
+    folder = output_dir / provider / provider_job_id
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "candidate.mp4"
+    path.write_bytes(constant_bytes or f"fresh-media:{provider_job_id}".encode())
+    crops = []
+    for crop_index in range(5):
+        crop = folder / f"crop-{crop_index}.mp4"
+        crop.write_bytes(path.read_bytes() + f":crop-{crop_index}".encode())
+        crops.append({"file": str(crop.relative_to(output_dir)), "cropMode": "both",
+                      "cropIndex": crop_index, "cropCount": 5, "width": 606, "height": 1080})
+    jobs[provider_job_id]["videos"][index].update({
+        "status": "done", "file": str(path.relative_to(output_dir)),
+        "provider_master_file": str(path.relative_to(output_dir)), "crops": crops,
+    })
+
+
+async def fake_color_correct(
+    source, destination, color_correction, scale=None, playback_speed=1.0,
+    clip_crop=None,
+):
+    shutil.copyfile(source, destination)
+
+
+async def fake_thumbnail(job_root, video, index):
+    target = job_root / "thumbnails" / f"{index:04d}.jpg"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"jpeg-thumbnail")
+    return cp._generated_manifest(job_root, target)
+
+
 @pytest.mark.parametrize("duplicate_output", [False, True])
 async def test_generation_runner_refills_completed_prompt_but_rejects_reused_bytes(
     lab, monkeypatch, duplicate_output,
 ):
     client, _, _ = lab
 
-    async def fake_generate_one(
+    constant_bytes = b"provider-returned-the-exact-same-video" if duplicate_output else None
+
+    async def fake_generate(
         provider_job_id, index, provider, prompt, aspect_ratio, resolution,
         duration, image_data_uri, jobs, output_dir, url_prefix, **extra,
     ):
-        folder = output_dir / provider / provider_job_id
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / "candidate.mp4"
-        path.write_bytes(
-            b"provider-returned-the-exact-same-video" if duplicate_output
-            else f"fresh-media:{provider_job_id}".encode()
+        await fake_generate_one(
+            provider_job_id, index, provider, prompt, aspect_ratio, resolution,
+            duration, image_data_uri, jobs, output_dir, url_prefix,
+            constant_bytes=constant_bytes, **extra,
         )
-        crops = []
-        for crop_index in range(5):
-            crop = folder / f"crop-{crop_index}.mp4"
-            crop.write_bytes(path.read_bytes() + f":crop-{crop_index}".encode())
-            crops.append({"file": str(crop.relative_to(output_dir)), "cropMode": "both",
-                          "cropIndex": crop_index, "cropCount": 5, "width": 606, "height": 1080})
-        jobs[provider_job_id]["videos"][index].update({
-            "status": "done", "file": str(path.relative_to(output_dir)),
-            "provider_master_file": str(path.relative_to(output_dir)), "crops": crops,
-        })
 
-    async def fake_color_correct(
-        source, destination, color_correction, scale=None, playback_speed=1.0,
-        clip_crop=None,
-    ):
-        shutil.copyfile(source, destination)
-
-    async def fake_thumbnail(job_root, video, index):
-        target = job_root / "thumbnails" / f"{index:04d}.jpg"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b"jpeg-thumbnail")
-        return cp._generated_manifest(job_root, target)
-
-    monkeypatch.setattr(cp, "generate_one", fake_generate_one)
+    monkeypatch.setattr(cp, "generate_one", fake_generate)
     monkeypatch.setattr(cp, "run_color_correct", fake_color_correct)
     monkeypatch.setattr(cp, "_thumbnail_manifest", fake_thumbnail)
     monkeypatch.setattr(cp, "_is_exact_16x9_video", lambda _: False)
@@ -1217,7 +1229,8 @@ async def test_generation_runner_refills_completed_prompt_but_rejects_reused_byt
         "/api/control-plane/v1/jobs", json=job_body(), headers=HEADERS,
     )
     await cp._run_dossier_generation(first.json()["jobId"])
-    assert cp._load_jobs()["jobs"][first.json()["jobId"]]["status"] == "completed"
+    first_stored = cp._load_jobs()["jobs"][first.json()["jobId"]]
+    assert first_stored["status"] == "completed", first_stored.get("error")
 
     second_headers = {
         **HEADERS,
