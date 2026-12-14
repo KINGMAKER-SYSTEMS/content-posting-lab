@@ -23,7 +23,11 @@ from routers import slideshow
 from routers.slideshow import (
     BlockOneConfig,
     BlockTwoConfig,
+    BrollMontageRequest,
+    MemeRenderRequest,
     RenderV2Request,
+    _run_broll_montage,
+    _run_meme_batch,
     _run_render_v2,
     jobs,
 )
@@ -243,6 +247,45 @@ def test_overlay_data_uri_prefix_is_stripped(patched_dirs, track_tmp, monkeypatc
 
     assert jobs[job_id]["status"] == "complete"
     assert written["overlay"] == raw
+
+
+
+
+@pytest.mark.parametrize("bad_audio_kind", ["traversal", "absolute", "symlink"])
+@pytest.mark.parametrize("runner", ["render-v2", "meme", "broll"])
+def test_render_runners_reject_audio_outside_project(
+    patched_dirs, monkeypatch, tmp_path, runner, bad_audio_kind
+):
+    outside = tmp_path / "outside.mp3"
+    outside.write_bytes(b"not-audio")
+    if bad_audio_kind == "traversal":
+        audio = "../outside.mp3"
+    elif bad_audio_kind == "absolute":
+        audio = str(outside)
+    else:
+        (patched_dirs["audio"] / "linked.mp3").symlink_to(outside)
+        audio = "linked.mp3"
+
+    def unexpected_ffmpeg(*args, **kwargs):
+        pytest.fail("ffmpeg must not run for an invalid audio path")
+
+    monkeypatch.setattr(subprocess, "run", unexpected_ffmpeg)
+    monkeypatch.setattr(slideshow, "_resolve_broll", lambda req, tmp: outside)
+    job_id = f"invalid-audio-{runner}-{bad_audio_kind}"
+
+    if runner == "render-v2":
+        _run_render_v2(job_id, _make_body(audio=audio))
+    elif runner == "meme":
+        _run_meme_batch(job_id, MemeRenderRequest(
+            project="p", images=["a.jpg"], batch_size=1, duration=2, audio=audio
+        ))
+    else:
+        _run_broll_montage(job_id, BrollMontageRequest(
+            project="p", images=["a.jpg"], broll_path=str(outside), audio=audio
+        ))
+
+    assert jobs[job_id]["status"] == "error"
+    assert "audio" in jobs[job_id].get("message", jobs[job_id].get("error", "")).lower()
 
 
 # ── Audio path resolution ────────────────────────────────────────────────

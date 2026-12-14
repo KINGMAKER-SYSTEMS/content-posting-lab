@@ -30,7 +30,7 @@ from services import sound_cache
 from services.captions import scan_project_captions
 from services.config_errors import ConfigError
 from services.cropper import crop_to_916
-from services.fsutil import safe_rmtree, safe_unlink
+from services.fsutil import is_within, safe_rmtree, safe_unlink
 from services.json_store import atomic_save
 
 router = APIRouter(tags=["slideshow"])
@@ -420,6 +420,16 @@ class RenderV2Request(BaseModel):
     fps: int = 30
 
 
+def _validate_audio(filename: str, audio_dir: Path) -> Path:
+    """Validate an audio filename and confine its resolved path to its project dir."""
+    if not _SAFE_FILENAME_RE.match(filename):
+        raise ValueError("Invalid audio filename")
+    candidate = audio_dir / filename
+    if not is_within(candidate, audio_dir):
+        raise ValueError("Invalid audio path")
+    return candidate
+
+
 def _validate_image(filename: str, images_dir: Path) -> Path:
     """Validate and return resolved path for an image filename."""
     if not _SAFE_FILENAME_RE.match(filename):
@@ -664,7 +674,7 @@ def _run_render_v2(job_id: str, body: RenderV2Request):
         audio_path: Path | None = None
         if body.audio:
             audio_dir = get_project_slideshow_audio_dir(body.project)
-            candidate = audio_dir / body.audio
+            candidate = _validate_audio(body.audio, audio_dir)
             if candidate.exists():
                 audio_path = candidate
 
@@ -887,7 +897,7 @@ def _run_meme_batch(job_id: str, body: MemeRenderRequest):
                 audio_path = candidate
         if audio_path is None and body.audio:
             audio_dir = get_project_slideshow_audio_dir(body.project)
-            candidate = audio_dir / body.audio
+            candidate = _validate_audio(body.audio, audio_dir)
             if candidate.exists():
                 audio_path = candidate
 
@@ -1320,7 +1330,7 @@ def _run_broll_montage(job_id: str, req: BrollMontageRequest):
         audio_path: Path | None = None
         if req.audio:
             audio_dir = get_project_slideshow_audio_dir(req.project)
-            cand = audio_dir / req.audio
+            cand = _validate_audio(req.audio, audio_dir)
             if cand.exists():
                 audio_path = cand
 
