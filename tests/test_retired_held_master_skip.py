@@ -43,7 +43,7 @@ HANDLE = "skip.retired.page"
 FORMAT = "pov-dirt-bike"
 # Real entries of the real lists, so the test follows the lists as shipped.
 RETIRED = "3816ff5c4c79d73eff1694cc21f3644aff18bb68c3a97ca5b8306316feda1314"
-HELD = "3f40700c3b8515c40c83324c9cc4710a19d8be758d718ff359b56635378bdfb1"
+HELD = "8752f50fb137ec50ffc04fef142730599d9adc737b733aa8b1c0b6b51b7a334b"
 CLEAN_A = "a" * 64
 CLEAN_B = "b" * 64
 
@@ -568,46 +568,82 @@ def test_izzy_library_bound_to_the_cropped_master_is_refused_as_held(page, monke
     assert refused.json()["detail"] == SOURCE_MASTER_HELD
 
 
-# lola-veill (lead 12-13 ruling): every frame of YouTube viLVqF3ytHM carries a
-# fixed "Scenic Relaxation Films" mark; clips are clean only because of the
-# page's crop, so its three masters wait on the owner's crop decision: HELD.
-LOLA_SCENIC_HELD = (
+# lola-veill: every frame of YouTube viLVqF3ytHM carries a fixed "Scenic
+# Relaxation Films" mark that only the page's crop kept out. The owner's answer
+# is no cropping to hide a mark, so its three masters are RETIRED (lead 12-14).
+LOLA_SCENIC_RETIRED = (
     "4f287f3bdbc84810536675404541895ad89d4f98fa55441b4dba0dfafd576bcf",
     "df207359064e8f06aab8dc8bc893b1a3a99c0d8c100b611fa0f602c21ed2037c",
     "feb3c8b24a80723d346b62fc33880408474ca8f5dd52cdb04c62b0b5d77f45f7",
 )
 
 
-@pytest.mark.parametrize("sha", LOLA_SCENIC_HELD, ids=lambda sha: sha[:8])
-def test_lola_scenic_masters_are_held_not_retired(sha):
-    assert sha in HELD_MASTER_SHAS
-    assert sha not in RETIRED_MASTER_SHAS
+@pytest.mark.parametrize("sha", LOLA_SCENIC_RETIRED, ids=lambda sha: sha[:8])
+def test_lola_scenic_masters_are_retired_not_held(sha):
+    assert sha in RETIRED_MASTER_SHAS
+    assert sha not in HELD_MASTER_SHAS
 
 
-def test_lola_library_as_bound_today_is_refused_as_held(page, monkeypatch):
+def test_lola_library_as_bound_today_is_refused_as_retired(page, monkeypatch):
     """lola's library with its three masters, published while they were
-    cuttable, still parses, and the page is refused with source_master_held."""
+    cuttable, still parses, and the page is refused with source_master_retired."""
     client, bind = page
-    shas = list(LOLA_SCENIC_HELD)
+    shas = list(LOLA_SCENIC_RETIRED)
     library, payload = _published_before_block(monkeypatch, bind, shas, shas)
     assert [master.sha256 for master in library.masters] == shas
     body = _capability(client)
     assert not [row for row in body["capabilities"] if row["recipeId"] == payload["recipeId"]]
     zero = [row for row in body["zeroPlanRecipes"] if row["recipeId"] == payload["recipeId"]]
-    assert zero and zero[0]["zeroReason"] == SOURCE_MASTER_HELD, body
+    assert zero and zero[0]["zeroReason"] == SOURCE_MASTER_RETIRED, body
     refused = client.post(
-        "/api/control-plane/v1/jobs", json=_job_body(payload), headers=_headers("skip-job-lola-scenic-held"),
+        "/api/control-plane/v1/jobs", json=_job_body(payload), headers=_headers("skip-job-lola-scenic-retired"),
     )
     assert refused.status_code == 409
-    assert refused.json()["detail"] == SOURCE_MASTER_HELD
+    assert refused.json()["detail"] == SOURCE_MASTER_RETIRED
 
 
-@pytest.mark.parametrize("sha", LOLA_SCENIC_HELD, ids=lambda sha: sha[:8])
+@pytest.mark.parametrize("sha", LOLA_SCENIC_RETIRED, ids=lambda sha: sha[:8])
 def test_no_window_is_planned_from_a_lola_scenic_master(monkeypatch, sha):
-    """Next to a clean master, a held lola master is skipped, never cut."""
+    """Next to a clean master, a retired lola master is skipped, never cut."""
     library = _use_library(monkeypatch, [sha, CLEAN_A])
     resolved = resolve_source_recipe(_publication(library.library_id))
     assert resolved is not None
     assert {master.sha256 for master in resolved.masters} == {CLEAN_A}
     cuts = plan_source_cuts(resolved, 12, set())
     assert cuts and {cut.master.sha256 for cut in cuts} == {CLEAN_A}
+
+
+# snowedin.cozy and pen.pal3 (coordinator 12-14 ruling): every master cut from
+# the "Scenes By Sevy" video YouTube fKwwyst4e6M is another channel's footage.
+SEVY_SNOWEDIN_CURRENT = "6e8db40948400c0936e99c621a73a32a09085b68d6a2d7a9d9eefd8b13c90728"
+SEVY_VIDEO_RETIRED = (
+    SEVY_SNOWEDIN_CURRENT,
+    "117775dd342ca0f2771f2a68d9f4b3b04260a29d180659c49bfdfa21b1427de2",  # snowedin.cozy, earlier
+    "c883570f6d72645c25f697658d870de09f31d80862265a42b880d44c8d247ae7",  # the rest: pen.pal3
+    "955966d55abbd3580575a5b1e9aae1234be1a5f01fafa5b765497e0981dd4bfb",
+    "69cc956f2823a9fb2ef737b60d78c421b014f4c7d64ba7e6555857e4d7bfecb4",
+    "7eaf07a49bb20277397567f128080f16b58ae37ae6de975ee58feeee898cd3c9",
+    "3f40700c3b8515c40c83324c9cc4710a19d8be758d718ff359b56635378bdfb1",
+)
+
+
+@pytest.mark.parametrize("sha", SEVY_VIDEO_RETIRED, ids=lambda sha: sha[:8])
+def test_an_order_bound_to_a_sevy_video_master_is_refused_as_retired(page, monkeypatch, sha):
+    """A library published before the retire still parses with its master kept
+    for history, but an order gets no clip and fails with source_master_retired,
+    and no job is recorded."""
+    assert sha in RETIRED_MASTER_SHAS and sha not in HELD_MASTER_SHAS
+    client, bind = page
+    library, payload = _published_before_block(monkeypatch, bind, [sha], [sha])
+    assert [master.sha256 for master in library.masters] == [sha]
+    body = _capability(client)
+    assert not [row for row in body["capabilities"] if row["recipeId"] == payload["recipeId"]]
+    zero = [row for row in body["zeroPlanRecipes"] if row["recipeId"] == payload["recipeId"]]
+    assert zero and zero[0]["zeroReason"] == SOURCE_MASTER_RETIRED, body
+    jobs_before = cp._load_jobs()["jobs"]
+    refused = client.post(
+        "/api/control-plane/v1/jobs", json=_job_body(payload), headers=_headers("skip-job-sevy-video"),
+    )
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == SOURCE_MASTER_RETIRED
+    assert cp._load_jobs()["jobs"] == jobs_before

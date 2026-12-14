@@ -126,14 +126,26 @@ RETIRED_MASTER_SHAS = frozenset({
     # b471c36e = izzyfliessolo, 600 s master: mark at bottom centre from start to end, plus a full-frame
     # "Welcome to ... Beautiful World 4k film" card at 574.5-578.5 s.
     "b471c36ef6258e71f7ab7b961dbfd1505f3f55b3b531dfb4646c92f2e155fe20",
-    # Three more masters cut from the same "Scenes By Sevy" video as 7eaf07a4 (YouTube fKwwyst4e6M). That channel's mark shows in the clips
-    # cut from 7eaf07a4 and c883570f, so no part of the video is used for new clips (lead 12-14 ruling).
+    # Every other master cut from the "Scenes By Sevy" video 7eaf07a4 came from (YouTube fKwwyst4e6M, found by each master's own source
+    # record): another channel's footage, coordinator's ruling 04:59Z 12-14. Cropping a mark out of frame is ruled out too, so 3f40700c
+    # moves here from the held list.
     # 6e8db409 = snowedin.cozy, its current master (video 1800-2400 s).
     "6e8db40948400c0936e99c621a73a32a09085b68d6a2d7a9d9eefd8b13c90728",
-    # 117775dd = snowedin.cozy, earlier master.
+    # 117775dd = snowedin.cozy, earlier master (video 300-600 s).
     "117775dd342ca0f2771f2a68d9f4b3b04260a29d180659c49bfdfa21b1427de2",
-    # c883570f = pen.pal3, earlier master.
+    # c883570f = pen.pal3, earlier master (video 1100-1700 s).
     "c883570f6d72645c25f697658d870de09f31d80862265a42b880d44c8d247ae7",
+    # 955966d5 = pen.pal3, earlier master (video 603-1083 s).
+    "955966d55abbd3580575a5b1e9aae1234be1a5f01fafa5b765497e0981dd4bfb",
+    # 69cc956f = pen.pal3, earlier master.
+    "69cc956f2823a9fb2ef737b60d78c421b014f4c7d64ba7e6555857e4d7bfecb4",
+    # 3f40700c = pen.pal3, earlier master.
+    "3f40700c3b8515c40c83324c9cc4710a19d8be758d718ff359b56635378bdfb1",
+    # lola-veill, YouTube viLVqF3ytHM: "Scenic Relaxation Films" mark at the bottom of every frame. These three waited on the owner's crop
+    # decision; the answer is no cropping to hide a mark, so they are retired (lead 12-14 ruling).
+    "4f287f3bdbc84810536675404541895ad89d4f98fa55441b4dba0dfafd576bcf",
+    "df207359064e8f06aab8dc8bc893b1a3a99c0d8c100b611fa0f602c21ed2037c",
+    "feb3c8b24a80723d346b62fc33880408474ca8f5dd52cdb04c62b0b5d77f45f7",
 })
 
 # Held masters: paused, not retired. Each one waits on the owner's decision
@@ -142,8 +154,6 @@ RETIRED_MASTER_SHAS = frozenset({
 # master is NOT refused at manifest parse time, so lifting a hold is one step:
 # delete its line here. Kept apart from RETIRED_MASTER_SHAS on purpose.
 HELD_MASTER_SHAS = frozenset({
-    # 3f40700c = pen.pal3: source channel "Scenes By Sevy" marks its videos; a crop keeps the mark out (owner crop decision pending).
-    "3f40700c3b8515c40c83324c9cc4710a19d8be758d718ff359b56635378bdfb1",
     # healing-in-the-hills, YouTube Owz-bv6s6oM: "Nomadic Ambience" watermark; a crop keeps it out (owner crop decision pending).
     # Healing's only clean master is d9f9752e..., which is not held.
     "53baa32e55ce5b3632d7f920b99558151cc97431c958771bc443b78914e5cc36",
@@ -153,11 +163,6 @@ HELD_MASTER_SHAS = frozenset({
     # 8752f50f = izzyfliessolo: a cropped copy of 8dfafbc2 (retired, "Beautiful World 4K & Film Music" mark); the crop
     # cuts the mark out of frame (owner crop decision pending).
     "8752f50fb137ec50ffc04fef142730599d9adc737b733aa8b1c0b6b51b7a334b",
-    # lola-veill, YouTube viLVqF3ytHM: "Scenic Relaxation Films" mark at the bottom of every frame; the page's
-    # 1.15x crop keeps it out (owner crop decision pending). All three bound masters come from that video.
-    "4f287f3bdbc84810536675404541895ad89d4f98fa55441b4dba0dfafd576bcf",
-    "df207359064e8f06aab8dc8bc893b1a3a99c0d8c100b611fa0f602c21ed2037c",
-    "feb3c8b24a80723d346b62fc33880408474ca8f5dd52cdb04c62b0b5d77f45f7",
 })
 
 
