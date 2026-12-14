@@ -5,7 +5,47 @@ import logging
 import os
 
 logger = logging.getLogger(__name__)
-NOTION_SYNC_INTERVAL = int(os.getenv("NOTION_SYNC_INTERVAL", "900"))
+
+_DEFAULT_SYNC_INTERVAL = 900
+_MIN_SYNC_INTERVAL = 1
+
+
+def _sync_interval() -> int:
+    """Read NOTION_SYNC_INTERVAL without letting a typo break the import.
+
+    Whole seconds between Campaign Hub and Notion sound-library refreshes. This
+    module is imported inside the app lifespan, so one malformed deployment
+    value (``15m``, or a stray space where a number should be) must not abort
+    startup and restart-loop the whole Lab. Unset is the 900 s default with no
+    warning. A blank or unparseable value keeps that default, and a numeric
+    value below 1 is clamped up to 1 s so the refresh loop can never spin
+    without a pause; each of those logs one warning.
+    """
+    raw = os.getenv("NOTION_SYNC_INTERVAL")
+    if raw is None:
+        return _DEFAULT_SYNC_INTERVAL
+    text = raw.strip()
+    if not text:
+        logger.warning("NOTION_SYNC_INTERVAL is blank; using %d s", _DEFAULT_SYNC_INTERVAL)
+        return _DEFAULT_SYNC_INTERVAL
+    try:
+        value = int(text)
+    except ValueError:
+        logger.warning(
+            "NOTION_SYNC_INTERVAL=%r is not a whole number of seconds; using %d s",
+            text, _DEFAULT_SYNC_INTERVAL,
+        )
+        return _DEFAULT_SYNC_INTERVAL
+    if value < _MIN_SYNC_INTERVAL:
+        logger.warning(
+            "NOTION_SYNC_INTERVAL=%r is below the %d s minimum; using %d s",
+            text, _MIN_SYNC_INTERVAL, _MIN_SYNC_INTERVAL,
+        )
+        return _MIN_SYNC_INTERVAL
+    return value
+
+
+NOTION_SYNC_INTERVAL = _sync_interval()
 
 
 async def _run_sound_sync() -> None:
