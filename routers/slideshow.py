@@ -16,7 +16,7 @@ from urllib.parse import urljoin, urlparse
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # Safe filename pattern — alphanumeric, dash, underscore, dot only
 _SAFE_FILENAME_RE = re.compile(r"^[a-zA-Z0-9_\-][a-zA-Z0-9_\-\.]*$")
@@ -183,16 +183,20 @@ async def delete_all_images(project: str):
 # ── Rendering ────────────────────────────────────────────────────────────
 
 
+MAX_RENDER_FPS = 60
+MAX_RENDER_SLIDES = 200
+
+
 class SlideConfig(BaseModel):
     image: str  # filename in slideshow-images/
-    duration: float  # seconds
+    duration: float  # seconds; bounded in start_render
 
 
 class RenderRequest(BaseModel):
     project: str
-    slides: list[SlideConfig]
+    slides: list[SlideConfig] = Field(max_length=MAX_RENDER_SLIDES)
     transition: str = "none"  # future: "fade", "crossfade"
-    fps: int = 30
+    fps: int = Field(default=30, ge=1, le=MAX_RENDER_FPS)
 
 
 def _build_slideshow_ffmpeg(
@@ -243,6 +247,7 @@ def _build_slideshow_ffmpeg(
 
 def _run_render(job_id: str, project: str, slides: list[SlideConfig], fps: int):
     """Synchronous render — runs in thread pool."""
+    output_path: Path | None = None
     try:
         jobs[job_id] = {
             "status": "running",
@@ -277,6 +282,13 @@ def _run_render(job_id: str, project: str, slides: list[SlideConfig], fps: int):
         }
 
     except Exception as e:
+        # A timed-out or failed ffmpeg run can leave a half-written mp4 that
+        # GET /renders would list as a finished render. Remove it.
+        if output_path is not None:
+            try:
+                output_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         jobs[job_id] = {
             "status": "error",
             "progress": 0,
@@ -288,6 +300,13 @@ def _run_render(job_id: str, project: str, slides: list[SlideConfig], fps: int):
 async def start_render(body: RenderRequest):
     if not body.slides:
         raise HTTPException(status_code=400, detail="No slides provided")
+    for slide in body.slides:
+        # Checked here, not in a pydantic validator: a rejected NaN would be
+        # echoed back in the 422 body, which cannot be serialized as JSON.
+        try:
+            _check_duration("duration", slide.duration)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
 
     job_id = str(uuid.uuid4())
     jobs[job_id] = {
