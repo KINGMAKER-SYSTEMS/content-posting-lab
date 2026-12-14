@@ -615,7 +615,10 @@ def _build_block2_cmd(
     fps: int = 30,
 ) -> list[str]:
     """Build FFmpeg command for Block 2: single static image or video clip."""
-    if not _SAFE_FILENAME_RE.match(source):
+    # Videos may live under provider/prompt directories. Validate the raw
+    # components before Path normalizes away traversal or empty components.
+    components = source.split("/") if source_type == "video" else [source]
+    if not all(_SAFE_FILENAME_RE.fullmatch(part) for part in components):
         raise ValueError(f"Invalid source filename: {source}")
     source_path = source_dir / source
     try:
