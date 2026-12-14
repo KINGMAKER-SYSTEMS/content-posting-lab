@@ -448,3 +448,44 @@ def _raise_async(exc):
     async def _f(*args, **kwargs):
         raise exc
     return _f
+
+
+# ── clip length validation ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize("strategy", ["sequential", "even"])
+@pytest.mark.parametrize(
+    "clip_min, clip_max",
+    [
+        (0, 0),
+        (-1, 5),
+        (5, 0),
+        (5, -3),
+        (8, 4),
+        (float("nan"), 15),
+        (8, float("nan")),
+        (float("inf"), float("inf")),
+        (8, float("inf")),
+        (0.0001, 0.0001),
+        ("abc", 15),
+    ],
+)
+def test_plan_segments_rejects_invalid_clip_bounds(clip_min, clip_max, strategy):
+    import time
+
+    started = time.monotonic()
+    with pytest.raises(ValueError):
+        clipper._plan_segments(60.0, clip_min, clip_max, strategy)
+    assert time.monotonic() - started < 1.0
+
+
+def test_plan_segments_rejects_plans_over_segment_cap():
+    with pytest.raises(ValueError):
+        clipper._plan_segments(10_000.0, 0.5, 0.5, "sequential")
+    with pytest.raises(ValueError):
+        clipper._plan_segments(10_000.0, 0.5, 0.5, "even")
+
+
+def test_plan_segments_accepts_minimum_clip_length():
+    segs = clipper._plan_segments(10.0, 0.5, 0.5, "sequential")
+    assert len(segs) == 20
