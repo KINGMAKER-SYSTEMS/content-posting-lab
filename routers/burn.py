@@ -935,15 +935,16 @@ async def rename_folder(
     except ValueError:
         return JSONResponse({"error": "Destination path escapes project root"}, status_code=400)
 
+    if src_path == dst_path:
+        # No-op: sanitized new leaf matches current leaf. Checked before the
+        # exists check: dst_path is src_path here, so it always exists.
+        return {"ok": True, "old_folder": folder, "new_folder": folder}
+
     if dst_path.exists():
         return JSONResponse(
             {"error": f"A folder named '{new_leaf}' already exists here"},
             status_code=409,
         )
-
-    if src_path == dst_path:
-        # No-op: sanitized new leaf matches current leaf.
-        return {"ok": True, "old_folder": folder, "new_folder": folder}
 
     try:
         src_path.rename(dst_path)
