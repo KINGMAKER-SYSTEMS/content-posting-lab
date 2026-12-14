@@ -28,6 +28,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from project_manager import PROJECTS_DIR, get_project, sanitize_project_name
+from services.fsutil import is_within
 from services.roster import get_page, list_all_pages, set_page
 
 log = logging.getLogger("pages")
@@ -222,9 +223,15 @@ def move_clip(page_id: str, req: MoveClipRequest) -> dict[str, Any]:
     if rel.is_absolute() or ".." in rel.parts or rel.suffix.lower() not in MOVEABLE_EXTENSIONS:
         raise HTTPException(status_code=400, detail="invalid clip path")
 
-    source_root = (PROJECTS_DIR / sanitized_source / "videos").resolve()
+    # Page content prefixes clipper outputs with clips/; other paths are
+    # relative to videos/. Confine each kind to its own source root.
+    source_dir = "videos"
+    if req.path.startswith("clips/"):
+        source_dir = "clips"
+        rel = rel.relative_to("clips")
+    source_root = (PROJECTS_DIR / sanitized_source / source_dir).resolve()
     source = (source_root / rel).resolve()
-    if source_root not in source.parents or not source.is_file():
+    if not is_within(source, source_root) or not source.is_file():
         raise HTTPException(status_code=404, detail="clip not found in this page's library")
 
     target_root = PROJECTS_DIR / target_project / "videos"
