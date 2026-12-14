@@ -325,11 +325,14 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
             seen_candidates.add((index, candidate_index))
         for index in range(calls):
             group = [clip for clip in manifests if clip.get("generationIndex") == index]
-            complete = (len(group) == expected_crops
-                        and {clip.get("delivery", {}).get("crop", {}).get("index", 0) for clip in group}
-                        == set(range(expected_crops))
+            # A candidate the QA gate refused is accounted for, not missing: its
+            # paid file stays as evidence and its row is in qaRefusedClips.
+            accounted = ({clip.get("delivery", {}).get("crop", {}).get("index", 0) for clip in group}
+                         | {row.get("candidateIndex") for row in qa_refused_clips
+                            if row.get("generationIndex") == index})
+            complete = (accounted == set(range(expected_crops))
                         and all(prompt_provenance_ok(clip, index) for clip in group))
-            if complete and index not in completed_calls:
+            if complete and group and index not in completed_calls:
                 # The last claim may have been committed immediately before
                 # death, without the subsequent completed-call counter write.
                 completed_calls.append(index)
@@ -353,6 +356,11 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
             prior_failure = next((failure for failure in provider_failures
                                   if failure.get("generationIndex") == call_index), None)
             if prior_failure is not None:
+                if prior_failure.get("class") == "qa_gate":
+                    # The paid call ran and every clip it kept was refused
+                    # (qaRefusedClips is the evidence). Never re-pay it; the
+                    # batch moves on exactly as the uninterrupted run did.
+                    continue
                 if (prior_failure.get("class") == "moderation"
                         and isinstance(prior_failure.get("providerRequestId"), str)
                         and prior_failure["providerRequestId"].strip()
@@ -778,8 +786,11 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                     raise RuntimeError("master_pages_strategy_changed")
                 _claim_unique_generated_clip(job_id, manifest)
                 manifests.append(manifest)
-            provider_calls_completed += 1
-            completed_calls.append(call_index)
+            if any(clip.get("generationIndex") == call_index for clip in manifests):
+                # A call that kept no clip (every candidate QA-refused) is not
+                # completed: its failure row stays, and a resume never re-pays it.
+                provider_calls_completed += 1
+                completed_calls.append(call_index)
             # `_update_job` now publishes the saved dict straight to the
             # read cache (_save_jobs). A caller-owned list handed to it is
             # therefore aliased into that cache, not copied — this loop
