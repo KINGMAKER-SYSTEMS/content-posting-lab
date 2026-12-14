@@ -477,3 +477,51 @@ def test_ws_runs_pipeline_for_confined_source_and_job_id(monkeypatch, tmp_path):
     assert len(recorded) == 1
     assert recorded[0][0] == job_id
     assert Path(recorded[0][1]) == (job_dir / "source.mp4").resolve()
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        {"clip_min": 0, "clip_max": 0},
+        {"clip_min": 8, "clip_max": 0.0001},
+        {"clip_min": -1, "clip_max": 5},
+        {"clip_min": 5, "clip_max": 3},
+        {"clip_min": "nan", "clip_max": 15},
+        {"clip_min": 8, "clip_max": "inf"},
+    ],
+)
+@pytest.mark.parametrize("action", ["start", "start_local"])
+def test_ws_rejects_invalid_clip_bounds_with_error_event(monkeypatch, tmp_path, action, bounds):
+    clipper_dir = tmp_path / "project" / "clips"
+    job_id = "clip-project-09291234-abcd"
+    job_dir = clipper_dir / job_id
+    job_dir.mkdir(parents=True)
+    (job_dir / "source.mp4").write_bytes(b"staged bytes")
+    recorded, _woke = _ws_pipeline_recorder(monkeypatch)
+    client = _client(monkeypatch, clipper_dir)
+
+    message = {"action": action, "project": "project", **bounds}
+    if action == "start":
+        message["video_url"] = "https://example.com/video.mp4"
+    else:
+        message["source_path"] = str(job_dir / "source.mp4")
+    with client.websocket_connect(f"/api/clipper/ws/{job_id}") as ws:
+        ws.send_text(json.dumps(message))
+        reply = json.loads(ws.receive_text())
+
+    assert reply["event"] == "error", reply
+    assert recorded == []
+
+
+@pytest.mark.parametrize("clip_length", ["nan", "inf", "-inf", "abc", 0.5])
+def test_process_batch_rejects_non_finite_or_small_clip_length(monkeypatch, tmp_path, clip_length):
+    clipper_dir = tmp_path / "project" / "clips"
+    client = _client(monkeypatch, clipper_dir)
+
+    response = client.post("/api/clipper/process-batch", json={
+        "project": "project",
+        "clip_length": clip_length,
+        "sources": ["x.mp4"],
+    })
+
+    assert response.status_code == 400
