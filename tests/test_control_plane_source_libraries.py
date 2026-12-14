@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
@@ -170,6 +171,183 @@ def _upload(client, manifest, clip, body, **header_overrides):
         content=body,
         headers=headers,
     )
+
+
+def _clip(manifest, body: bytes):
+    return manifest.by_sha256[hashlib.sha256(body).hexdigest()]
+
+
+def _staging(manifest) -> Path:
+    return (
+        Path(source_libraries.PROJECTS_DIR) / LIBRARY_ID / ".commissioning" / manifest.sha256
+    )
+
+
+def _staging_listing(manifest) -> list[str]:
+    """Every name in the staging directory, so a stray ``.upload-<sha>-*`` shows."""
+    staging = _staging(manifest)
+    return sorted(path.name for path in staging.iterdir()) if staging.is_dir() else []
+
+
+def _receipt(manifest, clip, *, status: str) -> dict:
+    return {
+        "schema": source_libraries.RESPONSE_SCHEMA,
+        "libraryId": LIBRARY_ID,
+        "manifestSha256": "sha256:" + manifest.sha256,
+        "recipeVersion": manifest.recipe_version,
+        "clipSha256": clip.sha256,
+        "bytes": clip.bytes,
+        "status": status,
+    }
+
+
+def _flipped(body: bytes) -> bytes:
+    """The same length as ``body`` with other bytes: never the clip's sha."""
+    return bytes(byte ^ 0xFF for byte in body)
+
+
+async def _stream(*chunks):
+    for chunk in chunks:
+        yield chunk
+
+
+async def _stage_exact(manifest, body: bytes):
+    """Stage one exact clip straight through the service, as a baseline neighbour."""
+    clip = _clip(manifest, body)
+    receipt = await source_libraries.stage_source_clip(
+        manifest, clip.sha256, _stream(body), content_length=len(body),
+    )
+    assert receipt == _receipt(manifest, clip, status="staged")
+    assert (_staging(manifest) / clip.stored_name).read_bytes() == body
+    return clip
+
+
+def test_unknown_clip_sha256_is_404_and_creates_no_staging(lab):
+    client, _, manifest, bodies = lab
+    unknown = "e" * 64
+    assert unknown not in manifest.by_sha256
+    response = client.put(
+        f"/api/control-plane/v1/source-libraries/{LIBRARY_ID}/clips/{unknown}",
+        content=bodies[0],
+        headers=_headers(manifest.sha256),
+    )
+    assert response.status_code == 404
+    assert response.json()["detail"] == "clip is not present in the source manifest"
+    assert _staging_listing(manifest) == []
+    assert not _staging(manifest).exists()
+
+
+def test_content_length_header_is_refused_before_any_staging(lab):
+    client, _, manifest, bodies = lab
+    clip = _clip(manifest, bodies[0])
+    # A chunked body arrives without Content-Length.
+    chunked = _upload(client, manifest, clip, iter([bodies[0]]))
+    assert chunked.status_code == 411
+    assert chunked.json()["detail"] == "Content-Length is required"
+    for value, detail in (("twenty-one", "must be an integer"), ("-1", "must not be negative")):
+        response = _upload(client, manifest, clip, bodies[0], **{"Content-Length": value})
+        assert response.status_code == 400
+        assert detail in response.json()["detail"]
+    assert _staging_listing(manifest) == []
+    assert not _staging(manifest).exists()
+    assert _upload(client, manifest, clip, bodies[0]).json()["status"] == "staged"
+
+
+async def test_stream_longer_than_content_length_is_413_and_leaves_no_temp_file(lab):
+    client, _, manifest, bodies = lab
+    neighbour = await _stage_exact(manifest, bodies[1])
+    clip = _clip(manifest, bodies[0])
+    with pytest.raises(source_libraries.SourceLibraryError) as refused:
+        await source_libraries.stage_source_clip(
+            manifest, clip.sha256, _stream(bodies[0], b"x"), content_length=clip.bytes,
+        )
+    assert (refused.value.status_code, refused.value.detail) == (
+        413, "source clip body exceeds manifest bytes",
+    )
+    # The same lie over HTTP: a declared length that matches, then more bytes.
+    oversize = _upload(
+        client, manifest, clip, iter([bodies[0], b"x"]), **{"Content-Length": str(clip.bytes)},
+    )
+    assert oversize.status_code == 413
+    assert oversize.json()["detail"] == "source clip body exceeds manifest bytes"
+    assert _staging_listing(manifest) == [neighbour.stored_name]
+    assert not (_staging(manifest) / clip.stored_name).exists()
+    # The refusals consumed nothing: the exact clip still stages.
+    staged = await _stage_exact(manifest, bodies[0])
+    assert staged.sha256 == clip.sha256
+    assert _staging_listing(manifest) == sorted([neighbour.stored_name, clip.stored_name])
+
+
+async def test_non_bytes_chunk_is_400_and_leaves_no_temp_file(lab):
+    _, _, manifest, bodies = lab
+    clip = _clip(manifest, bodies[0])
+    head, tail = bodies[0][:4], bodies[0][4:]
+    with pytest.raises(source_libraries.SourceLibraryError) as refused:
+        await source_libraries.stage_source_clip(
+            manifest, clip.sha256, _stream(head, "not-bytes", tail), content_length=clip.bytes,
+        )
+    assert (refused.value.status_code, refused.value.detail) == (
+        400, "source clip body yielded non-bytes data",
+    )
+    assert _staging_listing(manifest) == []
+    await _stage_exact(manifest, bodies[0])
+    assert _staging_listing(manifest) == [clip.stored_name]
+
+
+async def test_empty_chunks_are_skipped_and_the_exact_clip_still_stages(lab):
+    _, _, manifest, bodies = lab
+    body = bodies[0]
+    clip = _clip(manifest, body)
+    receipt = await source_libraries.stage_source_clip(
+        manifest,
+        clip.sha256,
+        _stream(b"", body[:3], b"", body[3:], b""),
+        content_length=len(body),
+    )
+    assert receipt == _receipt(manifest, clip, status="staged")
+    assert _staging_listing(manifest) == [clip.stored_name]
+
+
+async def test_reupload_of_a_staged_exact_clip_keeps_the_staged_file(lab):
+    client, _, manifest, bodies = lab
+    clip = await _stage_exact(manifest, bodies[0])
+    staged = _staging(manifest) / clip.stored_name
+    identity = (staged.stat().st_ino, staged.stat().st_mtime_ns)
+    replay = await source_libraries.stage_source_clip(
+        manifest, clip.sha256, _stream(bodies[0]), content_length=clip.bytes,
+    )
+    response = _upload(client, manifest, clip, bodies[0])
+    assert response.status_code == 200
+    assert replay == response.json() == _receipt(manifest, clip, status="staged")
+    assert (staged.stat().st_ino, staged.stat().st_mtime_ns) == identity
+    assert staged.read_bytes() == bodies[0]
+    # A later upload of the same length, exact bytes or not, cannot replace it.
+    for body in (bodies[0], _flipped(bodies[0])):
+        response = _upload(client, manifest, clip, body)
+        assert response.status_code == 200
+        assert response.json() == _receipt(manifest, clip, status="staged")
+        assert (staged.stat().st_ino, staged.stat().st_mtime_ns) == identity
+        assert staged.read_bytes() == bodies[0]
+        assert _staging_listing(manifest) == [clip.stored_name]
+
+
+async def test_staged_divergent_bytes_are_409_and_stay_untouched(lab):
+    client, _, manifest, bodies = lab
+    clip = _clip(manifest, bodies[0])
+    divergent = _flipped(bodies[0])
+    _staging(manifest).mkdir(parents=True)
+    (_staging(manifest) / clip.stored_name).write_bytes(divergent)
+    response = _upload(client, manifest, clip, bodies[0])
+    assert response.status_code == 409
+    assert response.json()["detail"] == "staged source clip contains divergent bytes"
+    assert (_staging(manifest) / clip.stored_name).read_bytes() == divergent
+    assert _staging_listing(manifest) == [clip.stored_name]
+    # With the same length but other bytes the refusal is the same.
+    other = _upload(client, manifest, clip, divergent)
+    assert other.status_code == 409
+    assert other.json()["detail"] == "staged source clip contains divergent bytes"
+    assert (_staging(manifest) / clip.stored_name).read_bytes() == divergent
+    assert _staging_listing(manifest) == [clip.stored_name]
 
 
 def test_malformed_server_manifest_fails_closed(monkeypatch, tmp_path):
