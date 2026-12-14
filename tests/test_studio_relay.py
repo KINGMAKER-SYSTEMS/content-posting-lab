@@ -1,5 +1,6 @@
 """Relay mode forwards requests byte-for-byte and never loads the Lab."""
 import asyncio
+import gzip
 import hashlib
 import os
 import socket
@@ -19,6 +20,8 @@ from services.studio_relay import build_app, relay_origin
 
 ROOT = Path(__file__).resolve().parents[1]
 BODY = os.urandom(300_000)
+GZIP_PAYLOAD = b"Content Lab compressed relay response\n" * 100
+GZIP_BODY = gzip.compress(GZIP_PAYLOAD, mtime=0)
 
 
 def _free_port():
@@ -51,6 +54,10 @@ def relay():
         async def clip(request):
             return web.Response(body=BODY, content_type="video/mp4", headers={"Set-Cookie": "a=1"})
 
+        async def compressed(request):
+            return web.Response(body=GZIP_BODY, headers={
+                "Content-Encoding": "gzip", "Content-Length": str(len(GZIP_BODY))})
+
         async def echo(request):
             seen["headers"] = {k.lower(): v for k, v in request.headers.items()}
             return web.Response(status=201, body=await request.read(), headers={"X-Lab": "yes"})
@@ -77,6 +84,7 @@ def relay():
         app.router.add_get("/ws/jobs", ws_jobs)
         app.router.add_get("/ws/denied", ws_denied)
         app.router.add_get("/clip", clip)
+        app.router.add_get("/compressed", compressed)
         app.router.add_post("/echo", echo)
         app.router.add_get("/gone", gone)
         app.router.add_get("/moved", moved)
@@ -96,6 +104,26 @@ def test_download_passes_through_byte_for_byte(relay):
         assert response.headers["Content-Length"] == str(len(BODY))
         assert response.headers["Set-Cookie"] == "a=1"
     assert hashlib.sha256(data).digest() == hashlib.sha256(BODY).digest()
+
+
+def test_compressed_download_passes_through_byte_for_byte(relay):
+    base, _ = relay
+
+    async def scenario():
+        # Inspect the wire bytes, not an automatically decompressed client view.
+        async with aiohttp.ClientSession(
+            auto_decompress=False, timeout=aiohttp.ClientTimeout(total=5),
+        ) as session:
+            async with session.get(base + "/compressed") as response:
+                assert response.status == 200
+                assert response.headers["Content-Encoding"] == "gzip"
+                assert response.headers["Content-Length"] == str(len(GZIP_BODY))
+                data = await response.read()
+                assert len(data) == len(GZIP_BODY)
+                assert data == GZIP_BODY
+                assert gzip.decompress(data) == GZIP_PAYLOAD
+
+    asyncio.run(scenario())
 
 
 def test_post_body_credentials_and_status_pass_through(relay):
