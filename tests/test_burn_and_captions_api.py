@@ -214,6 +214,136 @@ def test_burn_zip_download_cleans_up_tmp_file(sync_client, monkeypatch):
     assert all(not os.path.exists(p) for p in created_paths)
 
 
+def test_burn_zip_download_unicode_label_keeps_latin1_header(sync_client):
+    """A label with Unicode punctuation/emoji must still download (200).
+
+    Operators rename batches with curly apostrophes, em-dashes and emoji. The
+    raw label is not latin-1 encodable, so it can never be the literal header
+    value: the ASCII `filename=` fallback is what Starlette encodes, and the
+    operator's label rides along percent-encoded in `filename*`.
+    """
+    from urllib.parse import unquote
+
+    sync_client.post("/api/projects", json={"name": "Zip Unicode"})
+    batch_dir = _seed_burn_batch("zip-unicode", "uni-batch", {"burned_000.mp4": b"x"})
+
+    label = "Summer\u2019s Shoot \u2014 \U0001f525"
+    renamed = sync_client.patch(
+        "/api/burn/batches/uni-batch/rename",
+        params={"project": "zip-unicode"},
+        json={"label": label},
+    )
+    assert renamed.status_code == 200
+    assert renamed.json()["label"] == label
+    assert burn_router._load_batch_meta(batch_dir)["label"] == label
+
+    resp = sync_client.get("/api/burn/zip/uni-batch", params={"project": "zip-unicode"})
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/zip"
+
+    disposition = resp.headers["content-disposition"]
+    # The header the client received is plain ASCII, so it is latin-1 legal.
+    assert disposition.encode("latin-1").decode("latin-1") == disposition
+    assert 'filename="Summers Shoot.zip"' in disposition
+    assert 'filename*=UTF-8\'\'' in disposition
+    encoded = disposition.split("filename*=UTF-8''", 1)[1]
+    assert unquote(encoded) == f"{label}.zip"
+    assert resp.content[:4] == b"PK\x03\x04"
+
+
+def test_burn_zip_download_header_breaking_label_is_neutralized(sync_client):
+    """Quotes, semicolons and CR/LF in a stored label never reach the header.
+
+    The label is written straight into batch_meta.json (rename strips trailing
+    whitespace), so the download must neutralize what it reads even when the
+    sidecar holds raw header-breaking bytes.
+    """
+    sync_client.post("/api/projects", json={"name": "Zip Injection"})
+    batch_dir = _seed_burn_batch("zip-injection", "inject-batch", {"burned_000.mp4": b"x"})
+    burn_router._save_batch_meta(batch_dir, {"label": 'bad"name\r\nX-Injected: yes'})
+
+    resp = sync_client.get(
+        "/api/burn/zip/inject-batch", params={"project": "zip-injection"}
+    )
+    assert resp.status_code == 200
+
+    disposition = resp.headers["content-disposition"]
+    assert "\r" not in disposition and "\n" not in disposition
+    assert "X-Injected" not in disposition.split("filename=")[0]
+    assert 'filename="badnameX-Injected: yes.zip"' in disposition
+    # Exactly one quoted-string, closed where the sanitizer put the quote.
+    assert disposition.count('"') == 2
+    assert "x-injected" not in resp.headers
+
+
+def test_burn_zip_download_emoji_only_label_falls_back_to_batch_id(sync_client):
+    """A label with no ASCII left, and an over-long one, still download.
+
+    The fallback is the validated batch id and the header stays within a size
+    servers accept, so neither shape can fail a download on its own.
+    """
+    sync_client.post("/api/projects", json={"name": "Zip Fallback"})
+    batch_dir = _seed_burn_batch("zip-fallback", "fallback-batch", {"burned_000.mp4": b"x"})
+
+    burn_router._save_batch_meta(batch_dir, {"label": "\U0001f525\U0001f525"})
+    resp = sync_client.get("/api/burn/zip/fallback-batch", params={"project": "zip-fallback"})
+    assert resp.status_code == 200
+    assert 'filename="fallback-batch.zip"' in resp.headers["content-disposition"]
+
+    burn_router._save_batch_meta(batch_dir, {"label": "\U0001f525" * 4000})
+    resp = sync_client.get("/api/burn/zip/fallback-batch", params={"project": "zip-fallback"})
+    assert resp.status_code == 200
+    assert len(resp.headers["content-disposition"]) < 4096
+
+
+def test_burn_zip_download_plain_ascii_label_unchanged(sync_client):
+    """A safe ASCII label keeps the exact legacy filename and adds no filename*."""
+    sync_client.post("/api/projects", json={"name": "Zip Plain"})
+    batch_dir = _seed_burn_batch("zip-plain", "plain-batch", {"burned_000.mp4": b"x"})
+    burn_router._save_batch_meta(batch_dir, {"label": "Rooftop Shoot"})
+
+    resp = sync_client.get("/api/burn/zip/plain-batch", params={"project": "zip-plain"})
+    assert resp.status_code == 200
+    assert resp.headers["content-disposition"] == 'attachment; filename="Rooftop Shoot.zip"'
+
+
+def test_burn_zip_download_unlinks_tmp_when_response_construction_fails(
+    sync_client, monkeypatch
+):
+    """A failure while building the StreamingResponse must not leak the temp ZIP.
+
+    Header encoding happens in StreamingResponse.__init__, before the body
+    generator runs, so only this route's own cleanup can remove the archive.
+    """
+    import os
+    import tempfile
+
+    created_paths = []
+    real_mkstemp = tempfile.mkstemp
+
+    def tracking_mkstemp(*args, **kwargs):
+        fd, path = real_mkstemp(*args, **kwargs)
+        created_paths.append(path)
+        return fd, path
+
+    monkeypatch.setattr(burn_router.tempfile, "mkstemp", tracking_mkstemp)
+
+    class ExplodingResponse:
+        def __init__(self, *args, **kwargs):
+            raise UnicodeEncodeError("latin-1", "x", 0, 1, "boom")
+
+    monkeypatch.setattr(burn_router, "StreamingResponse", ExplodingResponse)
+
+    sync_client.post("/api/projects", json={"name": "Zip Failure"})
+    _seed_burn_batch("zip-failure", "fail-batch", {"burned_000.mp4": b"data"})
+
+    with pytest.raises(UnicodeEncodeError):
+        sync_client.get("/api/burn/zip/fail-batch", params={"project": "zip-failure"})
+
+    assert created_paths, "mkstemp was not called"
+    assert all(not os.path.exists(p) for p in created_paths)
+
+
 # ── /batches/{batch_id}/rename ─────────────────────────────────────────────
 #
 # A batch id names one directory under the project's burn dir, the same rule
