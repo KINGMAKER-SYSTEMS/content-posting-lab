@@ -9,6 +9,9 @@ from tempfile import TemporaryDirectory
 import httpx
 import pytest
 
+# The app keeps its log in a file under projects/; a test run writes none.
+os.environ["LAB_LOG_DIR"] = "off"
+
 
 # ── Offline guard ─────────────────────────────────────────────────────────
 # Tests reach only loopback. A Python audit hook sees every DNS lookup and

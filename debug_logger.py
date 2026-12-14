@@ -8,17 +8,31 @@ Provides:
 """
 
 import asyncio
+import atexit
 import logging
+import logging.handlers
+import os
+import queue
 import time
 import traceback
 from collections import deque
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 # ── Configuration ──────────────────────────────────────────────────────
 
 MAX_ENTRIES = 5000  # ring buffer capacity
 MAX_SSE_QUEUE = 200  # per-subscriber backpressure limit
+
+# The same lines the terminal gets, also kept in a file on the projects volume.
+# The container's own log goes away with the container, so an install or a
+# watchdog restart used to erase the minutes that explain it.
+# LAB_LOG_DIR picks another directory; LAB_LOG_DIR=off keeps no file.
+DEFAULT_LOG_DIR = Path(__file__).parent / "projects" / "_lab_logs"
+LOG_FILE_MAX_BYTES = 20 * 1024 * 1024
+LOG_FILE_BACKUPS = 5  # six files at most: 120 MB
+LOG_FILE_QUEUE = 10_000  # lines waiting for the disk; beyond that, lines are dropped
 
 # ── Ring Buffer ────────────────────────────────────────────────────────
 
@@ -205,6 +219,62 @@ _handler = DebugBufferHandler()
 _handler.setLevel(logging.DEBUG)
 
 
+class _DroppingQueueHandler(logging.handlers.QueueHandler):
+    """Hand the line to the writer thread; never wait for the disk."""
+
+    def enqueue(self, record: logging.LogRecord) -> None:
+        try:
+            self.queue.put_nowait(record)
+        except queue.Full:
+            pass  # a stuck disk costs log lines, never a request
+
+
+_file_listener: logging.handlers.QueueListener | None = None
+
+
+def _start_log_file(root: logging.Logger) -> None:
+    """Also write INFO and above to a size-limited file that outlives the container."""
+    global _file_listener
+    log_dir = os.environ.get("LAB_LOG_DIR", "").strip() or str(DEFAULT_LOG_DIR)
+    if _file_listener is not None or log_dir.lower() == "off":
+        return
+    try:
+        Path(log_dir).mkdir(parents=True, exist_ok=True)
+        writer = logging.handlers.RotatingFileHandler(
+            Path(log_dir) / "lab.log", maxBytes=LOG_FILE_MAX_BYTES,
+            backupCount=LOG_FILE_BACKUPS, encoding="utf-8",
+        )
+    except OSError as exc:
+        logging.getLogger(__name__).warning("no log file: %s", type(exc).__name__)
+        return
+    formatter = logging.Formatter(
+        "%(asctime)sZ [%(name)s] %(levelname)s  %(message)s", datefmt="%Y-%m-%dT%H:%M:%S",
+    )
+    formatter.converter = time.gmtime
+    writer.setFormatter(formatter)
+    lines: queue.Queue = queue.Queue(maxsize=LOG_FILE_QUEUE)
+    sender = _DroppingQueueHandler(lines)
+    sender.setLevel(logging.INFO)
+    _file_listener = logging.handlers.QueueListener(lines, writer)
+    _file_listener.start()
+    atexit.register(_stop_log_file)
+    root.addHandler(sender)
+
+
+def _stop_log_file() -> None:
+    """Write the waiting lines and close the file."""
+    global _file_listener
+    listener, _file_listener = _file_listener, None
+    if listener is None:
+        return
+    root = logging.getLogger()
+    for handler in [h for h in root.handlers if isinstance(h, _DroppingQueueHandler)]:
+        root.removeHandler(handler)
+    listener.stop()
+    for handler in listener.handlers:
+        handler.close()
+
+
 def setup_logging(level: str = "DEBUG") -> None:
     """Install the debug buffer handler on the root logger.
 
@@ -228,6 +298,8 @@ def setup_logging(level: str = "DEBUG") -> None:
             datefmt="%H:%M:%S",
         ))
         root.addHandler(sh)
+
+    _start_log_file(root)
 
     # Quiet down noisy third-party loggers
     for name in ("httpx", "httpcore", "uvicorn.access", "watchfiles"):
