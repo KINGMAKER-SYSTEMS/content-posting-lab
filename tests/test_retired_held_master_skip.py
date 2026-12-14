@@ -41,16 +41,19 @@ TOKEN = "test-control-plane-token"
 PAGE_ID = "tt-fixture-skip-retired"
 HANDLE = "skip.retired.page"
 FORMAT = "pov-dirt-bike"
-# Real entries of the real lists, so the test follows the lists as shipped.
+# A real entry of the real list, so the test follows the list as shipped. No
+# master is held today, so the held one is made up and put on the list by the
+# fixture below.
 RETIRED = "3816ff5c4c79d73eff1694cc21f3644aff18bb68c3a97ca5b8306316feda1314"
-HELD = "8752f50fb137ec50ffc04fef142730599d9adc737b733aa8b1c0b6b51b7a334b"
+HELD = "9" * 64
 CLEAN_A = "a" * 64
 CLEAN_B = "b" * 64
 
 
 def test_fixture_shas_are_on_the_real_lists():
     assert RETIRED in RETIRED_MASTER_SHAS and RETIRED not in HELD_MASTER_SHAS
-    assert HELD in HELD_MASTER_SHAS and HELD not in RETIRED_MASTER_SHAS
+    assert HELD not in RETIRED_MASTER_SHAS | HELD_MASTER_SHAS
+    assert not RETIRED_MASTER_SHAS & HELD_MASTER_SHAS
     assert not {CLEAN_A, CLEAN_B} & (RETIRED_MASTER_SHAS | HELD_MASTER_SHAS)
 
 
@@ -58,6 +61,13 @@ def test_fixture_shas_are_on_the_real_lists():
 def _isolated(monkeypatch, tmp_path):
     isolate_source_dna_registry(monkeypatch, tmp_path)
     monkeypatch.setenv("CONTENT_LAB_ADVERTISE_ZERO_REASONS", "1")
+    import services.control_plane_sources as sources
+    import services.dossier_ingredients as ingredients
+    import services.page_source_library as page_library
+    import services.source_dna_registry as registry
+
+    for module in (sources, ingredients, page_library, registry):
+        monkeypatch.setattr(module, "HELD_MASTER_SHAS", HELD_MASTER_SHAS | {HELD})
 
 
 def _intent():
@@ -529,21 +539,22 @@ def test_no_job_cut_comes_from_an_izzy_channel_mark_master(page, monkeypatch, sh
     assert {cut["masterSha256"] for cut in job["sourceCuts"]} == {CLEAN_A}
 
 
-# izzyfliessolo 8752f50f (lead 12-13 ruling): a cropped copy of a master that
-# carries the "Beautiful World 4K & Film Music" channel mark. The crop keeps the
-# mark out of frame, so it waits on the owner's crop decision: HELD, not retired.
-IZZY_CROPPED_HELD = "8752f50fb137ec50ffc04fef142730599d9adc737b733aa8b1c0b6b51b7a334b"
+# healing.in.the.hills and izzyfliessolo (owner 12-14 ruling): masters whose
+# crop leaves another channel's mark out of frame. Cropping is no cure, so the
+# masters are retired like the uploads they were cut from.
+CROPPED_MARK_RETIRED = (
+    "53baa32e55ce5b3632d7f920b99558151cc97431c958771bc443b78914e5cc36",  # healing, YouTube Owz-bv6s6oM
+    "9bae04e71f5159c1ecf340cb504df561b014a278ac386a17588ca170bfe1bb57",
+    "d7a0a245d5da371217c132f403bed902ffc2dc836d0f2b062630a8c79d3102ca",
+    "7511cfa8a719736ac2d3fda73495f63003c67303e1e2e80219d6258d5d8c3fa2",
+    "8752f50fb137ec50ffc04fef142730599d9adc737b733aa8b1c0b6b51b7a334b",  # izzy, YouTube a-8XiE7W7u4
+)
 
 
-def test_izzy_cropped_master_is_held_not_retired():
-    assert IZZY_CROPPED_HELD in HELD_MASTER_SHAS
-    assert IZZY_CROPPED_HELD not in RETIRED_MASTER_SHAS
-
-
-def test_no_window_is_planned_from_the_izzy_cropped_master(monkeypatch):
-    """Next to a clean master, the held master is skipped, never cut."""
-    library = _use_library(monkeypatch, [IZZY_CROPPED_HELD, CLEAN_A])
-    assert {master.sha256 for master in library.masters} == {IZZY_CROPPED_HELD, CLEAN_A}
+@pytest.mark.parametrize("sha", CROPPED_MARK_RETIRED, ids=lambda sha: sha[:8])
+def test_no_window_is_planned_from_a_cropped_mark_master(monkeypatch, sha):
+    """Next to a clean master, the retired one is skipped, never cut."""
+    library = _use_library(monkeypatch, [sha, CLEAN_A])
     resolved = resolve_source_recipe(_publication(library.library_id))
     assert resolved is not None
     assert {master.sha256 for master in resolved.masters} == {CLEAN_A}
@@ -551,21 +562,23 @@ def test_no_window_is_planned_from_the_izzy_cropped_master(monkeypatch):
     assert cuts and {cut.master.sha256 for cut in cuts} == {CLEAN_A}
 
 
-def test_izzy_library_bound_to_the_cropped_master_is_refused_as_held(page, monkeypatch):
-    """A library published while 8752f50f was cuttable, bound to it alone,
-    still parses, and the page is refused with source_master_held on both routes."""
+@pytest.mark.parametrize("sha", CROPPED_MARK_RETIRED, ids=lambda sha: sha[:8])
+def test_a_library_bound_to_a_cropped_mark_master_is_refused_as_retired(page, monkeypatch, sha):
+    """Published while the master was cuttable, bound to it alone: the library
+    still parses, and the page is refused with source_master_retired on both routes."""
+    assert sha in RETIRED_MASTER_SHAS and sha not in HELD_MASTER_SHAS
     client, bind = page
-    library, payload = _published_before_block(monkeypatch, bind, [IZZY_CROPPED_HELD], [IZZY_CROPPED_HELD])
-    assert [master.sha256 for master in library.masters] == [IZZY_CROPPED_HELD]
+    library, payload = _published_before_block(monkeypatch, bind, [sha], [sha])
+    assert [master.sha256 for master in library.masters] == [sha]
     body = _capability(client)
     assert not [row for row in body["capabilities"] if row["recipeId"] == payload["recipeId"]]
     zero = [row for row in body["zeroPlanRecipes"] if row["recipeId"] == payload["recipeId"]]
-    assert zero and zero[0]["zeroReason"] == SOURCE_MASTER_HELD, body
+    assert zero and zero[0]["zeroReason"] == SOURCE_MASTER_RETIRED, body
     refused = client.post(
-        "/api/control-plane/v1/jobs", json=_job_body(payload), headers=_headers("skip-job-izzy-cropped-held"),
+        "/api/control-plane/v1/jobs", json=_job_body(payload), headers=_headers("skip-job-cropped-mark"),
     )
     assert refused.status_code == 409
-    assert refused.json()["detail"] == SOURCE_MASTER_HELD
+    assert refused.json()["detail"] == SOURCE_MASTER_RETIRED
 
 
 # lola-veill: every frame of YouTube viLVqF3ytHM carries a fixed "Scenic

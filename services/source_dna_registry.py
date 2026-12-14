@@ -146,24 +146,25 @@ RETIRED_MASTER_SHAS = frozenset({
     "4f287f3bdbc84810536675404541895ad89d4f98fa55441b4dba0dfafd576bcf",
     "df207359064e8f06aab8dc8bc893b1a3a99c0d8c100b611fa0f602c21ed2037c",
     "feb3c8b24a80723d346b62fc33880408474ca8f5dd52cdb04c62b0b5d77f45f7",
-})
-
-# Held masters: paused, not retired. Each one waits on the owner's decision
-# (here: whether a crop that keeps a source watermark out of frame is enough).
-# The Lab never cuts a held master, exactly like a retired one, but a held
-# master is NOT refused at manifest parse time, so lifting a hold is one step:
-# delete its line here. Kept apart from RETIRED_MASTER_SHAS on purpose.
-HELD_MASTER_SHAS = frozenset({
-    # healing-in-the-hills, YouTube Owz-bv6s6oM: "Nomadic Ambience" watermark; a crop keeps it out (owner crop decision pending).
-    # Healing's only clean master is d9f9752e..., which is not held.
+    # healing.in.the.hills and izzyfliessolo (owner ruling 12-14: footage another
+    # channel marked is avoided, never cropped to hide the mark). These five were
+    # held while that was decided. Their own frames look clean only because the
+    # crop leaves the mark out.
+    # YouTube Owz-bv6s6oM, channel "Nomadic Ambience":
     "53baa32e55ce5b3632d7f920b99558151cc97431c958771bc443b78914e5cc36",
     "9bae04e71f5159c1ecf340cb504df561b014a278ac386a17588ca170bfe1bb57",
     "d7a0a245d5da371217c132f403bed902ffc2dc836d0f2b062630a8c79d3102ca",
     "7511cfa8a719736ac2d3fda73495f63003c67303e1e2e80219d6258d5d8c3fa2",
-    # 8752f50f = izzyfliessolo: a cropped copy of 8dfafbc2 (retired, "Beautiful World 4K & Film Music" mark); the crop
-    # cuts the mark out of frame (owner crop decision pending).
+    # YouTube a-8XiE7W7u4, "Beautiful World 4K & Film Music": a cropped copy of 8dfafbc2 above.
     "8752f50fb137ec50ffc04fef142730599d9adc737b733aa8b1c0b6b51b7a334b",
 })
+
+# Held masters: paused, not retired. Each one waits on the owner's decision.
+# The Lab never cuts a held master, exactly like a retired one, but a held
+# master is NOT refused at manifest parse time, so lifting a hold is one step:
+# delete its line here. Kept apart from RETIRED_MASTER_SHAS on purpose.
+# Empty since 12-14: every master that waited here is retired above.
+HELD_MASTER_SHAS: frozenset[str] = frozenset()
 
 
 class SourceDnaError(ValueError):
