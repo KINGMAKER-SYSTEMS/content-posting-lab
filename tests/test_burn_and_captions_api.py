@@ -755,7 +755,7 @@ def test_burn_background_records_error_when_ffmpeg_missing(monkeypatch, tmp_path
     item = burn_router._burn_jobs[batch_id][0]
     assert item["status"] == "error"
     assert item["ok"] is False
-    assert "ffmpeg not available" in item["error"]
+    assert item["error"] == "Burn failed (RuntimeError)"
     burn_router._burn_jobs.pop(batch_id, None)
 
 
@@ -1500,3 +1500,153 @@ def test_hosted_and_port_8002_burn_graphs_share_the_colour_renderer():
     assert burn_server._build_color_only_filter(cc) == shared
     assert shared in burn_router._build_filter_complex(cc)
     assert shared in burn_server.build_filter_complex(cc)
+
+
+@pytest.mark.parametrize("use_render", [True, False])
+def test_failed_burn_removes_partial_and_zip_refuses(sync_client, monkeypatch, use_render):
+    from pathlib import Path
+
+    sync_client.post("/api/projects", json={"name": "Partial Burn"})
+    batch_id = "partial-batch"
+    batch_dir = _seed_burn_batch("partial-burn", batch_id, {})
+    output = batch_dir / "burned_000.mp4"
+
+    def fail_copy(src, path):
+        Path(path).write_bytes(b"truncated")
+        assert not output.exists()
+        assert not list(batch_dir.glob("burned_*.mp4"))
+        raise OSError("disk full")
+
+    async def fail_render(src, overlay, path, correction):
+        fail_copy(src, path)
+
+    monkeypatch.setattr(burn_router, "_burn_video", fail_render)
+    monkeypatch.setattr(burn_router.shutil, "copy2", fail_copy)
+    asyncio.run(burn_router._burn_background(
+        batch_id, 0, "source.mp4", "overlay" if use_render else None,
+        str(output), None, "source.mp4",
+    ))
+    assert not output.exists()
+    assert list(batch_dir.iterdir()) == []
+    assert burn_router._burn_jobs[batch_id][0]["status"] == "error"
+    response = sync_client.get(
+        f"/api/burn/zip/{batch_id}", params={"project": "partial-burn"}
+    )
+    assert response.status_code == 404
+    assert response.json()["error"] == "No burned files in batch"
+
+
+@pytest.mark.parametrize("use_render", [True, False])
+def test_burn_publishes_only_on_success(monkeypatch, tmp_path, use_render):
+    from pathlib import Path
+    import threading
+
+    tmp_path = tmp_path / "batch"
+    tmp_path.mkdir()
+    output = tmp_path / "burned_000.mp4"
+    loop_thread = threading.get_ident()
+
+    def write_output(path):
+        assert Path(path).parent == tmp_path
+        Path(path).write_bytes(b"complete")
+        assert not output.exists()
+        assert not list(tmp_path.glob("burned_*.mp4"))
+
+    def copy(src, path):
+        assert threading.get_ident() != loop_thread
+        write_output(path)
+
+    async def render(src, overlay, path, correction):
+        write_output(path)
+
+    monkeypatch.setattr(burn_router.shutil, "copy2", copy)
+    monkeypatch.setattr(burn_router, "_burn_video", render)
+    asyncio.run(burn_router._burn_background(
+        "success-batch", 0, "source.mp4", "overlay" if use_render else None,
+        str(output), None, "source.mp4",
+    ))
+    assert output.read_bytes() == b"complete"
+    assert list(tmp_path.iterdir()) == [output]
+    assert burn_router._burn_jobs["success-batch"][0]["status"] == "done"
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_burn_video_kills_and_reaps_on_timeout_or_cancel(monkeypatch, tmp_path, cancel):
+    monkeypatch.setattr(burn_router.shutil, "which", lambda _: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(burn_router, "_BURN_TIMEOUT_SECONDS", 0.01)
+
+    async def scenario():
+        started = asyncio.Event()
+
+        class Process:
+            returncode = None
+            killed = False
+            reaped = False
+
+            async def communicate(self):
+                if self.killed:
+                    self.returncode = -9
+                    self.reaped = True
+                    return b"", b""
+                started.set()
+                await asyncio.Future()
+
+            def kill(self):
+                self.killed = True
+
+        process = Process()
+
+        async def spawn(*args, **kwargs):
+            return process
+
+        monkeypatch.setattr(burn_router.asyncio, "create_subprocess_exec", spawn)
+        task = asyncio.create_task(burn_router._burn_video(
+            "source.mp4", None, str(tmp_path / "output.mp4")
+        ))
+        await started.wait()
+        if cancel:
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError if cancel else asyncio.TimeoutError):
+            await task
+        assert process.killed
+        assert process.reaped
+
+    asyncio.run(scenario())
+
+
+
+def test_cancelled_copy_settles_before_cleanup(monkeypatch, tmp_path):
+    from pathlib import Path
+    import threading
+
+    batch_dir = tmp_path / "batch"
+    batch_dir.mkdir()
+    output = batch_dir / "burned_000.mp4"
+    started = threading.Event()
+    finish = threading.Event()
+
+    def copy(src, path):
+        Path(path).write_bytes(b"partial")
+        started.set()
+        assert finish.wait(5)
+        Path(path).write_bytes(b"finished after cancellation")
+
+    monkeypatch.setattr(burn_router.shutil, "copy2", copy)
+
+    async def scenario():
+        task = asyncio.create_task(burn_router._burn_background(
+            "cancelled-copy", 0, "source.mp4", None, str(output), None, "source.mp4"
+        ))
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert list(batch_dir.iterdir()) == []
+    assert burn_router._burn_jobs["cancelled-copy"][0]["status"] == "error"
