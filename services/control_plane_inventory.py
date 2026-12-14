@@ -211,11 +211,17 @@ def _registered_recipes() -> list[dict[str, Any]]:
 # input unchanged reuses one computation: the planning is pure-Python CPU in
 # a one-process Lab, and recomputing it every 2 s per page starved the async
 # /api/health of the GIL under load.
+#
+# A page with a sourced binding keeps the short TTL: its source manifests and
+# page-library files are read by the planner but are NOT in the key, so a
+# long TTL could advertise windows that job creation then refuses.
 _capabilities_cache_lock = Lock()
+# key -> (expires_at monotonic, entries, zero_plan_recipes)
 _capabilities_cache: dict[
     tuple[Any, ...], tuple[float, list[dict[str, Any]], list[dict[str, Any]]],
 ] = {}
 _CAPABILITIES_CACHE_TTL_SECONDS = 30.0
+_SOURCED_CAPABILITIES_CACHE_TTL_SECONDS = 2.0
 _CAPABILITIES_CACHE_MAX_ENTRIES = 4096
 
 # Engine families from recipes/content-engines.v1.json (B9): which engines
@@ -348,8 +354,8 @@ def _capabilities_cache_lookup(
         hit = _capabilities_cache.get(key)
     if hit is None:
         return None
-    stored_at, entries, zero_plan_recipes = hit
-    if time.monotonic() - stored_at > _CAPABILITIES_CACHE_TTL_SECONDS:
+    expires_at, entries, zero_plan_recipes = hit
+    if time.monotonic() > expires_at:
         return None
     return entries, zero_plan_recipes
 
@@ -357,6 +363,7 @@ def _capabilities_cache_lookup(
 def _capabilities_cache_store(
     key: tuple[Any, ...], entries: list[dict[str, Any]],
     zero_plan_recipes: list[dict[str, Any]],
+    ttl: float = _CAPABILITIES_CACHE_TTL_SECONDS,
 ) -> None:
     with _capabilities_cache_lock:
         if len(_capabilities_cache) >= _CAPABILITIES_CACHE_MAX_ENTRIES:
@@ -366,7 +373,7 @@ def _capabilities_cache_store(
             # clear is cheap and keeps this O(1)-to-reason-about rather
             # than needing real LRU bookkeeping on the hot path.
             _capabilities_cache.clear()
-        _capabilities_cache[key] = (time.monotonic(), entries, zero_plan_recipes)
+        _capabilities_cache[key] = (time.monotonic() + ttl, entries, zero_plan_recipes)
 
 
 class _CapabilitiesFlight:
@@ -388,14 +395,14 @@ def _capabilities_single_flight(
     key: tuple[Any, ...],
     compute: Callable[[], tuple[list[dict[str, Any]], list[dict[str, Any]]]],
     *,
-    store: bool,
+    ttl: float | None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Run ``compute`` once for every caller that asks for ``key`` meanwhile.
 
     The first caller computes; later callers with the SAME key block (without
     holding the GIL) until it finishes and get its result. A different key
-    never waits. With ``store`` the result enters the TTL cache before the
-    flight is released, so a caller that missed the cache just before can
+    never waits. With a ``ttl`` (None = never cache) the result enters the
+    cache for that long before the flight is released, so a caller that missed the cache just before can
     never start a second computation. A failure is raised to the callers that
     were already waiting on that one computation and is never stored: the
     next request after it computes again.
@@ -404,8 +411,8 @@ def _capabilities_single_flight(
         flight = _capabilities_flights.get(key)
         leader = flight is None
         if leader:
-            hit = _capabilities_cache.get(key) if store else None
-            if hit is not None and time.monotonic() - hit[0] <= _CAPABILITIES_CACHE_TTL_SECONDS:
+            hit = _capabilities_cache.get(key) if ttl is not None else None
+            if hit is not None and time.monotonic() <= hit[0]:
                 return hit[1], hit[2]
             flight = _capabilities_flights[key] = _CapabilitiesFlight()
     if not leader:
@@ -415,8 +422,8 @@ def _capabilities_single_flight(
         return flight.result
     try:
         result = compute()
-        if store:
-            _capabilities_cache_store(key, *result)
+        if ttl is not None:
+            _capabilities_cache_store(key, *result, ttl=ttl)
         flight.result = result
         return result
     except BaseException as error:

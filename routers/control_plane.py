@@ -70,6 +70,8 @@ from services.control_plane_inventory import (
     _capabilities_cache_lookup,
     _capabilities_cache_store,
     _capabilities_single_flight,
+    _CAPABILITIES_CACHE_TTL_SECONDS,
+    _SOURCED_CAPABILITIES_CACHE_TTL_SECONDS,
     _capabilities_catalog_signature,
     _capabilities_job_views,
     _contracts_freshness_signature,
@@ -421,6 +423,13 @@ def capabilities(
     # cache. The key is still built for it (a few stat calls) so that
     # callers asking at the same moment share one computation below.
     cacheable = not _capabilities_binding_has_slideshow(registered_bindings)
+    cache_ttl = (
+        None if not cacheable
+        else _SOURCED_CAPABILITIES_CACHE_TTL_SECONDS
+        if any(publication.get("engine") in _SOURCED_ENGINES
+               for _, publication in registered_bindings)
+        else _CAPABILITIES_CACHE_TTL_SECONDS
+    )
     contracts_signature = _contracts_freshness_signature()
     catalog_signature = _capabilities_catalog_signature(registered_bindings)
     binding_engines = _capabilities_binding_engines(registered_bindings)
@@ -445,7 +454,7 @@ def capabilities(
         lambda: _capabilities_entries(
             page_id, master_pages, jobs_snapshot, registered_bindings, profiles,
         ),
-        store=cacheable,
+        ttl=cache_ttl,
     )
     return _capabilities_response(list(entries), zero_plan_recipes)
 

@@ -113,7 +113,7 @@ async def test_health_answers_while_slow_capabilities_computation_runs(job_path,
         await asyncio.sleep(0.3)  # let every retry reach the endpoint
 
         latencies = []
-        for _ in range(3):
+        for _ in range(5):
             began = time.monotonic()
             health = await client.get("/api/health")
             latencies.append(time.monotonic() - began)
@@ -216,3 +216,82 @@ def test_a_failed_computation_is_not_kept(job_path, monkeypatch):
     recovered = cp.capabilities(x_rt_page_id=PAGE_A, x_page_id=None)
     assert recovered["capabilities"][0]["recipeId"] == "fmt-a:master"
     assert attempts == [PAGE_A, PAGE_A]
+
+
+def test_waiters_on_a_failing_computation_get_its_error_and_never_hang(job_path, monkeypatch):
+    entered = threading.Event()
+    release = threading.Event()
+    computations = []
+
+    def heavy(page_id):
+        computations.append(page_id)
+        entered.set()
+        assert release.wait(10), "test never released the computation"
+        raise HTTPException(status_code=503, detail="job store temporarily unavailable")
+
+    _scaffold(monkeypatch, heavy)
+    results = {}
+    leader = _call_in_thread(PAGE_A, results)
+    assert entered.wait(5)
+    follower = _call_in_thread(PAGE_A, results)
+    time.sleep(0.3)  # the follower is now waiting on the failing computation
+    release.set()
+    leader.join(10)
+    follower.join(10)
+
+    assert not leader.is_alive() and not follower.is_alive(), "a caller hung after the failure"
+    errors = [value for key, value in results.items() if key.startswith("error:")]
+    assert len(errors) == 2, results
+    assert all(isinstance(error, HTTPException) and error.status_code == 503 for error in errors)
+    assert computations == [PAGE_A]
+    assert cp._capabilities_cache == {}
+
+
+def test_a_page_with_a_sourced_binding_keeps_the_short_cache_time(job_path, monkeypatch):
+    # Source manifests and page-library files are not in the cache key, so a
+    # sourced page must not reuse an answer for the long TTL.
+    sourced_engine = sorted(cp._SOURCED_ENGINES - cp._SLIDESHOW_ENGINES)[0]
+    bindings = {
+        PAGE_A: [],
+        PAGE_B: [("owner", {"recipeId": "src:master", "engine": sourced_engine,
+                            "recipeVersion": "v1", "recipeSpecHash": "h"})],
+    }
+    _scaffold(monkeypatch, lambda page_id: None)
+    monkeypatch.setattr(cp, "list_registered_recipe_bindings", lambda page_id, *rest: bindings[page_id])
+    monkeypatch.setattr(cp, "_capabilities_entries", lambda *args: ([], []))
+
+    before = time.monotonic()
+    cp.capabilities(x_rt_page_id=PAGE_A, x_page_id=None)
+    cp.capabilities(x_rt_page_id=PAGE_B, x_page_id=None)
+    expiry = {key[0]: value[0] - before for key, value in cp._capabilities_cache.items()}
+
+    assert expiry[PAGE_A] > cp._SOURCED_CAPABILITIES_CACHE_TTL_SECONDS + 1
+    assert expiry[PAGE_A] <= cp._CAPABILITIES_CACHE_TTL_SECONDS + 1
+    assert expiry[PAGE_B] <= cp._SOURCED_CAPABILITIES_CACHE_TTL_SECONDS + 1
+
+
+async def test_health_reads_the_budget_ledger_off_the_event_loop(monkeypatch):
+    # The budget read can sit on a locked SQLite file (5 s busy timeout) or
+    # decode the whole job store. The event loop must keep serving meanwhile:
+    # only another task on the loop can release this reader in time.
+    entered = threading.Event()
+    release = threading.Event()
+    released_by_loop = []
+
+    def slow_budget():
+        entered.set()
+        released_by_loop.append(release.wait(2))
+        return {"corrupt": False}
+
+    monkeypatch.setattr(app_module, "generation_budget_status", slow_budget)
+    monkeypatch.setattr(app_module, "_tool_status", (True, True))
+    monkeypatch.setattr(app_module, "_tool_checked_at", time.monotonic())
+
+    health = asyncio.create_task(app_module.health_check())
+    assert await asyncio.to_thread(entered.wait, 5), "health never read the budget"
+    release.set()
+    result = await asyncio.wait_for(health, timeout=5)
+
+    assert released_by_loop == [True], "the budget read blocked the event loop"
+    assert result["generation_budget"] == {"corrupt": False}
+    assert result["status"] == "ok"
