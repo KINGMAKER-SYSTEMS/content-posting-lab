@@ -776,7 +776,9 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                     manifest["generatedStill"] = _generated_manifest(job_root, provider_image)
                 if not _job_matches_current_master_pages(job):
                     raise RuntimeError("master_pages_strategy_changed")
-                _claim_unique_generated_clip(job_id, manifest)
+                # The claim locks, decodes and fsyncs the job store: keep it
+                # off the event loop like the progress write below it.
+                await asyncio.to_thread(_claim_unique_generated_clip, job_id, manifest)
                 manifests.append(manifest)
             provider_calls_completed += 1
             completed_calls.append(call_index)
@@ -1381,7 +1383,11 @@ async def _run_owned_syzygy_slideshow(job_id: str, attempt: str, runtime: str) -
             manifest["thumbnail"] = await _thumbnail_manifest(
                 job_root, destination, len(manifests),
             )
-            _claim_unique_slideshow_clip(job_id, manifest, signature, attempt, runtime)
+            # The claim locks, decodes and fsyncs the job store: keep it
+            # off the event loop, like the settled status writes around it.
+            await asyncio.to_thread(
+                _claim_unique_slideshow_clip, job_id, manifest, signature, attempt, runtime,
+            )
             manifests.append(manifest)
             if await _settle_source_call(_update_slideshow_job, job_id, attempt, runtime,
                     progress=int(((index + 1) / len(plans)) * 100)) is None:
