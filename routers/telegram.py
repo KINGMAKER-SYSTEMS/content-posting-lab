@@ -4,6 +4,7 @@ Manages poster groups, the sound library and sound assignments.
 """
 
 import asyncio
+import hmac
 import logging
 import os
 import re
@@ -213,14 +214,24 @@ class BindUserRequest(BaseModel):
     username: str | None = None
 
 
+def _on_railway() -> bool:
+    return bool(os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RAILWAY_SERVICE_ID"))
+
+
 def _require_admin_key(x_agent_key: str | None) -> None:
-    """Gate poster-binding (admin) endpoints behind MINIAPP_AGENT_KEY when configured. Binding a
-    Telegram id to a poster grants that user the poster's Mini App content — it must NOT be public
-    (was unauthenticated: anyone could bind themselves to any poster and read its content)."""
+    """Gate poster-binding (admin) endpoints behind MINIAPP_AGENT_KEY. Binding a Telegram id to a
+    poster grants that user the poster's Mini App content, so it must NOT be public. With the key
+    unset, a Railway deployment fails closed (503); local dev stays open. The compare is
+    constant-time on UTF-8 bytes."""
     expected = os.getenv("MINIAPP_AGENT_KEY", "").strip()
     if not expected:
-        return  # not configured → open, consistent with the rest of the app's auth posture
-    if not x_agent_key or x_agent_key.strip() != expected:
+        if _on_railway():
+            raise HTTPException(status_code=503, detail="agent key not configured")
+        return  # local dev: open
+    supplied = (x_agent_key or "").strip()
+    if not supplied or not hmac.compare_digest(
+        supplied.encode("utf-8"), expected.encode("utf-8")
+    ):
         raise HTTPException(status_code=401, detail="invalid or missing agent key")
 
 

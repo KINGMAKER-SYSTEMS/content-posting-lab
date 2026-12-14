@@ -155,3 +155,62 @@ def test_no_telegram_webhook_route_exists():
 ])
 def test_retired_telegram_operations_are_unavailable(sync_client, method, path):
     assert sync_client.request(method, path).status_code in (404, 405)
+
+
+# ── poster binding admin key ────────────────────────────────────────────────
+
+
+@pytest.fixture
+def poster_client(sync_client, api_key, monkeypatch):
+    tg.set_poster("p1", {"name": "P One"})
+    monkeypatch.delenv("RAILWAY_ENVIRONMENT", raising=False)
+    monkeypatch.delenv("RAILWAY_SERVICE_ID", raising=False)
+    monkeypatch.delenv("MINIAPP_AGENT_KEY", raising=False)
+    sync_client.headers.update({"X-API-Key": api_key})
+    return sync_client
+
+
+def _bound_ids():
+    return tg.get_poster("p1").get("telegram_user_ids", [])
+
+
+def test_bind_fails_closed_on_railway_without_agent_key(poster_client, monkeypatch):
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT", "production")
+    r = poster_client.post("/api/telegram/posters/p1/users", json={"user_id": 42})
+    assert r.status_code == 503
+    assert _bound_ids() == []
+    r = poster_client.delete("/api/telegram/posters/p1/users/42")
+    assert r.status_code == 503
+
+
+def test_bind_fails_closed_on_railway_service_id(poster_client, monkeypatch):
+    monkeypatch.setenv("RAILWAY_SERVICE_ID", "svc")
+    r = poster_client.post("/api/telegram/posters/p1/users", json={"user_id": 42})
+    assert r.status_code == 503
+    assert _bound_ids() == []
+
+
+def test_bind_stays_open_locally_without_agent_key(poster_client):
+    r = poster_client.post("/api/telegram/posters/p1/users", json={"user_id": 42})
+    assert r.status_code == 200
+    assert _bound_ids() == [42]
+
+
+def test_bind_wrong_key_401_right_key_200(poster_client, monkeypatch):
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT", "production")
+    monkeypatch.setenv("MINIAPP_AGENT_KEY", "agent-key-not-a-secret")
+    url = "/api/telegram/posters/p1/users"
+    assert poster_client.post(url, json={"user_id": 42}).status_code == 401
+    bad = poster_client.post(url, json={"user_id": 42}, headers={"X-Agent-Key": "nope"})
+    assert bad.status_code == 401
+    assert _bound_ids() == []
+    ok = poster_client.post(
+        url, json={"user_id": 42}, headers={"X-Agent-Key": "agent-key-not-a-secret"}
+    )
+    assert ok.status_code == 200
+    assert _bound_ids() == [42]
+    gone = poster_client.delete(
+        "/api/telegram/posters/p1/users/42", headers={"X-Agent-Key": "agent-key-not-a-secret"}
+    )
+    assert gone.status_code == 200
+    assert _bound_ids() == []
