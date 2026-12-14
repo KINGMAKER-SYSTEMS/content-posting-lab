@@ -58,6 +58,9 @@ def main():
     if rc not in (0, 1):
         print(f"\npytest exited with {rc} (not a plain test failure): gate fails")
         return rc
+    if rc == 1 and not failed:
+        print("\npytest exited 1 but no FAILED/ERROR line was parsed: gate fails")
+        return 1
 
     if a.failed_out:
         with open(a.failed_out, "w", encoding="utf-8") as fh:
