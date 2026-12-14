@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import csv
 import logging
-import shutil
+import os
 from pathlib import Path
 from typing import Any
 
@@ -233,7 +233,16 @@ def move_clip(page_id: str, req: MoveClipRequest) -> dict[str, Any]:
     if target.exists():
         raise HTTPException(status_code=409, detail="a clip with this name already exists in the target library")
 
-    shutil.move(str(source), str(target))
+    # Libraries share the projects volume. Acquire the destination atomically:
+    # unlike rename/shutil.move, link never replaces another request's clip.
+    try:
+        os.link(source, target)
+    except FileExistsError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="a clip with this name already exists in the target library",
+        ) from exc
+    source.unlink()
     return {
         "moved": source.name,
         "from": sanitized_source,
