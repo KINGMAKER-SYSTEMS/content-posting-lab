@@ -6,6 +6,7 @@ All endpoints are project-scoped via `project` query param.
 
 import asyncio
 import base64
+import csv
 import logging
 import math
 import os
@@ -22,6 +23,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from project_manager import (
     BASE_DIR,
@@ -389,6 +391,151 @@ async def list_captions(project: str = Query(..., description="Project name")):
         return JSONResponse({"error": str(e)}, status_code=400)
 
 
+_TOS_CSV_FIELDS = (
+    "video_id",
+    "video_url",
+    "caption",
+    "creator",
+    "sound_id",
+    "song",
+    "views",
+)
+
+
+class _TosFetchError(Exception):
+    """Raised when fetching or decoding TOS captions from Supabase fails."""
+
+
+def _coerce_views(raw) -> int:
+    """Coerce a raw Supabase views value to an integer without raising."""
+    if raw is None or isinstance(raw, bool):
+        return 0
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        return int(raw) if math.isfinite(raw) else 0
+    if isinstance(raw, str):
+        text = raw.strip().replace(",", "")
+        if not text:
+            return 0
+        try:
+            return int(text)
+        except ValueError:
+            try:
+                value = float(text)
+            except ValueError:
+                return 0
+            return int(value) if math.isfinite(value) else 0
+    return 0
+
+
+def _sanitize_remote_error(err: Exception, secret: str = "") -> str:
+    """Strip credentials, tokens, and URL queries/fragments from remote error text."""
+    text = str(err)
+    if secret:
+        text = text.replace(secret, "[redacted]")
+    text = re.sub(r"(https?://)[^/\s@]+@", r"\1[redacted]@", text, flags=re.IGNORECASE)
+    text = re.sub(r"(https?://[^\s?#]+)[?#][^\s\"'<>]*", r"\1", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b(Bearer|Basic)\s+\S+", r"\1 [redacted]", text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"(?i)\b([a-z0-9_]*_?key|token|secret|password|signature|cookie)\s*([=:])\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;&]+)",
+        r"\1\2[redacted]",
+        text,
+    )
+    text = re.sub(r"[A-Za-z0-9_+/=-]{32,}", "[redacted]", text)
+    if len(text) > 240:
+        text = text[:240] + "..."
+    return text
+
+
+def _write_csv_atomic(dest: Path, fieldnames: tuple[str, ...], rows: list[dict]) -> None:
+    """Write a CSV file atomically via a same-directory temp file + os.replace."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=f".{dest.stem}-",
+        suffix=".csv.tmp",
+        dir=dest.parent,
+    )
+    try:
+        with os.fdopen(fd, "w", newline="", encoding="utf-8") as f:
+            fd = -1
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, dest)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        safe_unlink(tmp_path)
+        raise
+
+
+def _fetch_and_write_tos_captions(url: str, key: str, caption_dir: Path) -> dict:
+    """Blocking fetch from Supabase and atomic CSV writes (run off event loop)."""
+    import requests as _requests
+
+    try:
+        r = _requests.get(
+            f"{url}/rest/v1/tos_captions",
+            headers={"apikey": key, "Authorization": f"Bearer {key}"},
+            params={
+                "select": "text_raw,username,video_url,views,sound_id,song_title,campaign_slug",
+                "order": "views.desc",
+            },
+            timeout=60,
+        )
+        r.raise_for_status()
+        payload = r.json()
+        if not isinstance(payload, list):
+            raise ValueError("unexpected Supabase response payload")
+        rows = [
+            x
+            for x in payload
+            if isinstance(x, dict) and str(x.get("text_raw") or "").strip()
+        ]
+    except Exception as e:
+        raise _TosFetchError(_sanitize_remote_error(e, secret=key)) from e
+
+    def _slug(s: object) -> str:
+        return re.sub(r"[^a-z0-9]+", "-", str(s or "").lower()).strip("-") or "tos"
+
+    def _vid(u: object) -> str:
+        m = re.search(r"/video/(\d+)", str(u or ""))
+        return m.group(1) if m else ""
+
+    groups: dict[str, list[dict]] = {}
+    for row in rows:
+        label = str(row.get("campaign_slug") or row.get("sound_id") or "tos")
+        groups.setdefault(label, []).append(row)
+
+    prepared: list[tuple[Path, str, str, list[dict]]] = []
+    for label, grp in groups.items():
+        grp.sort(key=lambda x: _coerce_views(x.get("views")), reverse=True)
+        source_name = f"tos-{_slug(label)}"
+        csv_rows = [
+            {
+                "video_id": _vid(row.get("video_url")),
+                "video_url": str(row.get("video_url") or ""),
+                "caption": str(row.get("text_raw") or "").strip(),
+                "creator": str(row.get("username") or "").lstrip("@"),
+                "sound_id": str(row.get("sound_id") or ""),
+                "song": str(row.get("song_title") or ""),
+                "views": _coerce_views(row.get("views")),
+            }
+            for row in grp
+        ]
+        song = str(grp[0].get("song_title") or label)
+        prepared.append((caption_dir / source_name / "captions.csv", source_name, song, csv_rows))
+
+    written = []
+    for dest, source_name, song, csv_rows in prepared:
+        _write_csv_atomic(dest, _TOS_CSV_FIELDS, csv_rows)
+        written.append({"source": source_name, "song": song, "count": len(csv_rows)})
+    return {"imported": len(written), "total_captions": len(rows), "sources": written}
+
+
 @router.post("/import-tos")
 async def import_tos_captions(
     project: str = Query(..., description="Project name"),
@@ -404,10 +551,10 @@ async def import_tos_captions(
         raise HTTPException(503, "Content Lab control-plane credential is not configured")
     require_control_plane_bearer(authorization)
 
-    import csv as _csv
-    import re as _re
-    import requests as _requests
-    from project_manager import get_project_caption_dir
+    try:
+        sanitize_project_name(project)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
 
     url = (os.getenv("SUPABASE_URL") or "").rstrip("/")
     key = (os.getenv("SUPABASE_SERVICE_KEY") or "").strip()
@@ -417,53 +564,17 @@ async def import_tos_captions(
             status_code=503,
         )
 
+    from project_manager import get_project_caption_dir
+
     try:
-        r = _requests.get(
-            f"{url}/rest/v1/tos_captions",
-            headers={"apikey": key, "Authorization": f"Bearer {key}"},
-            params={
-                "select": "text_raw,username,video_url,views,sound_id,song_title,campaign_slug",
-                "order": "views.desc",
-            },
-            timeout=60,
-        )
-        r.raise_for_status()
-        rows = [x for x in r.json() if (x.get("text_raw") or "").strip()]
-    except Exception as e:
+        caption_dir = get_project_caption_dir(project)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+    try:
+        return await run_in_threadpool(_fetch_and_write_tos_captions, url, key, caption_dir)
+    except _TosFetchError as e:
         return JSONResponse({"error": f"supabase fetch failed: {e}"}, status_code=502)
-
-    def _slug(s: str) -> str:
-        return _re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-") or "tos"
-
-    def _vid(u: str) -> str:
-        m = _re.search(r"/video/(\d+)", u or "")
-        return m.group(1) if m else ""
-
-    groups: dict[str, list[dict]] = {}
-    for row in rows:
-        groups.setdefault(row.get("campaign_slug") or row.get("sound_id") or "tos", []).append(row)
-
-    caption_dir = get_project_caption_dir(project)
-    written = []
-    for label, grp in groups.items():
-        grp.sort(key=lambda x: int(x.get("views") or 0), reverse=True)
-        src_dir = caption_dir / f"tos-{_slug(label)}"
-        src_dir.mkdir(parents=True, exist_ok=True)
-        with open(src_dir / "captions.csv", "w", newline="", encoding="utf-8") as f:
-            w = _csv.DictWriter(f, fieldnames=["video_id", "video_url", "caption", "creator", "sound_id", "song", "views"])
-            w.writeheader()
-            for row in grp:
-                w.writerow({
-                    "video_id": _vid(row.get("video_url")),
-                    "video_url": row.get("video_url") or "",
-                    "caption": (row.get("text_raw") or "").strip(),
-                    "creator": (row.get("username") or "").lstrip("@"),
-                    "sound_id": row.get("sound_id") or "",
-                    "song": row.get("song_title") or "",
-                    "views": int(row.get("views") or 0),
-                })
-        written.append({"source": f"tos-{_slug(label)}", "song": grp[0].get("song_title") or label, "count": len(grp)})
-    return {"imported": len(written), "total_captions": len(rows), "sources": written}
 
 
 @router.get("/fonts")
