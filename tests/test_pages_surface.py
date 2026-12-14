@@ -8,6 +8,9 @@ posting boards do.
 """
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier
 
 import pytest
 from fastapi import FastAPI
@@ -115,6 +118,48 @@ def test_move_clip_between_libraries(lab):
     # Moving it again is a 404, moving onto an existing name is a 409.
     assert lab.post("/api/pages/acct:truck-page/clips/move", json={"path": "a.mp4", "toProject": "coffee"}).status_code == 404
     assert lab.post("/api/pages/acct:truck-page/clips/move", json={"path": "b.mp4", "toProject": "trucks"}).status_code == 400
+
+
+def test_concurrent_same_basename_moves_never_overwrite(lab, monkeypatch):
+    projects = tmp_projects(lab)
+    roster.set_page("acct:coffee-page", {"name": "coffee.page", "project": "coffee"})
+    (projects / "destination" / "videos").mkdir(parents=True)
+    sources = {
+        "acct:truck-page": projects / "trucks" / "videos" / "same.mp4",
+        "acct:coffee-page": projects / "coffee" / "videos" / "same.mp4",
+    }
+    contents = {page: f"distinct bytes from {page}".encode() for page in sources}
+    for page, source in sources.items():
+        source.write_bytes(contents[page])
+
+    target = projects / "destination" / "videos" / "same.mp4"
+    both_checked = Barrier(2)
+    original_exists = Path.exists
+
+    def synchronized_exists(path):
+        exists = original_exists(path)
+        if path == target:
+            # Both requests observe an absent destination before either moves.
+            both_checked.wait(timeout=5)
+        return exists
+
+    monkeypatch.setattr(Path, "exists", synchronized_exists)
+
+    def move(page):
+        return lab.post(
+            f"/api/pages/{page}/clips/move",
+            json={"path": "same.mp4", "toProject": "destination"},
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = dict(zip(sources, pool.map(move, sources)))
+
+    assert sorted(response.status_code for response in responses.values()) == [200, 409]
+    winner = next(page for page, response in responses.items() if response.status_code == 200)
+    loser = next(page for page, response in responses.items() if response.status_code == 409)
+    assert not original_exists(sources[winner])
+    assert sources[loser].read_bytes() == contents[loser]
+    assert target.read_bytes() == contents[winner]
 
 
 def tmp_projects(lab):
