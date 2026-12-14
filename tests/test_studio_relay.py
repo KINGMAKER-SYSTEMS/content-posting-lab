@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import aiohttp
 import pytest
 from aiohttp import web
 
@@ -59,7 +60,22 @@ def relay():
 
         async def moved(request):
             return web.Response(status=302, headers={"Location": "/elsewhere"})
+        async def ws_jobs(request):
+            seen["ws_headers"] = {k.lower(): v for k, v in request.headers.items()}
+            seen["ws_path"] = str(request.rel_url)
+            ws = web.WebSocketResponse(protocols=("lab.v1",))
+            await ws.prepare(request)
+            async for message in ws:
+                if message.type == aiohttp.WSMsgType.TEXT:
+                    await ws.send_str("echo:" + message.data)
+                    await ws.send_bytes(b"\x00\x01bin")
+            return ws
+
+        async def ws_denied(request):
+            return web.Response(status=403, text="forbidden")
         app = web.Application()
+        app.router.add_get("/ws/jobs", ws_jobs)
+        app.router.add_get("/ws/denied", ws_denied)
         app.router.add_get("/clip", clip)
         app.router.add_post("/echo", echo)
         app.router.add_get("/gone", gone)
@@ -107,6 +123,60 @@ def test_upstream_errors_and_redirects_are_not_rewritten(relay):
     with pytest.raises(urllib.error.HTTPError) as error:
         urllib.request.build_opener(NoRedirect).open(base + "/moved")
     assert error.value.code == 302 and error.value.headers["Location"] == "/elsewhere"
+
+
+def test_websocket_upgrade_is_forwarded_with_only_allowed_headers(relay):
+    base, seen = relay
+
+    async def scenario():
+        async with aiohttp.ClientSession() as session:
+            async with session.ws_connect(
+                base.replace("http", "ws", 1) + "/ws/jobs?job=7",
+                headers={"Authorization": "Bearer t", "Origin": "https://lab.example",
+                         "X-Forwarded-For": "203.0.113.9", "X-Other": "nope"},
+                protocols=("lab.v1",),
+            ) as ws:
+                await ws.send_str("hello")
+                first = await ws.receive(timeout=5)
+                second = await ws.receive(timeout=5)
+                await ws.send_str("again")
+                third = await ws.receive(timeout=5)
+                fourth = await ws.receive(timeout=5)
+                return first, second, third, fourth
+
+    first, second, third, fourth = asyncio.run(scenario())
+    assert (first.type, first.data) == (aiohttp.WSMsgType.TEXT, "echo:hello")
+    assert (second.type, second.data) == (aiohttp.WSMsgType.BINARY, b"\x00\x01bin")
+    assert (third.type, third.data) == (aiohttp.WSMsgType.TEXT, "echo:again")
+    assert fourth.type == aiohttp.WSMsgType.BINARY
+    headers = seen["ws_headers"]
+    assert seen["ws_path"] == "/ws/jobs?job=7"
+    assert headers["authorization"] == "Bearer t"
+    assert headers["origin"] == "https://lab.example"
+    assert headers["sec-websocket-protocol"] == "lab.v1"
+    assert "x-forwarded-for" not in headers and "x-other" not in headers
+    assert "x-forwarded-host" not in headers
+    assert headers["host"] != base.split("//")[1]  # the upstream's own host, not the relay's
+
+
+def test_websocket_upstream_refusal_never_yields_a_live_socket(relay):
+    base, _ = relay
+
+    async def scenario():
+        async with aiohttp.ClientSession() as session:
+            try:
+                ws = await session.ws_connect(base.replace("http", "ws", 1) + "/ws/denied")
+            except aiohttp.WSServerHandshakeError as error:
+                return "handshake", error.status
+            async with ws:
+                message = await ws.receive(timeout=5)
+                return "closed", message.type
+
+    # The relay accepts the downstream upgrade before it dials upstream, so a refused
+    # upstream handshake reaches the client as an immediate close, never as frames.
+    kind, detail = asyncio.run(scenario())
+    assert (kind == "handshake" and detail == 403) or (
+        kind == "closed" and detail in {aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED})
 
 
 def test_unreachable_upstream_answers_502():
