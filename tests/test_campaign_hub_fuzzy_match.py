@@ -16,6 +16,7 @@ import asyncio
 import pytest
 
 import services.campaign_hub as hub
+from services import json_store, notion, telegram as tg
 from services.campaign_hub import _fuzzy_match_notion
 
 
@@ -204,3 +205,169 @@ def test_sync_keeps_same_artist_songs_separate(monkeypatch, reverse_rows, ai_gue
     assert result["matched_deterministic"] == 1
     assert result["matched_fuzzy"] == result["matched_ai"] == 0
     assert result["unmatched"] == ["Artist X - Song C"]
+
+
+# --------------------------------------------------------------------------- #
+# Integration: reconcile the real, isolated Telegram sound library
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def sync_library(monkeypatch, tmp_path):
+    monkeypatch.setattr(tg, "CONFIG_PATH", tmp_path / "telegram_config.json")
+    monkeypatch.setattr(json_store, "_LOCKS", {})
+
+    async def unexpected_ai(*args, **kwargs):
+        pytest.fail("Exact campaign fixtures should not need AI matching")
+
+    monkeypatch.setattr(hub, "_ai_match_campaigns", unexpected_ai)
+
+    def run(campaigns):
+        # Tuples are (song, URL, completion_status). Stub both external reads,
+        # but use the real library reads and writes against the isolated store.
+        async def fetch_hub():
+            return [
+                {"slug": song, "artist": "Artist", "song": song,
+                 "completion_status": status}
+                for song, url, status in campaigns
+            ]
+
+        async def fetch_notion():
+            return [
+                {"notion_page_id": song, "artist": "Artist", "song": song,
+                 "tiktok_url": url}
+                for song, url, status in campaigns
+            ]
+
+        monkeypatch.setattr(hub, "fetch_all_campaigns", fetch_hub)
+        monkeypatch.setattr(notion, "fetch_campaigns_with_sounds", fetch_notion)
+        return asyncio.run(hub.sync_sound_status())
+
+    return run
+
+
+def _assert_library_counts(result, *, added=0, reactivated=0, deactivated=0, errors=None):
+    assert {key: result[key] for key in (
+        "sounds_added", "sounds_reactivated", "sounds_deactivated", "errors"
+    )} == {
+        "sounds_added": added,
+        "sounds_reactivated": reactivated,
+        "sounds_deactivated": deactivated,
+        "errors": [] if errors is None else errors,
+    }
+
+
+def test_sync_adds_sound_and_repeat_does_not_duplicate(sync_library):
+    campaigns = [("New", "https://tt/new", "active")]
+    _assert_library_counts(sync_library(campaigns), added=1)
+    sounds = tg.list_sounds(active_only=False)
+    assert len(sounds) == 1
+    assert sounds[0].items() >= {
+        "url": "https://tt/new", "label": "Artist - New", "active": True,
+    }.items()
+
+    _assert_library_counts(sync_library(campaigns))
+    assert tg.list_sounds(active_only=False) == sounds
+
+
+@pytest.mark.parametrize("initial_active", [True, False])
+@pytest.mark.parametrize("stored_url,matched_url", [
+    ("HTTPS://TT/Existing/", "https://tt/existing"),
+    ("https://tt/existing", "HTTPS://TT/Existing/"),
+])
+def test_sync_normalizes_existing_urls_without_readding(
+    sync_library, initial_active, stored_url, matched_url
+):
+    sound = tg.add_sound(stored_url, "Keep original label")
+    tg.toggle_sound(sound["id"], initial_active)
+
+    result = sync_library([("Existing", matched_url, "active")])
+
+    _assert_library_counts(result, reactivated=int(not initial_active))
+    assert tg.list_sounds(active_only=False) == [sound]
+
+
+@pytest.mark.parametrize("hub_state", ["empty", "completed", "active"])
+def test_sync_deactivates_every_sound_outside_active_set(sync_library, hub_state):
+    completed = tg.add_sound("https://tt/finished", "Finished")
+    manual = tg.add_sound("https://tt/manual", "Added by hand")
+    inactive = tg.add_sound("https://tt/inactive", "Already inactive")
+    tg.toggle_sound(inactive["id"], False)
+    keeper = tg.add_sound("https://tt/keeper", "Keeper")
+    campaigns = {
+        "empty": [],
+        "completed": [("Finished", "https://tt/finished", "completed")],
+        "active": [
+            ("Finished", "https://tt/finished", "completed"),
+            ("Keeper", "https://tt/keeper", "active"),
+            # A completed campaign sharing an active URL must not deactivate it.
+            ("Old keeper", "https://tt/keeper", "completed"),
+        ],
+    }[hub_state]
+
+    result = sync_library(campaigns)
+
+    keep_active = hub_state == "active"
+    _assert_library_counts(result, deactivated=2 if keep_active else 3)
+    assert result["completed_campaigns"] == sum(
+        status == "completed" for _, _, status in campaigns
+    )
+    assert tg.list_sounds(active_only=False) == [
+        dict(completed, active=False),
+        dict(manual, active=False),
+        dict(inactive, active=False),
+        dict(keeper, active=keep_active),
+    ]
+
+
+@pytest.mark.parametrize("failed_operation", ["add", "reactivate", "deactivate"])
+def test_sync_records_mutation_errors_and_continues(
+    sync_library, monkeypatch, failed_operation
+):
+    dormant = tg.add_sound("https://tt/dormant", "Dormant")
+    tg.toggle_sound(dormant["id"], False)
+    revive = tg.add_sound("https://tt/revive", "Revive")
+    tg.toggle_sound(revive["id"], False)
+    stale = tg.add_sound("https://tt/stale", "Stale")
+    manual = tg.add_sound("https://tt/manual", "Manual")
+
+    def add_sound(url, label):
+        if failed_operation == "add" and url == "https://tt/new":
+            raise RuntimeError("write failed")
+        return tg.add_sound(url, label)
+
+    def toggle_sound(sound_id, active):
+        if (failed_operation == "reactivate" and sound_id == dormant["id"]
+                or failed_operation == "deactivate" and sound_id == stale["id"]):
+            raise RuntimeError("write failed")
+        return tg.toggle_sound(sound_id, active)
+
+    monkeypatch.setattr(hub, "add_sound", add_sound)
+    monkeypatch.setattr(hub, "toggle_sound", toggle_sound)
+    result = sync_library([
+        ("New", "https://tt/new", "active"),
+        ("Later", "https://tt/later", "active"),
+        ("Dormant", "https://tt/dormant", "active"),
+        ("Revive", "https://tt/revive", "active"),
+    ])
+
+    label = {"add": "Artist - New", "reactivate": "Artist - Dormant",
+             "deactivate": "Stale"}[failed_operation]
+    _assert_library_counts(
+        result,
+        added=1 if failed_operation == "add" else 2,
+        reactivated=1 if failed_operation == "reactivate" else 2,
+        deactivated=1 if failed_operation == "deactivate" else 2,
+        errors=[f"{failed_operation} {label}: write failed"],
+    )
+    sounds = tg.list_sounds(active_only=False)
+    assert sounds[:4] == [
+        dict(dormant, active=failed_operation != "reactivate"),
+        dict(revive, active=True),
+        dict(stale, active=failed_operation == "deactivate"),
+        dict(manual, active=False),
+    ]
+    assert [(s["url"], s["label"], s["active"]) for s in sounds[4:]] == (
+        ([] if failed_operation == "add" else [("https://tt/new", "Artist - New", True)])
+        + [("https://tt/later", "Artist - Later", True)]
+    )
