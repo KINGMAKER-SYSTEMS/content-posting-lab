@@ -21,6 +21,10 @@ from services import json_store
 from routers import roster as roster_router
 
 
+DEDUP_TOKEN = "cp-test-token-not-a-secret"
+DEDUP_HEADERS = {"Authorization": f"Bearer {DEDUP_TOKEN}"}
+
+
 @pytest.fixture(autouse=True)
 def isolate_service_files(monkeypatch, tmp_path):
     """Point the roster + telegram data files at a fresh tmp dir, fresh locks."""
@@ -28,6 +32,7 @@ def isolate_service_files(monkeypatch, tmp_path):
     monkeypatch.setattr(tg, "CONFIG_PATH", tmp_path / "telegram_config.json")
     monkeypatch.setattr(json_store, "_LOCKS", {})
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.setenv("CONTROL_PLANE_TOKEN", DEDUP_TOKEN)
     yield
 
 
@@ -105,7 +110,7 @@ def test_dedup_prefers_project_and_leaves_legacy_telegram_data(sync_client):
     tg.save_config(cfg)
     before = tg.CONFIG_PATH.read_bytes()
 
-    response = sync_client.post("/api/roster/dedup")
+    response = sync_client.post("/api/roster/dedup", headers=DEDUP_HEADERS)
     assert response.status_code == 200
     assert response.json()["removed"] == 1
     assert {page["integration_id"] for page in roster.list_all_pages()} == {"project"}
@@ -115,7 +120,7 @@ def test_dedup_prefers_project_and_leaves_legacy_telegram_data(sync_client):
 def test_dedup_noop_when_no_duplicates(sync_client):
     _add_page("a", "Alpha")
     _add_page("b", "Beta")
-    r = sync_client.post("/api/roster/dedup")
+    r = sync_client.post("/api/roster/dedup", headers=DEDUP_HEADERS)
     body = r.json()
     assert body["removed"] == 0
     assert body["remaining"] == 2
@@ -233,7 +238,7 @@ def test_dedup_preserves_external_owner_and_never_merges_its_inventory(sync_clie
     tg.save_config(config)
     before_roster = roster.ROSTER_PATH.read_bytes()
     before_inventory = tg.CONFIG_PATH.read_bytes()
-    response = sync_client.post('/api/roster/dedup')
+    response = sync_client.post('/api/roster/dedup', headers=DEDUP_HEADERS)
     assert response.status_code == 200
     assert response.json()['removed'] == 0
     assert roster.ROSTER_PATH.read_bytes() == before_roster

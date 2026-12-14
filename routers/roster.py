@@ -149,7 +149,7 @@ async def find_duplicates():
     }
 
 
-@router.post("/dedup")
+@router.post("/dedup", dependencies=[Depends(require_roster_auth)])
 async def dedup_roster():
     """Remove duplicate roster entries, keeping the most complete record."""
     from collections import defaultdict

@@ -174,7 +174,7 @@ def test_duplicates_and_dedup_never_carry_credentials(client):
     assert r.status_code == 200
     assert r.json()["duplicate_names"] == 1
     _assert_no_credentials(r)
-    r = client.post("/api/roster/dedup")
+    r = client.post("/api/roster/dedup", headers={"Authorization": f"Bearer {TOKEN}"})
     assert r.status_code == 200
     assert r.json()["removed"] == 1
     _assert_no_credentials(r)
@@ -247,3 +247,43 @@ def test_non_ascii_credential_is_rejected_not_crashed(client):
     r = client.delete("/api/roster/acct1", headers={"X-API-Key": "tökén".encode("utf-8")})
     assert r.status_code == 401
     assert roster.get_page("acct1") is not None
+
+
+@pytest.mark.parametrize("headers", [
+    {},
+    {"Authorization": "Bearer wrong-token"},
+    {"X-API-Key": "wrong-token"},
+    {"Authorization": "Bearer "},
+])
+def test_dedup_unauthenticated_is_401_and_deletes_nothing(client, headers):
+    _seed_credentialed("dup1", name="Same Name")
+    _seed_credentialed("dup2", name="same name")
+    before = roster.ROSTER_PATH.read_bytes()
+    r = client.post("/api/roster/dedup", headers=headers)
+    assert r.status_code == 401
+    assert set(r.json()) == {"detail"}
+    _assert_no_credentials(r)
+    assert roster.ROSTER_PATH.read_bytes() == before
+    assert roster.get_page("dup1") is not None
+    assert roster.get_page("dup2") is not None
+
+
+def test_dedup_fails_closed_when_no_credential_is_configured(client, monkeypatch):
+    monkeypatch.delenv("CONTROL_PLANE_TOKEN", raising=False)
+    monkeypatch.delenv("APP_API_KEY", raising=False)
+    _seed_credentialed("dup1", name="Same Name")
+    _seed_credentialed("dup2", name="same name")
+    before = roster.ROSTER_PATH.read_bytes()
+    r = client.post("/api/roster/dedup")
+    assert r.status_code == 503
+    assert roster.ROSTER_PATH.read_bytes() == before
+
+
+def test_dedup_with_control_plane_bearer_still_dedups(client):
+    _seed_credentialed("dup1", name="Same Name")
+    _seed_credentialed("dup2", name="same name", project="keep")
+    r = client.post("/api/roster/dedup", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert r.status_code == 200
+    assert r.json()["removed"] == 1
+    assert r.json()["remaining"] == 1
+    assert len(roster.list_all_pages()) == 1
