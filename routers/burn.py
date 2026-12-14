@@ -886,15 +886,6 @@ async def download_burn_zip(
     # doesn't kill the connection on large batches.
     tmp_fd, tmp_path = tempfile.mkstemp(suffix=".zip")
     os.close(tmp_fd)
-    try:
-        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_STORED) as zf:
-            for mp4 in mp4s:
-                zf.write(mp4, mp4.name)
-    except Exception:
-        safe_unlink(tmp_path)
-        raise
-
-    zip_size = os.path.getsize(tmp_path)
 
     async def _stream_chunks():
         """Stream the ZIP file in 1 MB chunks, then clean up."""
@@ -909,12 +900,17 @@ async def download_burn_zip(
         finally:
             safe_unlink(tmp_path)
 
-    # The temp archive must not outlive a failed response. Response
-    # construction encodes the headers (latin-1) before the body is streamed, so
-    # an error there never reaches _stream_chunks's finally-block: unlink here,
-    # and keep the background task as a net for a stream that never starts
-    # (safe_unlink is idempotent on an already-removed file).
+    # The temp archive must not outlive a failed build or a failed response.
+    # Response construction encodes the headers (latin-1) before the body is
+    # streamed, so an error there never reaches _stream_chunks's finally-block:
+    # one except covers both the build and the construction, and the background
+    # task is a net for a stream that never starts (safe_unlink is idempotent
+    # on an already-removed file).
     try:
+        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_STORED) as zf:
+            for mp4 in mp4s:
+                zf.write(mp4, mp4.name)
+        zip_size = os.path.getsize(tmp_path)
         return StreamingResponse(
             _stream_chunks(),
             media_type="application/zip",
