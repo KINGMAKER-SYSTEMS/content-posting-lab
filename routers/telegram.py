@@ -140,7 +140,7 @@ async def update_bot_token(req: BotTokenRequest):
     # Validate first while the old bot and persisted token are untouched.
     try:
         await _tg_bot.start_bot(req.token)
-    except Exception as exc:
+    except Exception:
         if previous_token is None:
             clear_bot_token()
         else:
@@ -149,8 +149,8 @@ async def update_bot_token(req: BotTokenRequest):
                 try:
                     await _tg_bot.start_bot(previous_token)
                 except Exception:
-                    logging.exception("Failed to restore previous Telegram bot session")
-        raise HTTPException(status_code=400, detail=f"Failed to start bot: {exc}")
+                    logging.error("Failed to restore previous Telegram bot session")
+        raise HTTPException(status_code=400, detail="Failed to start bot")
 
     set_bot_token(req.token)
     config = load_config()

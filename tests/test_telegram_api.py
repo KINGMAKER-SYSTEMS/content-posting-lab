@@ -95,7 +95,8 @@ def test_status_reports_unconfigured_bot(sync_client):
 # ── bot-token ─────────────────────────────────────────────────────────────────
 
 
-def test_set_bot_token_failure_preserves_and_restarts_previous_bot(sync_client, monkeypatch):
+@pytest.mark.parametrize("session_lost", [False, True])
+def test_set_bot_token_failure_preserves_and_restarts_previous_bot(sync_client, monkeypatch, session_lost):
     tg.set_bot_token("111:original")
     old_bot = object()
     running = {"bot": old_bot}
@@ -106,6 +107,8 @@ def test_set_bot_token_failure_preserves_and_restarts_previous_bot(sync_client, 
     async def _start_bot(token):
         started.append(token)
         if token == "bad":
+            if session_lost:
+                running["bot"] = None
             raise RuntimeError("invalid token")
         running["bot"] = object()
 
@@ -114,8 +117,13 @@ def test_set_bot_token_failure_preserves_and_restarts_previous_bot(sync_client, 
     r = sync_client.put("/api/telegram/bot-token", json={"token": "bad"})
     assert r.status_code == 400
     assert tg.get_bot_token() == "111:original"
-    assert running["bot"] is not old_bot
-    assert started == ["bad", "111:original"]
+    if session_lost:
+        assert running["bot"] is not None
+        assert running["bot"] is not old_bot
+        assert started == ["bad", "111:original"]
+    else:
+        assert running["bot"] is old_bot
+        assert started == ["bad"]
 
 
 def test_set_bot_token_starts_bot_and_persists(sync_client, monkeypatch):
