@@ -435,3 +435,212 @@ def test_http_layer_returns_400_for_non_finite_json(no_executor):
             headers={"content-type": "application/json"},
         )
         assert r.status_code == 400, bad
+
+
+# ── B-roll path & URL confinement ────────────────────────────────────────
+
+
+def test_broll_path_outside_project_videos_refused(patched_dirs, tmp_path, monkeypatch):
+    """broll_path outside the project's videos/ dir is refused with ValueError / error job."""
+    other_project_video = tmp_path / "other_project" / "videos" / "secret.mp4"
+    other_project_video.parent.mkdir(parents=True)
+    other_project_video.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 16)
+
+    symlink_escape = patched_dirs["video"] / "escape.mp4"
+    symlink_escape.symlink_to(other_project_video)
+
+    traversal = patched_dirs["video"] / ".." / "other_project" / "videos" / "secret.mp4"
+
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append((a, k)))
+
+    for bad_path in ("/etc/hosts.mp4", str(other_project_video), str(symlink_escape), str(traversal)):
+        req = BrollMontageRequest(project="p", images=["a.jpg"], broll_path=bad_path)
+        with pytest.raises(ValueError, match="videos"):
+            slideshow._resolve_broll(req, tmp_path)
+
+        job_id = f"broll-bad-path-{abs(hash(bad_path))}"
+        _run_broll_montage(job_id, req)
+        assert jobs[job_id]["status"] == "error"
+        assert "videos" in jobs[job_id]["message"].lower()
+
+    assert calls == []
+
+
+def test_broll_path_inside_project_videos_allowed(patched_dirs, tmp_path):
+    """A regular video file strictly inside the project's videos/ dir is accepted."""
+    good = patched_dirs["video"] / "clip.mp4"
+    good.write_bytes(b"mp4-bytes")
+    req = BrollMontageRequest(project="p", images=["a.jpg"], broll_path=str(good))
+    assert slideshow._resolve_broll(req, tmp_path) == good.resolve()
+
+
+def test_broll_filename_symlink_outside_project_refused(patched_dirs, tmp_path):
+    outside = tmp_path / "outside.mp4"
+    outside.write_bytes(b"mp4-bytes")
+    (patched_dirs["video"] / "link.mp4").symlink_to(outside)
+    req = BrollMontageRequest(project="p", images=["a.jpg"], broll_filename="link.mp4")
+    with pytest.raises(ValueError, match="escapes"):
+        slideshow._resolve_broll(req, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://127.0.0.1:8000/video.mp4",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.5/internal.mp4",
+        "http://172.16.0.1/internal.mp4",
+        "http://192.168.1.10/internal.mp4",
+        "http://[::1]:8000/loopback.mp4",
+        "http://[::ffff:169.254.169.254]/latest",
+        "http://localhost:8000/video.mp4",
+        "http://backend.railway.internal/video.mp4",
+        "https://user:pass@example.com/video.mp4",
+        "file:///etc/passwd",
+    ],
+)
+def test_broll_url_blocks_non_public_targets_before_subprocess(
+    patched_dirs, tmp_path, monkeypatch, bad_url
+):
+    """Non-public or malformed broll_url values never reach subprocess.run."""
+    calls = []
+
+    def fail_subprocess(*args, **kwargs):
+        calls.append((args, kwargs))
+        pytest.fail("subprocess.run must not be called for a non-public broll_url")
+
+    monkeypatch.setattr(subprocess, "run", fail_subprocess)
+
+    req = BrollMontageRequest(project="p", images=["a.jpg"], broll_url=bad_url)
+    with pytest.raises(ValueError):
+        slideshow._resolve_broll(req, tmp_path)
+
+    job_id = f"broll-bad-url-{abs(hash(bad_url))}"
+    _run_broll_montage(job_id, req)
+    assert jobs[job_id]["status"] == "error"
+    assert calls == []
+
+
+def test_broll_url_blocks_hostname_resolving_to_private_ip(patched_dirs, tmp_path, monkeypatch):
+    """A hostname that resolves to any non-global address never reaches subprocess.run."""
+    import socket as _socket
+
+    def fake_getaddrinfo(host, port, type=0):
+        return [
+            (_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+            (_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("169.254.169.254", port)),
+        ]
+
+    calls = []
+    monkeypatch.setattr(_socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append((a, k)))
+
+    req = BrollMontageRequest(project="p", images=["a.jpg"], broll_url="https://rebind.example/clip.mp4")
+    with pytest.raises(ValueError, match="public"):
+        slideshow._resolve_broll(req, tmp_path)
+    assert calls == []
+
+
+def test_broll_url_passes_max_filesize_and_validates_curl_redirects(patched_dirs, tmp_path, monkeypatch):
+    """Public URLs pass --max-filesize to yt-dlp and curl and block redirects to internal hosts."""
+    import socket as _socket
+
+    monkeypatch.setattr(
+        _socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [
+            (_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+        ],
+    )
+
+    cmds = []
+
+    class _FakeProc:
+        def __init__(self, returncode, stdout=b"", stderr=b""):
+            self.returncode = returncode
+            self.stdout = stdout
+            self.stderr = stderr
+
+    def fake_run(cmd, *a, **k):
+        cmds.append(cmd)
+        if cmd[0] == "yt-dlp":
+            return _FakeProc(1, stderr=b"yt-dlp failed")
+        # Simulate curl receiving a redirect to metadata IP
+        return _FakeProc(0, stdout=b"302 http://169.254.169.254/latest/meta-data/")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    req = BrollMontageRequest(project="p", images=["a.jpg"], broll_url="https://cdn.example/clip.mp4")
+    with pytest.raises(ValueError, match="public"):
+        slideshow._resolve_broll(req, tmp_path)
+
+    assert len(cmds) == 2
+    ytdlp_cmd, curl_cmd = cmds
+    assert ytdlp_cmd[0] == "yt-dlp"
+    assert "--max-filesize" in ytdlp_cmd
+    assert "--no-check-certificates" not in ytdlp_cmd
+    assert curl_cmd[0] == "curl"
+    assert "--max-filesize" in curl_cmd
+    assert "-sL" not in curl_cmd and "-L" not in curl_cmd
+    assert not any("169.254.169.254" in str(tok) for cmd in cmds for tok in cmd)
+
+
+def test_broll_url_curl_fallback_follows_public_redirect_and_sanitizes_errors(
+    patched_dirs, tmp_path, monkeypatch
+):
+    """Valid public redirects succeed; yt-dlp failure errors strip query strings and tokens."""
+    import socket as _socket
+
+    monkeypatch.setattr(
+        _socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [
+            (_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+        ],
+    )
+
+    class _FakeProc:
+        def __init__(self, returncode, stdout=b"", stderr=b""):
+            self.returncode = returncode
+            self.stdout = stdout
+            self.stderr = stderr
+
+    hop = {"n": 0}
+
+    def fake_run_redirect_ok(cmd, *a, **k):
+        if cmd[0] == "yt-dlp":
+            return _FakeProc(1, stderr=b"no extractor")
+        hop["n"] += 1
+        if hop["n"] == 1:
+            return _FakeProc(0, stdout=b"302 https://edge.example/final.mp4")
+        out_path = Path(cmd[cmd.index("-o") + 1])
+        out_path.write_bytes(b"\x00" * 12000)
+        return _FakeProc(0, stdout=b"200 ")
+
+    monkeypatch.setattr(subprocess, "run", fake_run_redirect_ok)
+    dl = slideshow._resolve_broll(
+        BrollMontageRequest(project="p", images=["a.jpg"], broll_url="https://cdn.example/clip.mp4"),
+        tmp_path,
+    )
+    assert dl.exists() and dl.stat().st_size == 12000
+    assert hop["n"] == 2
+
+    def fake_run_fail(cmd, *a, **k):
+        if cmd[0] == "yt-dlp":
+            return _FakeProc(
+                1,
+                stderr=b"ERROR: https://user:secretpass@cdn.example/v.mp4?token=abc123&sig=xyz Authorization: Bearer supersecretvalue",
+            )
+        return _FakeProc(22, stdout=b"403 ")
+
+    monkeypatch.setattr(subprocess, "run", fake_run_fail)
+    with pytest.raises(ValueError) as exc_info:
+        slideshow._resolve_broll(
+            BrollMontageRequest(project="p", images=["a.jpg"], broll_url="https://cdn.example/clip.mp4"),
+            tmp_path,
+        )
+    msg = str(exc_info.value)
+    assert "secretpass" not in msg
+    assert "abc123" not in msg
+    assert "supersecretvalue" not in msg

@@ -240,7 +240,12 @@ read the relevant one before changing a service.
 - `routers/slideshow.py` streams image and audio uploads in bounded chunks.
   Image requests accept at most 20 files of 25 MiB each; audio accepts one
   file of 50 MiB. Oversized requests return 413 and remove staged files before
-  publishing images. Image cropping runs off the event loop.
+  publishing images. Image cropping runs off the event loop. `_resolve_broll`
+  confines `broll_filename` and `broll_path` to the project's `videos/`
+  directory via `services.fsutil.is_within` (resolving symlinks), requires
+  `broll_url` (and every `curl` redirect hop) to resolve only to globally
+  routable addresses before invoking subprocesses, verifies TLS, and enforces
+  `--max-filesize` on both `yt-dlp` and `curl`.
 
 - Recreate LaMa frame cleaning records a private exact-image/mask/version
   budget-pending identity before the debit and a separate submission intent
