@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { GeneratePage } from './Generate';
+import { GeneratePage, getPollStatus } from './Generate';
 import { useWorkflowStore } from '../stores/workflowStore';
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -61,7 +61,10 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
   return jsonResponse({});
 });
 
+const defaultFetchImpl = fetchMock.getMockImplementation()!;
+
 beforeEach(() => {
+  fetchMock.mockImplementation(defaultFetchImpl);
   vi.stubGlobal('fetch', fetchMock);
   fetchMock.mockClear();
   // Radix Select calls scrollIntoView which jsdom doesn't implement
@@ -85,6 +88,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -236,5 +240,189 @@ describe('GeneratePage', () => {
     expect(screen.getByText('first_frame.png')).toBeTruthy();
     expect(screen.getByText('last_frame.png')).toBeTruthy();
     expect(screen.getByRole('combobox', { name: /provider/i }).textContent).toContain('Image-to-Video Fast');
+  });
+
+  it('cancels active polling timers when switching projects so old jobs are not polled or re-added', async () => {
+    vi.useFakeTimers();
+
+    const runningJobA = {
+      id: 'job-project-a',
+      prompt: 'Project A clip',
+      provider: 'wan-t2v',
+      count: 1,
+      project: 'project-a',
+      videos: [{ index: 0, status: 'polling' as const }],
+    };
+    let jobAPollCount = 0;
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/video/jobs?project=project-a')) {
+        return jsonResponse([runningJobA]);
+      }
+      if (url.includes('/api/video/jobs?project=project-b')) {
+        return jsonResponse([]);
+      }
+      if (url.includes('/api/video/jobs/job-project-a')) {
+        jobAPollCount++;
+        return jsonResponse(runningJobA);
+      }
+      return defaultFetchImpl(input, init);
+    });
+
+    useWorkflowStore.setState({ activeProjectName: 'project-a' });
+    render(
+      <MemoryRouter>
+        <GeneratePage />
+      </MemoryRouter>,
+    );
+
+    // Flush initial recovery + immediate first poll tick (schedules 2s setTimeout)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(jobAPollCount).toBe(1);
+    expect(getPollStatus('job-project-a')).toBeDefined();
+    expect(useWorkflowStore.getState().generateJobs.map((j) => j.id)).toEqual(['job-project-a']);
+
+    // Switch to Project B before the 2s poll tick fires
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+      useWorkflowStore.setState({ activeProjectName: 'project-b' });
+    });
+
+    expect(getPollStatus('job-project-a')).toBeUndefined();
+
+    // Advance well past multiple 2s/3s poll intervals
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    expect(jobAPollCount).toBe(1);
+    expect(useWorkflowStore.getState().generateJobs).toEqual([]);
+    expect(getPollStatus('job-project-a')).toBeUndefined();
+  });
+
+  it('ignores in-flight poll responses that resolve after switching projects', async () => {
+    vi.useFakeTimers();
+
+    const runningJobA = {
+      id: 'job-inflight-a',
+      prompt: 'In-flight Project A clip',
+      provider: 'wan-t2v',
+      count: 1,
+      project: 'project-a',
+      videos: [{ index: 0, status: 'polling' as const }],
+    };
+    let jobAPollCount = 0;
+    let capturedSignal: AbortSignal | null | undefined;
+    let resolveInFlight!: (res: Response) => void;
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/video/jobs?project=project-a')) {
+        return jsonResponse([runningJobA]);
+      }
+      if (url.includes('/api/video/jobs?project=project-b')) {
+        return jsonResponse([]);
+      }
+      if (url.includes('/api/video/jobs/job-inflight-a')) {
+        jobAPollCount++;
+        capturedSignal = init?.signal;
+        return new Promise<Response>((resolve) => {
+          resolveInFlight = resolve;
+        });
+      }
+      return defaultFetchImpl(input, init);
+    });
+
+    useWorkflowStore.setState({ activeProjectName: 'project-a' });
+    render(
+      <MemoryRouter>
+        <GeneratePage />
+      </MemoryRouter>,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(jobAPollCount).toBe(1);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Switch project while the poll fetch is still in flight
+    await act(async () => {
+      useWorkflowStore.setState({ activeProjectName: 'project-b' });
+    });
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(getPollStatus('job-inflight-a')).toBeUndefined();
+
+    // Even if a stale response resolves anyway, it must not update store or reschedule
+    await act(async () => {
+      resolveInFlight(
+        jsonResponse({
+          ...runningJobA,
+          videos: [{ index: 0, status: 'done', file: 'provider/prompt/job_0.mp4' }],
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    expect(jobAPollCount).toBe(1);
+    expect(useWorkflowStore.getState().generateJobs).toEqual([]);
+    expect(getPollStatus('job-inflight-a')).toBeUndefined();
+  });
+
+  it('cancels active polling timers and clears pollStatus on unmount', async () => {
+    vi.useFakeTimers();
+
+    const runningJobA = {
+      id: 'job-unmount-a',
+      prompt: 'Unmount clip',
+      provider: 'wan-t2v',
+      count: 1,
+      project: 'project-a',
+      videos: [{ index: 0, status: 'polling' as const }],
+    };
+    let jobAPollCount = 0;
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/video/jobs?project=project-a')) {
+        return jsonResponse([runningJobA]);
+      }
+      if (url.includes('/api/video/jobs/job-unmount-a')) {
+        jobAPollCount++;
+        return jsonResponse(runningJobA);
+      }
+      return defaultFetchImpl(input, init);
+    });
+
+    useWorkflowStore.setState({ activeProjectName: 'project-a' });
+    const { unmount } = render(
+      <MemoryRouter>
+        <GeneratePage />
+      </MemoryRouter>,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(jobAPollCount).toBe(1);
+    expect(getPollStatus('job-unmount-a')).toBeDefined();
+
+    unmount();
+
+    expect(getPollStatus('job-unmount-a')).toBeUndefined();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    expect(jobAPollCount).toBe(1);
+    expect(getPollStatus('job-unmount-a')).toBeUndefined();
   });
 });
