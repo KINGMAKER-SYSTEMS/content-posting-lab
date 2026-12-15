@@ -30,6 +30,7 @@ RESERVED_VOLUME_DIRS = frozenset(
         "control_plane_recipes",
         "agenticnews_assets",
         "lost+found",
+        "sounds",
     }
 )
 
