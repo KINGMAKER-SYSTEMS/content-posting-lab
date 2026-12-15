@@ -91,10 +91,7 @@ export function useWebSocket(url: string | null, options: WebSocketOptions = {})
         wsRef.current = socket;
 
         socket.onopen = (event) => {
-          if (isDisposedRef.current) {
-            socket.close();
-            return;
-          }
+          if (isDisposedRef.current || wsRef.current !== socket) return;
 
           setStatus('connected');
           setError(null);
@@ -122,17 +119,20 @@ export function useWebSocket(url: string | null, options: WebSocketOptions = {})
         };
 
         socket.onmessage = (event) => {
+          if (isDisposedRef.current || wsRef.current !== socket) return;
           lastPongRef.current = Date.now();
           onMessageRef.current?.(event);
         };
 
         socket.onerror = (event) => {
+          if (isDisposedRef.current || wsRef.current !== socket) return;
           setError('WebSocket connection error');
           setStatus('error');
           onErrorRef.current?.(event);
         };
 
         socket.onclose = (event) => {
+          if (isDisposedRef.current || wsRef.current !== socket) return;
           wsRef.current = null;
           clearHeartbeat();
           onCloseRef.current?.(event);
@@ -191,10 +191,9 @@ export function useWebSocket(url: string | null, options: WebSocketOptions = {})
       isDisposedRef.current = true;
       clearReconnectTimer();
       clearHeartbeat();
-      if (wsRef.current) {
-        wsRef.current.close(1000, 'cleanup');
-      }
+      const socket = wsRef.current;
       wsRef.current = null;
+      socket?.close(1000, 'cleanup');
       setStatus('disconnected');
     };
   }, [clearReconnectTimer, clearHeartbeat, connect, url]);
@@ -223,11 +222,13 @@ export function useWebSocket(url: string | null, options: WebSocketOptions = {})
   const reconnect = useCallback(() => {
     clearReconnectTimer();
     reconnectAttemptsRef.current = 0;
-    if (wsRef.current) {
-      wsRef.current.close();
-    }
+    clearHeartbeat();
+    // Retire before close: its event may arrive after the replacement opens.
+    const socket = wsRef.current;
+    wsRef.current = null;
+    socket?.close();
     connect('reconnecting');
-  }, [clearReconnectTimer, connect]);
+  }, [clearReconnectTimer, clearHeartbeat, connect]);
 
   const clearStartPayload = useCallback(() => {
     lastStartPayloadRef.current = null;
