@@ -377,6 +377,7 @@ export function GeneratePage() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastImageInputRef = useRef<HTMLInputElement>(null);
+  const prevCleanupProviderRef = useRef('');
   const applyingPrefillRef = useRef(false);
 
   const onUpdateRef = useRef<(job: Job) => void>(() => {});
@@ -503,6 +504,8 @@ export function GeneratePage() {
   }, [activeProjectName, setGenerateJob, clearGenerateJobs, stableOnUpdate, stableOnComplete]);
 
   useEffect(() => {
+    const providerChanged = prevCleanupProviderRef.current !== selectedProvider;
+    prevCleanupProviderRef.current = selectedProvider;
     // Skip cleanup when prefill is being applied — the prefill sets provider
     // and then immediately sets lastImageFile, so the cleanup would clobber it.
     if (applyingPrefillRef.current) return;
@@ -519,13 +522,20 @@ export function GeneratePage() {
     }
     setExtraParams(defaults);
     setAdvancedOpen(false);
-    setLastImageFile(null);
-    if (lastImageInputRef.current) lastImageInputRef.current.value = '';
+    // Schemas arriving late for an unchanged provider only reseed defaults;
+    // the last frame is dropped only when the provider itself changed.
+    if (providerChanged) {
+      setLastImageFile(null);
+      if (lastImageInputRef.current) lastImageInputRef.current.value = '';
+    }
   }, [selectedProvider, providerSchemas]);
 
   // Consume generatePrefill from Recreate → Generate workflow
   useEffect(() => {
     if (!generatePrefill) return;
+    // Cold mount: wait for the provider list so the prefilled provider can be
+    // selected and the default provider does not win the race afterwards.
+    if (providers.length === 0) return;
     applyingPrefillRef.current = true;
 
     setPrompt(generatePrefill.prompt);
@@ -535,6 +545,18 @@ export function GeneratePage() {
     // Set provider (triggers the selectedProvider effect above, which is guarded)
     if (providers.some((p) => p.id === generatePrefill.provider)) {
       setSelectedProvider(generatePrefill.provider);
+      // The guarded cleanup effect skips seeding, so seed schema defaults here.
+      const prefillSchema = providerSchemas[generatePrefill.provider];
+      const prefillDefaults: Record<string, unknown> = {};
+      if (prefillSchema) {
+        for (const [key, field] of Object.entries(prefillSchema)) {
+          if (key === '_advanced' || key === 'image_required') continue;
+          const f = field as SchemaField;
+          if (f.default !== undefined) prefillDefaults[key] = f.default;
+        }
+      }
+      setExtraParams(prefillDefaults);
+      setAdvancedOpen(false);
     }
 
     // Convert first frame data URI → File for the media upload
@@ -563,7 +585,7 @@ export function GeneratePage() {
     requestAnimationFrame(() => {
       applyingPrefillRef.current = false;
     });
-  }, [generatePrefill, providers, clearGeneratePrefill]);
+  }, [generatePrefill, providers, providerSchemas, clearGeneratePrefill]);
 
   const applyPromptEntry = (entry: PromptEntry) => {
     setPrompt(entry.prompt);
