@@ -133,6 +133,10 @@ def test_upstream_errors_and_redirects_are_not_rewritten(relay):
 ])
 def test_websocket_upgrade_is_forwarded_with_only_allowed_headers(relay, offered, selected):
     base, seen = relay
+    # The fixture is module-scoped and the upstream runs on its own thread: drop what an
+    # earlier case recorded, and read it only after a frame has crossed both legs.
+    for key in ("ws_headers", "ws_path", "ws_protocol"):
+        seen.pop(key, None)
 
     async def scenario():
         async with aiohttp.ClientSession() as session:
@@ -143,7 +147,6 @@ def test_websocket_upgrade_is_forwarded_with_only_allowed_headers(relay, offered
                 protocols=offered,
             ) as ws:
                 assert ws.protocol == selected
-                assert seen["ws_protocol"] == selected
                 await ws.send_str("hello")
                 first = await ws.receive(timeout=5)
                 second = await ws.receive(timeout=5)
@@ -153,6 +156,7 @@ def test_websocket_upgrade_is_forwarded_with_only_allowed_headers(relay, offered
                 return first, second, third, fourth
 
     first, second, third, fourth = asyncio.run(scenario())
+    assert seen["ws_protocol"] == selected
     assert (first.type, first.data) == (aiohttp.WSMsgType.TEXT, "echo:hello")
     assert (second.type, second.data) == (aiohttp.WSMsgType.BINARY, b"\x00\x01bin")
     assert (third.type, third.data) == (aiohttp.WSMsgType.TEXT, "echo:again")
