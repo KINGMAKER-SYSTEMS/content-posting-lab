@@ -15,8 +15,14 @@ _bot: Bot | None = None
 async def start_bot(token: str) -> None:
     """Open a send-only bot session; no updates or scheduled sends are started."""
     global _bot
-    await stop_bot()
-    _bot = Bot(token=token)
+    # Construction validates the token locally; keep the active session on failure.
+    replacement = Bot(token=token)
+    try:
+        await stop_bot()
+    except BaseException:
+        await replacement.session.close()
+        raise
+    _bot = replacement
 
 
 async def stop_bot() -> None:
