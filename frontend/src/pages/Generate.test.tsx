@@ -174,4 +174,67 @@ describe('GeneratePage', () => {
     const store = useWorkflowStore.getState();
     expect(store.burnSelection.videoPaths.length).toBe(1);
   });
+
+  it('applies a cold-mount Recreate prefill after providers load without losing frames', async () => {
+    let resolveProviders: (r: Response) => void = () => {};
+    const providersPromise = new Promise<Response>((resolve) => { resolveProviders = resolve; });
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/video/provider-schemas')) {
+        return jsonResponse({
+          'wan-i2v-fast': {
+            image_required: true,
+            last_image_supported: true,
+            resolution: { type: 'select', options: ['480p', '720p'], default: '480p', label: 'Resolution' },
+          },
+        });
+      }
+      if (url.includes('/api/video/providers')) return providersPromise;
+      return jsonResponse([]);
+    });
+
+    // jsdom has no DataTransfer; a real (empty) FileList keeps `input.files = ...` valid.
+    vi.stubGlobal('DataTransfer', class {
+      items = { add: vi.fn() };
+      files = document.createElement('input').files;
+    });
+
+    useWorkflowStore.setState({
+      activeProjectName: 'quick-test',
+      generatePrefill: {
+        prompt: 'Recreated prompt',
+        firstFrameDataUri: 'data:image/png;base64,dGVzdA==',
+        lastFrameDataUri: 'data:image/png;base64,dGVzdA==',
+        provider: 'wan-i2v-fast',
+        aspectRatio: '9:16',
+      },
+    });
+
+    render(
+      <MemoryRouter>
+        <GeneratePage />
+      </MemoryRouter>,
+    );
+
+    // Prefill is deferred while providers are in flight.
+    expect(useWorkflowStore.getState().generatePrefill).not.toBeNull();
+
+    resolveProviders(jsonResponse([
+      { id: 'wan-t2v', name: 'Text-to-Video (2.2 14B)', group: 'Wan', key_id: 'replicate', pricing: '', models: [] },
+      { id: 'wan-i2v-fast', name: 'Image-to-Video Fast', group: 'Wan', key_id: 'replicate', pricing: '', models: [] },
+    ]));
+
+    await waitFor(() => {
+      expect(useWorkflowStore.getState().generatePrefill).toBeNull();
+      expect(screen.getByText('first_frame.png')).toBeTruthy();
+      expect(screen.getByText('last_frame.png')).toBeTruthy();
+      expect(screen.getByRole('combobox', { name: /provider/i }).textContent).toContain('Image-to-Video Fast');
+    });
+
+    // Let the post-prefill animation frame and late schema effects settle.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByText('first_frame.png')).toBeTruthy();
+    expect(screen.getByText('last_frame.png')).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: /provider/i }).textContent).toContain('Image-to-Video Fast');
+  });
 });
