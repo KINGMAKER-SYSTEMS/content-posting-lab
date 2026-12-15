@@ -20,7 +20,7 @@ from starlette.staticfiles import NotModifiedResponse
 import uvicorn
 
 import debug_logger
-from project_manager import PROJECTS_DIR, ensure_default_project
+from project_manager import InvalidProjectName, PROJECTS_DIR, ensure_default_project
 from providers import PROVIDERS, backend_order
 from providers.base import API_KEYS
 from routers.control_plane import router as control_plane_router
@@ -280,6 +280,11 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(InvalidProjectName)
+async def invalid_project_name(request: Request, exc: InvalidProjectName):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 
 @app.exception_handler(JsonStoreUnavailable)
