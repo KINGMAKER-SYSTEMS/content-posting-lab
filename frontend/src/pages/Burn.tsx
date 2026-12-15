@@ -965,33 +965,38 @@ export function BurnPage() {
       // Phase 2: Submit all burn requests (server returns immediately, processes in background)
       // Send in chunks of 8 to avoid overwhelming the browser connection pool
       const SUBMIT_CHUNK = 8;
-      const submitErrors: string[] = [];
+      const submitErrors = new Map<number, string>();
       for (let start = 0; start < pairs.length; start += SUBMIT_CHUNK) {
         const chunk = pairs.slice(start, start + SUBMIT_CHUNK).map((p, ci) => {
           const i = start + ci;
           return submitBurnItem(p, i, batchId, overlays[i]).catch((err: unknown) => {
-            submitErrors.push(`#${i}: ${err instanceof Error ? err.message : String(err)}`);
+            submitErrors.set(i, err instanceof Error ? err.message : String(err));
           });
         });
         await Promise.all(chunk);
       }
 
-      if (submitErrors.length === pairs.length) {
+      const submitErrorList = Array.from(submitErrors.entries()).map(([i, m]) => `#${i}: ${m}`);
+      if (submitErrors.size === pairs.length) {
         // All submissions failed — no point polling
-        setError(`All ${pairs.length} submissions failed: ${submitErrors.slice(0, 3).join(' | ')}`);
+        setError(`All ${pairs.length} submissions failed: ${submitErrorList.slice(0, 3).join(' | ')}`);
         addNotification('error', `All burns failed to submit`);
         return;
       }
-      if (submitErrors.length > 0) {
-        console.warn(`[burn] ${submitErrors.length} submit errors:`, submitErrors);
+      if (submitErrors.size > 0) {
+        console.warn(`[burn] ${submitErrors.size} submit errors:`, submitErrorList);
       }
 
-      setProgressValue(20); setProgressLabel(`Burning 0/${pairs.length}...`);
+      // A failed submission never registers a server-side item, so it can never finish.
+      const expected = pairs.length - submitErrors.size;
+      setProgressValue(20); setProgressLabel(`Burning 0/${expected}...`);
 
       // Phase 3: Poll batch-status until all items are done/error
       const pollInterval = 2000; // 2 seconds
       const maxPolls = 600; // 20 minutes max
+      const maxBadPolls = 10; // consecutive non-OK, failed or empty status responses
       let polls = 0;
+      let badPolls = 0;
       let finalResults: Record<string, { index: number; ok: boolean; file?: string; error?: string; status: string }> = {};
 
       while (polls < maxPolls) {
@@ -999,23 +1004,36 @@ export function BurnPage() {
         polls++;
         try {
           const statusRes = await fetchApiResponse(`/api/burn/batch-status/${encodeURIComponent(batchId)}`);
-          if (!statusRes.ok) continue;
+          if (!statusRes.ok) {
+            if (++badPolls >= maxBadPolls) break;
+            continue;
+          }
           const status = await statusRes.json();
-          finalResults = status.items || {};
+          const items = status.items || {};
+          if (Object.keys(items).length === 0) {
+            // Empty batch (e.g. server restarted and lost its in-memory jobs)
+            if (++badPolls >= maxBadPolls) break;
+            continue;
+          }
+          badPolls = 0;
+          finalResults = items;
           const doneCount = status.done || 0;
           const okCount = status.ok || 0;
-          setProgressValue(20 + Math.round((doneCount / pairs.length) * 80));
-          setProgressLabel(`Burned ${doneCount}/${pairs.length} (${okCount} OK)...`);
+          setProgressValue(20 + Math.round((Math.min(doneCount, expected) / expected) * 80));
+          setProgressLabel(`Burned ${doneCount}/${expected} (${okCount} OK)...`);
 
-          if (doneCount >= pairs.length) break;
+          if (doneCount >= expected) break;
         } catch {
-          // Poll failed, retry
+          // Poll failed, retry a bounded number of times
+          if (++badPolls >= maxBadPolls) break;
         }
       }
 
       // Phase 4: Collect results
       const results: BurnResponse[] = pairs.map((_, i) => {
         const item = finalResults[String(i)];
+        const submitError = submitErrors.get(i);
+        if (submitError !== undefined) return { index: i, ok: false, error: submitError };
         if (!item) return { index: i, ok: false, error: 'No status returned' };
         return { index: item.index ?? i, ok: !!item.ok, file: item.file, error: item.error };
       });
