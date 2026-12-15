@@ -73,8 +73,24 @@ beforeEach(() => {
   });
 });
 
+const origCreateObjectURL = URL.createObjectURL;
+const origRevokeObjectURL = URL.revokeObjectURL;
+
+function mockObjectUrls(href = 'blob:captions-csv') {
+  const createObjectURL = vi.fn(() => href);
+  const revokeObjectURL = vi.fn();
+  Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: createObjectURL });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: revokeObjectURL });
+  return { createObjectURL, revokeObjectURL };
+}
+
 afterEach(() => {
   cleanup();
+  Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: origCreateObjectURL });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: origRevokeObjectURL });
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 describe('CaptionsPage', () => {
@@ -276,5 +292,231 @@ describe('CaptionsPage', () => {
       expect(screen.getByText('Grid')).toBeTruthy();
       expect(screen.getByText('Table')).toBeTruthy();
     });
+  });
+
+  async function completeScrape(username = 'artist1') {
+    useWorkflowStore.setState({ activeProjectName: 'quick-test' });
+    wsState.status = 'connected';
+
+    render(
+      <MemoryRouter>
+        <CaptionsPage />
+      </MemoryRouter>,
+    );
+
+    fireEvent.change(screen.getByPlaceholderText('@username'), {
+      target: { value: `@${username}` },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Extract Captions' }));
+
+    await waitFor(() => {
+      expect(latestOptions).toBeTruthy();
+    });
+
+    act(() => {
+      latestOptions?.onMessage?.({
+        data: JSON.stringify({
+          event: 'all_complete',
+          username,
+          csv: '/tmp/captions.csv',
+          results: [
+            {
+              index: 0,
+              video_id: '1',
+              video_url: `https://tiktok.com/@${username}/video/1`,
+              caption: 'caption text',
+            },
+          ],
+        }),
+      } as MessageEvent);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Download CSV' })).toBeTruthy();
+    });
+  }
+
+  it('downloads header CSV with x-api-key on 200 and notifies on 401 without downloading', async () => {
+    vi.stubEnv('VITE_APP_API_KEY', 'captions-api-key');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('video_id,caption\n1,caption text', {
+          status: 200,
+          headers: { 'Content-Type': 'text/csv' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: 'Invalid or missing API key' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { createObjectURL, revokeObjectURL } = mockObjectUrls('blob:captions-csv');
+    const clicked: Array<{ href: string; download: string }> = [];
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({ href: this.href, download: this.download });
+    });
+
+    await completeScrape('artist1');
+
+    const downloadBtn = screen.getByRole('button', { name: 'Download CSV' });
+    fireEvent.click(downloadBtn);
+
+    await waitFor(() => {
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/captions/export/artist1?project=quick-test');
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('x-api-key')).toBe('captions-api-key');
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(Object.prototype.toString.call((createObjectURL.mock.calls as unknown[][])[0][0])).toBe('[object Blob]');
+    expect(clicked).toEqual([{ href: 'blob:captions-csv', download: 'artist1_captions.csv' }]);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:captions-csv');
+
+    // Second click returns 401: error notification and no download
+    fireEvent.click(downloadBtn);
+
+    await waitFor(() => {
+      const errors = useWorkflowStore.getState().notifications.filter((n) => n.type === 'error');
+      expect(errors).toHaveLength(1);
+      expect(errors[0].message).toBe('Invalid or missing API key');
+    });
+    expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('x-api-key')).toBe('captions-api-key');
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('exports CSV from the table toolbar with x-api-key on 200 and notifies on 401', async () => {
+    vi.stubEnv('VITE_APP_API_KEY', 'captions-api-key');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('video_id,caption\n1,caption text', {
+          status: 200,
+          headers: { 'Content-Type': 'text/csv' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: 'Invalid or missing API key' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const { createObjectURL, revokeObjectURL } = mockObjectUrls('blob:export-csv');
+    const clicked: Array<{ href: string; download: string }> = [];
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({ href: this.href, download: this.download });
+    });
+
+    await completeScrape('artist1');
+
+    fireEvent.click(screen.getByRole('button', { name: /Table/i }));
+    const exportBtn = await screen.findByRole('button', { name: 'Export CSV' });
+    fireEvent.click(exportBtn);
+
+    await waitFor(() => {
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/captions/export/artist1?project=quick-test');
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('x-api-key')).toBe('captions-api-key');
+    expect(clicked).toEqual([{ href: 'blob:export-csv', download: 'artist1_captions.csv' }]);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:export-csv');
+
+    fireEvent.click(exportBtn);
+
+    await waitFor(() => {
+      const errors = useWorkflowStore.getState().notifications.filter((n) => n.type === 'error');
+      expect(errors).toHaveLength(1);
+      expect(errors[0].message).toBe('Invalid or missing API key');
+    });
+    expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('x-api-key')).toBe('captions-api-key');
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('downloads per-batch history CSV with x-api-key on 200 and notifies on 401', async () => {
+    vi.stubEnv('VITE_APP_API_KEY', 'captions-api-key');
+    let exportCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      void init;
+      const url = String(input);
+      if (url.includes('/api/captions/history')) {
+        return new Response(
+          JSON.stringify({
+            batches: [
+              {
+                username: 'saved_creator',
+                caption_count: 2,
+                modified_at: 1700000000,
+                sample: ['first caption'],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/captions/export/saved_creator')) {
+        exportCalls += 1;
+        if (exportCalls === 1) {
+          return new Response('video_id,caption\n1,first caption', {
+            status: 200,
+            headers: { 'Content-Type': 'text/csv' },
+          });
+        }
+        return new Response(JSON.stringify({ detail: 'Invalid or missing API key' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { createObjectURL, revokeObjectURL } = mockObjectUrls('blob:history-csv');
+    const clicked: Array<{ href: string; download: string }> = [];
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({ href: this.href, download: this.download });
+    });
+
+    useWorkflowStore.setState({ activeProjectName: 'quick-test' });
+    render(
+      <MemoryRouter>
+        <CaptionsPage />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Caption History/i }));
+    const csvBtn = await screen.findByRole('button', { name: 'CSV' });
+    fireEvent.click(csvBtn);
+
+    await waitFor(() => {
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+    });
+
+    const firstExport = fetchMock.mock.calls.find(([u]) => String(u).includes('/api/captions/export/saved_creator'));
+    expect(firstExport).toBeTruthy();
+    expect(new Headers(firstExport?.[1]?.headers).get('x-api-key')).toBe('captions-api-key');
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(clicked).toEqual([{ href: 'blob:history-csv', download: 'saved_creator_captions.csv' }]);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:history-csv');
+
+    fireEvent.click(csvBtn);
+
+    await waitFor(() => {
+      const errors = useWorkflowStore.getState().notifications.filter((n) => n.type === 'error');
+      expect(errors).toHaveLength(1);
+      expect(errors[0].message).toBe('Invalid or missing API key');
+    });
+    const exportRequests = fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/captions/export/saved_creator'));
+    expect(exportRequests).toHaveLength(2);
+    expect(new Headers(exportRequests[1][1]?.headers).get('x-api-key')).toBe('captions-api-key');
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
   });
 });

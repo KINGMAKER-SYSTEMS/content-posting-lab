@@ -101,3 +101,96 @@ describe('wsUrl', () => {
     expect(wsUrl('/api/recreate/ws/job')).toBe('wss://lab.example/api/recreate/ws/job');
   });
 });
+
+describe('downloadApiFile', () => {
+  const origCreateObjectURL = URL.createObjectURL;
+  const origRevokeObjectURL = URL.revokeObjectURL;
+
+  function mockObjectUrls(href = 'blob:mock-download') {
+    const createObjectURL = vi.fn(() => href);
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: createObjectURL });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: revokeObjectURL });
+    return { createObjectURL, revokeObjectURL };
+  }
+
+  afterEach(() => {
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: origCreateObjectURL });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: origRevokeObjectURL });
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('sends x-api-key, downloads the blob via an object URL, and revokes it on 200', async () => {
+    vi.stubEnv('VITE_API_URL', 'https://lab.example/');
+    const { downloadApiFile } = await loadApi('k-download');
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response('video_id,caption\n1,hello', {
+        status: 200,
+        headers: { 'Content-Type': 'text/csv' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { createObjectURL, revokeObjectURL } = mockObjectUrls('blob:mock-csv');
+    const clicked: Array<{ href: string; download: string; connected: boolean }> = [];
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({ href: this.href, download: this.download, connected: this.isConnected });
+    });
+
+    await downloadApiFile('/api/captions/export/artist1?project=p1', 'artist1_captions.csv');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, sent] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://lab.example/api/captions/export/artist1?project=p1');
+    expect(new Headers(sent.headers).get('x-api-key')).toBe('k-download');
+
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    const downloadedBlob = (createObjectURL.mock.calls as unknown[][])[0][0] as Blob;
+    expect(Object.prototype.toString.call(downloadedBlob)).toBe('[object Blob]');
+    expect(await downloadedBlob.text()).toBe('video_id,caption\n1,hello');
+
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(clicked).toEqual([{ href: 'blob:mock-csv', download: 'artist1_captions.csv', connected: true }]);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-csv');
+    expect(document.querySelector('a[href="blob:mock-csv"]')).toBeNull();
+  });
+
+  it('throws the server error text and triggers no download on 401', async () => {
+    const { downloadApiFile } = await loadApi('k-download');
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ detail: 'Invalid or missing API key' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { createObjectURL, revokeObjectURL } = mockObjectUrls('blob:unused');
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    await expect(downloadApiFile('/api/burn/zip/b1?project=p1', 'burned_b1.zip')).rejects.toThrow(
+      'Invalid or missing API key',
+    );
+
+    const [, sent] = fetchMock.mock.calls[0];
+    expect(new Headers(sent.headers).get('x-api-key')).toBe('k-download');
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    expect(clickSpy).not.toHaveBeenCalled();
+  });
+
+  it('surfaces plain-text error responses and triggers no download', async () => {
+    const { downloadApiFile } = await loadApi('k-download');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('Archive missing', { status: 404 })));
+
+    const { createObjectURL } = mockObjectUrls('blob:unused');
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    await expect(downloadApiFile('/api/burn/zip/missing?project=p1', 'burned_missing.zip')).rejects.toThrow(
+      'Archive missing',
+    );
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(clickSpy).not.toHaveBeenCalled();
+  });
+});

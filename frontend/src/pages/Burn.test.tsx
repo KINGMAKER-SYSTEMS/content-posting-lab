@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BurnPage } from './Burn';
 import { useWorkflowStore } from '../stores/workflowStore';
 
@@ -106,9 +106,24 @@ beforeEach(() => {
   });
 });
 
+const origCreateObjectURL = URL.createObjectURL;
+const origRevokeObjectURL = URL.revokeObjectURL;
+
+function mockObjectUrls(href = 'blob:burn-zip') {
+  const createObjectURL = vi.fn(() => href);
+  const revokeObjectURL = vi.fn();
+  Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: createObjectURL });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: revokeObjectURL });
+  return { createObjectURL, revokeObjectURL };
+}
+
 afterEach(() => {
   cleanup();
+  Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: origCreateObjectURL });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: origRevokeObjectURL });
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 describe('BurnPage', () => {
@@ -162,5 +177,94 @@ describe('BurnPage', () => {
       expect(screen.getByText('Saturation')).toBeTruthy();
       expect(screen.getByText('Temperature')).toBeTruthy();
     });
+  });
+
+  it('downloads batch ZIP with x-api-key header on 200', async () => {
+    vi.stubEnv('VITE_APP_API_KEY', 'burn-api-key');
+    const zipBytes = new Uint8Array([80, 75, 3, 4]);
+    const customFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      void init;
+      const url = String(input);
+      if (url.includes('/api/burn/batches')) {
+        return jsonResponse({
+          batches: [{ id: 'batch-42', label: 'Morning Batch', count: 3, created: 1700000000 }],
+        });
+      }
+      if (url.includes('/api/burn/zip/batch-42')) {
+        return new Response(zipBytes, {
+          status: 200,
+          headers: { 'Content-Type': 'application/zip' },
+        });
+      }
+      return fetchMock(input);
+    });
+    vi.stubGlobal('fetch', customFetch);
+
+    const { createObjectURL, revokeObjectURL } = mockObjectUrls('blob:burn-zip');
+    const clicked: Array<{ href: string; download: string }> = [];
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({ href: this.href, download: this.download });
+    });
+
+    useWorkflowStore.setState({ activeProjectName: 'quick-test' });
+    render(<BurnPage />);
+
+    const zipBtn = await screen.findByRole('button', { name: 'ZIP' });
+    fireEvent.click(zipBtn);
+
+    await waitFor(() => {
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+    });
+
+    const zipCall = customFetch.mock.calls.find(([u]) => String(u).includes('/api/burn/zip/batch-42'));
+    expect(zipCall).toBeTruthy();
+    expect(new Headers(zipCall?.[1]?.headers).get('x-api-key')).toBe('burn-api-key');
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(Object.prototype.toString.call((createObjectURL.mock.calls as unknown[][])[0][0])).toBe('[object Blob]');
+    expect(clicked).toEqual([{ href: 'blob:burn-zip', download: 'burned_batch-42.zip' }]);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:burn-zip');
+    expect(useWorkflowStore.getState().notifications.some((n) => n.type === 'error')).toBe(false);
+  });
+
+  it('shows an error notification and skips download when batch ZIP returns 401', async () => {
+    vi.stubEnv('VITE_APP_API_KEY', 'burn-api-key');
+    const customFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      void init;
+      const url = String(input);
+      if (url.includes('/api/burn/batches')) {
+        return jsonResponse({
+          batches: [{ id: 'batch-42', label: 'Morning Batch', count: 3, created: 1700000000 }],
+        });
+      }
+      if (url.includes('/api/burn/zip/batch-42')) {
+        return new Response(JSON.stringify({ detail: 'Invalid or missing API key' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return fetchMock(input);
+    });
+    vi.stubGlobal('fetch', customFetch);
+
+    const { createObjectURL } = mockObjectUrls('blob:unused');
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    useWorkflowStore.setState({ activeProjectName: 'quick-test' });
+    render(<BurnPage />);
+
+    const zipBtn = await screen.findByRole('button', { name: 'ZIP' });
+    fireEvent.click(zipBtn);
+
+    await waitFor(() => {
+      const errors = useWorkflowStore.getState().notifications.filter((n) => n.type === 'error');
+      expect(errors).toHaveLength(1);
+      expect(errors[0].message).toBe('Invalid or missing API key');
+    });
+
+    const zipCall = customFetch.mock.calls.find(([u]) => String(u).includes('/api/burn/zip/batch-42'));
+    expect(zipCall).toBeTruthy();
+    expect(new Headers(zipCall?.[1]?.headers).get('x-api-key')).toBe('burn-api-key');
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(clickSpy).not.toHaveBeenCalled();
   });
 });

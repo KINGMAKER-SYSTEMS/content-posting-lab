@@ -7,7 +7,7 @@ import {
   WarningIcon,
   ArrowRightIcon,
 } from '@phosphor-icons/react';
-import { apiUrl, wsUrl, fetchApiResponse } from '../lib/api';
+import { wsUrl, fetchApiResponse, downloadApiFile } from '../lib/api';
 import { EmptyState, ProgressBar } from '../components';
 import { useWebSocket, type WebSocketStatus } from '../hooks/useWebSocket';
 import { useWorkflowStore } from '../stores/workflowStore';
@@ -79,7 +79,7 @@ export function CaptionsPage() {
   const [results, setResults] = useState<CaptionResult[]>([]);
   const [isScraping, setIsScraping] = useState(false);
   const [hasStarted, setHasStarted] = useState(false);
-  const [csvUrl, setCsvUrl] = useState<string | null>(null);
+  const [csvExport, setCsvExport] = useState<{ path: string; filename: string } | null>(null);
   const [lastUsername, setLastUsername] = useState<string | null>(null);
   const [statusText, setStatusText] = useState('Idle');
   const [showStatusSpinner, setShowStatusSpinner] = useState(false);
@@ -255,7 +255,10 @@ export function CaptionsPage() {
         setLogs((prev) => [...prev, `[done] Completed ${data.results.length} results`]);
         setResults(data.results || []);
         if (activeProjectName && data.username) {
-          setCsvUrl(apiUrl(`/api/captions/export/${encodeURIComponent(data.username)}?project=${encodeURIComponent(activeProjectName)}`));
+          setCsvExport({
+            path: `/api/captions/export/${encodeURIComponent(data.username)}?project=${encodeURIComponent(activeProjectName)}`,
+            filename: `${data.username}_captions.csv`,
+          });
           addScrapedCaption(data.username);
           incrementBurnReadyCount(data.results.length > 0 ? 1 : 0);
           addNotification('success', `${data.results.length} captions scraped from @${data.username}`);
@@ -324,7 +327,7 @@ export function CaptionsPage() {
     setActiveTab('grid');
     setLogs([]);
     setResults([]);
-    setCsvUrl(null);
+    setCsvExport(null);
     setLastUsername(null);
     setStatusText('Connecting...');
     setShowStatusSpinner(true);
@@ -366,9 +369,20 @@ export function CaptionsPage() {
     }
   };
 
+  const downloadCsvFile = async (path: string, filename: string) => {
+    try {
+      await downloadApiFile(path, filename);
+    } catch (e) {
+      addNotification('error', e instanceof Error ? e.message : 'Failed to download CSV');
+    }
+  };
+
   const exportCsv = () => {
     if (lastUsername && activeProjectName) {
-      window.open(apiUrl(`/api/captions/export/${encodeURIComponent(lastUsername)}?project=${encodeURIComponent(activeProjectName)}`), '_blank');
+      void downloadCsvFile(
+        `/api/captions/export/${encodeURIComponent(lastUsername)}?project=${encodeURIComponent(activeProjectName)}`,
+        `${lastUsername}_captions.csv`,
+      );
       return;
     }
     const csvRows = ['video_id,video_url,caption,error'];
@@ -503,9 +517,12 @@ export function CaptionsPage() {
                   Use in Burn <ArrowRightIcon size={14} weight="bold" className="inline ml-1" />
                 </Button>
               ) : null}
-              {csvUrl ? (
-                <Button asChild variant="outline">
-                  <a href={csvUrl} download>Download CSV</a>
+              {csvExport ? (
+                <Button
+                  variant="outline"
+                  onClick={() => void downloadCsvFile(csvExport.path, csvExport.filename)}
+                >
+                  Download CSV
                 </Button>
               ) : null}
             </div>
@@ -766,6 +783,17 @@ function CaptionHistory({
     }
   };
 
+  const handleDownloadBatchCsv = async (username: string) => {
+    try {
+      await downloadApiFile(
+        `/api/captions/export/${encodeURIComponent(username)}?project=${encodeURIComponent(projectName)}`,
+        `${username}_captions.csv`,
+      );
+    } catch (e) {
+      onNotification('error', e instanceof Error ? e.message : 'Failed to download CSV');
+    }
+  };
+
   return (
     <div className="mt-6 border-t-2 border-border pt-4">
       <button
@@ -844,13 +872,13 @@ function CaptionHistory({
                   >
                     Rename
                   </button>
-                  <a
-                    href={apiUrl(`/api/captions/export/${encodeURIComponent(batch.username)}?project=${encodeURIComponent(projectName)}`)}
-                    download
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadBatchCsv(batch.username)}
                     className="text-[10px] font-bold text-muted-foreground hover:text-foreground"
                   >
                     CSV
-                  </a>
+                  </button>
                 </div>
               </div>
             ))

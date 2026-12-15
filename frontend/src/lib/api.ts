@@ -6,12 +6,18 @@
  * so the Vite proxy or same-origin server handles them.
  */
 
-const BASE = import.meta.env.VITE_API_URL?.replace(/\/+$/, '') ?? '';
-const API_KEY = import.meta.env.VITE_APP_API_KEY ?? '';
+function getApiBase(): string {
+  return import.meta.env.VITE_API_URL?.replace(/\/+$/, '') ?? '';
+}
+
+function getApiKey(): string {
+  return import.meta.env.VITE_APP_API_KEY ?? '';
+}
 
 /** Prefix an API path (e.g. `/api/video/providers`) with the backend URL. */
 export function apiUrl(path: string): string {
-  return BASE ? `${BASE}${path}` : path;
+  const base = getApiBase();
+  return base ? `${base}${path}` : path;
 }
 
 /**
@@ -21,14 +27,16 @@ export function apiUrl(path: string): string {
  * Local dev:  derives from window.location as before.
  */
 export function wsUrl(path: string): string {
+  const base = getApiBase();
+  const apiKey = getApiKey();
   const authenticated = (url: string): string => {
-    if (!API_KEY) return url;
+    if (!apiKey) return url;
     const parsed = new URL(url);
-    parsed.searchParams.set('api_key', API_KEY);
+    parsed.searchParams.set('api_key', apiKey);
     return parsed.toString();
   };
-  if (BASE) {
-    const ws = BASE.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
+  if (base) {
+    const ws = base.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
     return authenticated(`${ws}${path}`);
   }
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -37,7 +45,8 @@ export function wsUrl(path: string): string {
 
 /** Prefix a static-file path (e.g. `/projects/...`, `/fonts/...`) with the backend URL. */
 export function staticUrl(path: string): string {
-  return BASE ? `${BASE}${path}` : path;
+  const base = getApiBase();
+  return base ? `${base}${path}` : path;
 }
 
 /**
@@ -45,8 +54,9 @@ export function staticUrl(path: string): string {
  * callers that use fetch() directly instead of fetchApi.
  */
 export function withApiKey(init?: RequestInit): RequestInit {
+  const apiKey = getApiKey();
   const headers = new Headers(init?.headers);
-  if (API_KEY && !headers.has('x-api-key')) headers.set('x-api-key', API_KEY);
+  if (apiKey && !headers.has('x-api-key')) headers.set('x-api-key', apiKey);
   return { ...init, headers };
 }
 
@@ -96,4 +106,51 @@ export async function postApi<T = unknown>(
     body: JSON.stringify(body),
     ...init,
   });
+}
+
+/**
+ * Download an authenticated API file response as a browser file save.
+ *
+ * - Fetches via fetchApiResponse() so the API key header is attached
+ * - Throws an Error with extracted server error text on non-2xx responses
+ * - Turns the response body into a Blob, triggers an object-URL anchor click,
+ *   and revokes the object URL afterwards
+ */
+export async function downloadApiFile(
+  path: string,
+  filename: string,
+  init?: RequestInit,
+): Promise<void> {
+  const res = await fetchApiResponse(path, init);
+  if (!res.ok) {
+    let msg = `Download failed (${res.status})`;
+    try {
+      const text = (await res.text()).trim();
+      if (text) {
+        try {
+          const body = JSON.parse(text) as { error?: unknown; detail?: unknown; message?: unknown };
+          const extracted = body.error ?? body.detail ?? body.message;
+          msg = typeof extracted === 'string' && extracted.trim() ? extracted.trim() : text;
+        } catch {
+          msg = text;
+        }
+      }
+    } catch {
+      // response body unreadable
+    }
+    throw new Error(msg);
+  }
+
+  const blob = await res.blob();
+  const href = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = filename;
+  try {
+    document.body.appendChild(a);
+    a.click();
+  } finally {
+    a.remove();
+    URL.revokeObjectURL(href);
+  }
 }
