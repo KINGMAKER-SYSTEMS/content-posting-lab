@@ -1,5 +1,11 @@
 """The Telegram client is a send-only session with no background worker."""
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from aiogram.utils.token import TokenValidationError
+
 import telegram_bot
 
 
@@ -51,4 +57,29 @@ async def test_sound_library_sync_has_independent_lifecycle(monkeypatch):
     await started.wait()
     await sound_sync.stop_sound_sync(task)
     assert stopped.is_set()
+    assert telegram_bot.get_bot() is None
+
+
+async def test_invalid_replacement_keeps_active_session(monkeypatch):
+    old_bot = SimpleNamespace(session=SimpleNamespace(close=AsyncMock()))
+    monkeypatch.setattr(telegram_bot, "_bot", old_bot)
+
+    # Use the real aiogram constructor: token validation requires no network.
+    with pytest.raises(TokenValidationError):
+        await telegram_bot.start_bot("bad")
+
+    assert telegram_bot.get_bot() is old_bot
+    old_bot.session.close.assert_not_awaited()
+
+
+async def test_failed_session_close_disposes_unused_replacement(monkeypatch):
+    replacement = SimpleNamespace(session=SimpleNamespace(close=AsyncMock()))
+    monkeypatch.setattr(telegram_bot, "Bot", lambda token: replacement)
+    old_bot = SimpleNamespace(session=SimpleNamespace(close=AsyncMock(side_effect=RuntimeError)))
+    monkeypatch.setattr(telegram_bot, "_bot", old_bot)
+
+    with pytest.raises(RuntimeError):
+        await telegram_bot.start_bot("replacement-token")
+
+    replacement.session.close.assert_awaited_once()
     assert telegram_bot.get_bot() is None
