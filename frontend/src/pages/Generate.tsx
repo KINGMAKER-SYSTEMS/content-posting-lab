@@ -185,7 +185,13 @@ function dataUriToFile(dataUri: string, filename: string): File {
   return new File([arr], filename, { type: mime });
 }
 
-const activePolls = new Set<string>();
+interface ActivePoll {
+  timerId: ReturnType<typeof setTimeout> | null;
+  controller: AbortController | null;
+  cancelled: boolean;
+}
+
+const activePolls = new Map<string, ActivePoll>();
 const POLL_TIMEOUT_MS = 15 * 60 * 1000;
 
 interface PollStatus {
@@ -211,19 +217,44 @@ export function getPollStatus(jobId: string): PollStatus | undefined {
   return pollStatus.get(jobId);
 }
 
+function stopAllPolling() {
+  for (const poll of activePolls.values()) {
+    poll.cancelled = true;
+    if (poll.timerId !== null) {
+      clearTimeout(poll.timerId);
+      poll.timerId = null;
+    }
+    if (poll.controller !== null) {
+      poll.controller.abort();
+      poll.controller = null;
+    }
+  }
+  activePolls.clear();
+  if (pollStatus.size > 0) {
+    pollStatus.clear();
+    notifyPollListeners();
+  }
+}
+
 function startPolling(
   jobId: string,
   onUpdate: (job: Job) => void,
   onComplete: (job: Job) => void,
 ) {
   if (activePolls.has(jobId)) return;
-  activePolls.add(jobId);
+  const poll: ActivePoll = { timerId: null, controller: null, cancelled: false };
+  activePolls.set(jobId, poll);
   const startedAt = Date.now();
   pollStatus.set(jobId, { startedAt, lastTickAt: startedAt, reconnecting: false });
   notifyPollListeners();
   let consecutiveErrors = 0;
 
+  const isStale = () => poll.cancelled || activePolls.get(jobId) !== poll;
+
   const tick = async () => {
+    poll.timerId = null;
+    if (isStale()) return;
+
     if (Date.now() - startedAt > POLL_TIMEOUT_MS) {
       activePolls.delete(jobId);
       pollStatus.delete(jobId);
@@ -238,10 +269,18 @@ function startPolling(
       return;
     }
 
+    const controller = new AbortController();
+    poll.controller = controller;
+
     try {
-      const res = await fetchApiResponse(`/api/video/jobs/${jobId}`);
+      const res = await fetchApiResponse(`/api/video/jobs/${jobId}`, {
+        signal: controller.signal,
+      });
+      if (isStale()) return;
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const job: Job = await res.json();
+      if (isStale()) return;
+      poll.controller = null;
       consecutiveErrors = 0;
       const prev = pollStatus.get(jobId);
       if (prev) {
@@ -249,10 +288,11 @@ function startPolling(
         notifyPollListeners();
       }
       onUpdate(job);
+      if (isStale()) return;
 
       const allDone = job.videos.every(isTerminal);
       if (!allDone) {
-        setTimeout(tick, 2000);
+        poll.timerId = setTimeout(tick, 2000);
       } else {
         activePolls.delete(jobId);
         pollStatus.delete(jobId);
@@ -260,6 +300,8 @@ function startPolling(
         onComplete(job);
       }
     } catch {
+      poll.controller = null;
+      if (isStale()) return;
       consecutiveErrors++;
       const prev = pollStatus.get(jobId);
       if (prev) {
@@ -279,7 +321,7 @@ function startPolling(
         });
         return;
       }
-      setTimeout(tick, 3000);
+      poll.timerId = setTimeout(tick, 3000);
     }
   };
   tick();
@@ -474,18 +516,27 @@ export function GeneratePage() {
 
   // Recover jobs from backend on mount / project change
   useEffect(() => {
-    if (!activeProjectName) return;
+    stopAllPolling();
+    if (!activeProjectName) {
+      return () => {
+        stopAllPolling();
+      };
+    }
     let cancelled = false;
+    const controller = new AbortController();
 
     // Clear old project's jobs and stop all active polls
     clearGenerateJobs();
-    activePolls.clear();
 
     const recover = async () => {
       try {
-        const res = await fetchApiResponse(`/api/video/jobs?project=${encodeURIComponent(activeProjectName)}`);
+        const res = await fetchApiResponse(
+          `/api/video/jobs?project=${encodeURIComponent(activeProjectName)}`,
+          { signal: controller.signal },
+        );
         if (!res.ok || cancelled) return;
         const serverJobs: Job[] = await res.json();
+        if (cancelled) return;
 
         for (const job of serverJobs) {
           setGenerateJob(job);
@@ -500,7 +551,11 @@ export function GeneratePage() {
     };
     recover();
 
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      controller.abort();
+      stopAllPolling();
+    };
   }, [activeProjectName, setGenerateJob, clearGenerateJobs, stableOnUpdate, stableOnComplete]);
 
   useEffect(() => {
