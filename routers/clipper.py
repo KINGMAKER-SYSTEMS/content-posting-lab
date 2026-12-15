@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from project_manager import PROJECTS_DIR, sanitize_project_name
 import services.r2 as r2
+from services.ws_auth import ws_authorized
 from services.fsutil import is_within, safe_rmtree, safe_unlink
 from services.json_store import atomic_load, atomic_save
 from services.video_urls import validate_video_url
@@ -1671,6 +1672,9 @@ def _ws_job_id_ok(project: str, job_id: str) -> bool:
 
 @router.websocket("/ws/{job_id}")
 async def websocket_clipper(ws: WebSocket, job_id: str):
+    if not ws_authorized(ws):
+        await ws.close(code=1008)
+        return
     await ws.accept()
     log.info("WS connected: %s", job_id[:8])
     _ws_clients.setdefault(job_id, []).append(ws)
@@ -1678,7 +1682,9 @@ async def websocket_clipper(ws: WebSocket, job_id: str):
         while True:
             raw = await ws.receive_text()
             msg = json.loads(raw)
-            if msg.get("action") == "start":
+            if msg.get("action") == "ping":
+                await ws.send_text(json.dumps({"event": "pong"}))
+            elif msg.get("action") == "start":
                 try:
                     video_url = validate_video_url(msg.get("video_url"))
                 except ValueError as exc:

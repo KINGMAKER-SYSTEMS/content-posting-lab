@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSock
 from pydantic import BaseModel
 
 from project_manager import get_project_recreate_dir
+from services.ws_auth import ws_authorized
 from services.fsutil import safe_rmtree
 from services.generation_recovery import runner_lock
 from services.video_urls import validate_video_url
@@ -455,6 +456,9 @@ async def generate_prompt(request: Request, req: GeneratePromptRequest):
 @router.websocket("/ws/{job_id}")
 async def websocket_recreate(ws: WebSocket, job_id: str):
     """WebSocket endpoint for real-time recreate pipeline progress."""
+    if not ws_authorized(ws):
+        await ws.close(code=1008)
+        return
     await ws.accept()
     try:
         _safe_recreate_job_dir("quick-test", job_id)
