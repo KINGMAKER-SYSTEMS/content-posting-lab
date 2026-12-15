@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { RecreatePage } from './Recreate';
 import { useWorkflowStore } from '../stores/workflowStore';
 import type { WebSocketStatus } from '../hooks/useWebSocket';
@@ -196,5 +196,51 @@ describe('RecreatePage saved job integrity', () => {
       expect.objectContaining({ method: 'DELETE' }),
     ));
     expect(screen.getByRole('button', { name: /partial-/i })).toBeTruthy();
+  });
+
+  it('Send to Generate primes the prefill and navigates to /create', async () => {
+    useWorkflowStore.setState({ activeProjectName: 'quick-test', generatePrefill: null });
+    wsState.status = 'connected';
+    global.fetch = vi.fn().mockImplementation((url: string) => {
+      if (String(url).includes('/api/recreate/generate-prompt')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ prompt: 'A recreated prompt' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ jobs: [] }) });
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/create/recreate']}>
+        <Routes>
+          <Route path="/create" element={<div>create landing</div>} />
+          <Route path="/generate" element={<div>generate landing</div>} />
+          <Route path="/create/recreate" element={<RecreatePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.change(screen.getByPlaceholderText('https://www.tiktok.com/@user/video/...'), {
+      target: { value: 'https://www.tiktok.com/@artist/video/123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Extract & Clean/i }));
+    await waitFor(() => expect(latestOptions).toBeTruthy());
+
+    const frame = 'data:image/png;base64,dGVzdA==';
+    act(() => {
+      latestOptions?.onMessage?.({
+        data: JSON.stringify({ event: 'frames_ready', text: 'ok', first_frame: frame, last_frame: frame }),
+      } as MessageEvent);
+    });
+    act(() => {
+      latestOptions?.onMessage?.({
+        data: JSON.stringify({ event: 'complete', text: 'done', first_clean: frame, last_clean: frame }),
+      } as MessageEvent);
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: /Generate Prompt/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Send to Generate/i }));
+
+    expect(await screen.findByText('create landing')).toBeTruthy();
+    expect(screen.queryByText('generate landing')).toBeNull();
+    expect(useWorkflowStore.getState().generatePrefill?.provider).toBe('wan-i2v-fast');
   });
 });

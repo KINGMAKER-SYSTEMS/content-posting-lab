@@ -678,7 +678,7 @@ export function RecreatePage() {
                               provider: 'wan-i2v-fast',
                               aspectRatio: '9:16',
                             });
-                            navigate('/generate');
+                            navigate('/create');
                           }}
                         >
                           Send to Generate <ArrowRightIcon size={14} weight="bold" className="inline ml-1" />
