@@ -21,12 +21,18 @@ export function apiUrl(path: string): string {
  * Local dev:  derives from window.location as before.
  */
 export function wsUrl(path: string): string {
+  const authenticated = (url: string): string => {
+    if (!API_KEY) return url;
+    const parsed = new URL(url);
+    parsed.searchParams.set('api_key', API_KEY);
+    return parsed.toString();
+  };
   if (BASE) {
     const ws = BASE.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
-    return `${ws}${path}`;
+    return authenticated(`${ws}${path}`);
   }
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${window.location.host}${path}`;
+  return authenticated(`${protocol}//${window.location.host}${path}`);
 }
 
 /** Prefix a static-file path (e.g. `/projects/...`, `/fonts/...`) with the backend URL. */
