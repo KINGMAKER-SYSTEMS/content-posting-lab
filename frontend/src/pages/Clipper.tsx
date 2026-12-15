@@ -16,7 +16,14 @@ function fmtTime(s: number): string {
 
 // ── Types ────────────────────────────────────────────────────────────
 
+let stagedFileSeq = 0;
+function createStagedFileId(path?: string): string {
+  stagedFileSeq += 1;
+  return `${path || 'staged'}#${Date.now()}-${stagedFileSeq}`;
+}
+
 interface StagedFile {
+  id: string;
   index: number;
   original_name: string;
   path: string;
@@ -267,7 +274,7 @@ function ConfigurePanel({ stagedFiles, clipLength, setClipLength, onProcess, onB
   const breakdown = stagedFiles.map((f) => {
     const trimmed = f.trimEnd - f.trimStart;
     const clips = Math.max(1, Math.floor(trimmed / clipLength));
-    return { name: f.original_name, trimmed, clips };
+    return { id: f.id, name: f.original_name, trimmed, clips };
   });
   const totalTime = breakdown.reduce((a, b) => a + b.trimmed, 0);
   const totalClips = breakdown.reduce((a, b) => a + b.clips, 0);
@@ -309,8 +316,8 @@ function ConfigurePanel({ stagedFiles, clipLength, setClipLength, onProcess, onB
             </tr>
           </thead>
           <tbody>
-            {breakdown.map((row, i) => (
-              <tr key={i} className="border-b border-border last:border-0">
+            {breakdown.map((row) => (
+              <tr key={row.id} className="border-b border-border last:border-0">
                 <td className="px-3 py-2 text-foreground truncate max-w-[200px]">{row.name}</td>
                 <td className="px-3 py-2 text-right text-muted-foreground">{fmtTime(row.trimmed)}</td>
                 <td className="px-3 py-2 text-right font-bold text-foreground">{row.clips}</td>
@@ -355,7 +362,24 @@ export function ClipperPage() {
     restored.current = true;
     try {
       const raw = localStorage.getItem(storageKey);
-      if (raw) return JSON.parse(raw) as { stagedFiles: StagedFile[]; batchId: string | null; stage: ClipperStage; clipLength: number };
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          stagedFiles?: Array<Omit<StagedFile, 'id'> & { id?: string }>;
+          batchId: string | null;
+          stage: ClipperStage;
+          clipLength: number;
+        };
+        const seenIds = new Set<string>();
+        const normalizedFiles: StagedFile[] = (parsed.stagedFiles ?? []).map((f) => {
+          let id = f.id || f.path || createStagedFileId();
+          while (seenIds.has(id)) {
+            id = createStagedFileId(f.path);
+          }
+          seenIds.add(id);
+          return { ...f, id };
+        });
+        return { ...parsed, stagedFiles: normalizedFiles };
+      }
     } catch { /* ignore */ }
     return null;
   })();
@@ -374,7 +398,7 @@ export function ClipperPage() {
   // Staging
   const [stagedFiles, setStagedFiles] = useState<StagedFile[]>(initial?.stagedFiles ?? []);
   const [batchId, setBatchId] = useState<string | null>(initial?.batchId ?? null);
-  const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
 
   // Configure
   const [clipLength, setClipLength] = useState(initial?.clipLength ?? 7);
@@ -568,6 +592,7 @@ export function ClipperPage() {
 
       const staged: StagedFile[] = complete.files.map((f) => ({
         ...f,
+        id: createStagedFileId(f.path),
         thumbUrl: f.thumb_url,
         trimStart: 0,
         trimEnd: f.duration,
@@ -581,7 +606,7 @@ export function ClipperPage() {
       setBatchId(complete.batch_id);
       setStagedFiles((prev) => [...prev, ...staged]);
       if (stage === 'ingest' || stage === 'trim') setStage('trim');
-      setExpandedIndex(staged[0].index);
+      setExpandedKey(staged[0].id);
     } catch (e) {
       addNotification('error', e instanceof Error ? e.message : 'Upload failed');
     } finally {
@@ -643,7 +668,13 @@ export function ClipperPage() {
           xhr.send(file);
         });
         batch = resp.batch_id;
-        staged.push({ ...resp.file, thumbUrl: resp.file.thumb_url, trimStart: 0, trimEnd: resp.file.duration });
+        staged.push({
+          ...resp.file,
+          id: createStagedFileId(resp.file.path),
+          thumbUrl: resp.file.thumb_url,
+          trimStart: 0,
+          trimEnd: resp.file.duration,
+        });
       } catch (e) {
         addNotification('error', `${file.name}: ${e instanceof Error ? e.message : String(e)}`);
       } finally {
@@ -656,7 +687,7 @@ export function ClipperPage() {
     setBatchId(batch!);
     setStagedFiles((prev) => [...prev, ...staged]);
     if (stage === 'ingest' || stage === 'trim') setStage('trim');
-    setExpandedIndex(staged[0].index);
+    setExpandedKey(staged[0].id);
   };
 
   // ── Download URL handler ─────────────────────────────────────────
@@ -701,13 +732,14 @@ export function ClipperPage() {
 
       setBatchId(data.batch_id);
       const newFiles: StagedFile[] = data.files.map((f) => ({
-        ...f, thumbUrl: f.thumb_url, trimStart: 0, trimEnd: f.duration,
+        ...f,
+        id: createStagedFileId(f.path),
+        thumbUrl: f.thumb_url,
+        trimStart: 0,
+        trimEnd: f.duration,
       }));
-      setStagedFiles((prev) => {
-        const next = [...prev, ...newFiles];
-        return next;
-      });
-      if (newFiles.length > 0) setExpandedIndex(newFiles[0].index);
+      setStagedFiles((prev) => [...prev, ...newFiles]);
+      if (newFiles.length > 0) setExpandedKey(newFiles[0].id);
       setVideoUrl('');
       if (stage === 'ingest' || stage === 'trim') setStage('trim');
     } catch (e) {
@@ -793,25 +825,25 @@ export function ClipperPage() {
     }
   };
 
-  const updateTrim = useCallback((index: number, start: number, end: number) => {
+  const updateTrim = useCallback((id: string, start: number, end: number) => {
     setStagedFiles((prev) => prev.map((f) =>
-      f.index === index ? { ...f, trimStart: start, trimEnd: end } : f
+      f.id === id ? { ...f, trimStart: start, trimEnd: end } : f
     ));
   }, []);
 
-  const removeStagedFile = useCallback((index: number) => {
+  const removeStagedFile = useCallback((id: string) => {
     setStagedFiles((prev) => {
-      const next = prev.filter((f) => f.index !== index);
+      const next = prev.filter((f) => f.id !== id);
       if (next.length === 0) { setBatchId(null); setStage('ingest'); }
       return next;
     });
-    if (expandedIndex === index) setExpandedIndex(null);
-  }, [expandedIndex]);
+    setExpandedKey((prev) => (prev === id ? null : prev));
+  }, []);
 
   const startNewBatch = () => {
     setStagedFiles([]);
     setBatchId(null);
-    setExpandedIndex(null);
+    setExpandedKey(null);
     setResultClips([]);
     setResultJobId(null);
     setStage('ingest');
@@ -828,7 +860,7 @@ export function ClipperPage() {
     setResultJobId(job.job_id);
     setStagedFiles([]);
     setBatchId(null);
-    setExpandedIndex(null);
+    setExpandedKey(null);
     setStage('results');
   };
 
@@ -1092,11 +1124,11 @@ export function ClipperPage() {
 
               <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-4">
                 {stagedFiles.map((file) => {
-                  const isExpanded = expandedIndex === file.index;
+                  const isExpanded = expandedKey === file.id;
                   const trimmed = file.trimStart > 0.05 || file.trimEnd < file.duration - 0.05;
 
                   return (
-                    <div key={file.index}
+                    <div key={file.id}
                       className={`rounded-[var(--border-radius)] overflow-hidden border-2 bg-card transition-all ${
                         isExpanded ? 'border-primary shadow-[4px_4px_0_0_var(--primary)] col-span-1'
                           : trimmed ? 'border-green-700 shadow-[2px_2px_0_0_var(--green-700,#15803d)] hover:translate-x-[1px] hover:translate-y-[1px]'
@@ -1104,7 +1136,7 @@ export function ClipperPage() {
                       }`}>
                       {/* Header */}
                       <div className="flex items-center justify-between px-3 py-2 border-b border-border">
-                        <button type="button" onClick={() => setExpandedIndex(isExpanded ? null : file.index)}
+                        <button type="button" onClick={() => setExpandedKey(isExpanded ? null : file.id)}
                           className="flex-1 text-left text-xs font-bold text-foreground truncate hover:text-primary transition-colors"
                           title={file.original_name}>
                           {file.original_name}
@@ -1112,21 +1144,21 @@ export function ClipperPage() {
                         <div className="flex items-center gap-1.5 ml-2">
                           {trimmed && <Badge variant="success" className="text-[9px] shadow-none px-1.5">trimmed</Badge>}
                           <span className="text-[10px] text-muted-foreground">{fmtTime(file.trimEnd - file.trimStart)}</span>
-                          <button type="button" onClick={(e) => { e.stopPropagation(); removeStagedFile(file.index); }}
+                          <button type="button" onClick={(e) => { e.stopPropagation(); removeStagedFile(file.id); }}
                             className="w-4 h-4 flex items-center justify-center rounded-full text-muted-foreground hover:text-destructive text-[10px]">x</button>
                         </div>
                       </div>
 
                       {isExpanded ? (
                         <div className="p-3">
-                          <TrimTimeline file={file} onChange={(s, e) => updateTrim(file.index, s, e)} />
+                          <TrimTimeline file={file} onChange={(s, e) => updateTrim(file.id, s, e)} />
                           <div className="mt-2 text-[10px] text-muted-foreground text-center">
                             {file.width}x{file.height} &middot; {fmtTime(file.duration)} total
                           </div>
                         </div>
                       ) : (
                         /* Collapsed: thumbnail image (not video!) */
-                        <button type="button" className="block w-full" onClick={() => setExpandedIndex(file.index)}>
+                        <button type="button" className="block w-full" onClick={() => setExpandedKey(file.id)}>
                           <div className="relative aspect-[9/16] bg-muted">
                             <img
                               src={staticUrl(file.thumbUrl)}
