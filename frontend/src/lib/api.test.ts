@@ -81,3 +81,23 @@ describe('fetchApiResponse', () => {
     expect(await result.text()).toBe('unavailable');
   });
 });
+
+describe('wsUrl', () => {
+  it.each(['https://lab.example/', 'http://lab.example', ''])('authenticates sockets with base %s', async (base) => {
+    vi.stubEnv('VITE_API_URL', base);
+    const key = 'secret+&=?/秘密';
+    const { wsUrl } = await loadApi(key);
+    const url = new URL(wsUrl('/api/captions/ws/job?existing=1'));
+    expect(url.searchParams.get('api_key')).toBe(key);
+    expect(url.searchParams.get('existing')).toBe('1');
+    expect(url.pathname).toBe('/api/captions/ws/job');
+    expect(url.protocol).toBe(base.startsWith('https:') ? 'wss:' : window.location.protocol === 'https:' && !base ? 'wss:' : 'ws:');
+    expect(url.host).toBe(base ? 'lab.example' : window.location.host);
+  });
+
+  it('keeps unkeyed URLs unchanged', async () => {
+    vi.stubEnv('VITE_API_URL', 'https://lab.example');
+    const { wsUrl } = await loadApi(undefined);
+    expect(wsUrl('/api/recreate/ws/job')).toBe('wss://lab.example/api/recreate/ws/job');
+  });
+});
