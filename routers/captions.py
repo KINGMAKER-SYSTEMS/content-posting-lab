@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse
 
 from project_manager import get_project_caption_dir
+from services.ws_auth import ws_authorized
 from services.fsutil import is_within
 
 log = logging.getLogger("captions")
@@ -360,6 +361,9 @@ async def _run_pipeline(
 @router.websocket("/ws/{job_id}")
 async def websocket_scrape(ws: WebSocket, job_id: str):
     """WebSocket endpoint for real-time caption scraping progress."""
+    if not ws_authorized(ws):
+        await ws.close(code=1008)
+        return
     await ws.accept()
     log.info("WS connected: %s", job_id[:8])
     _ws_clients.setdefault(job_id, []).append(ws)
