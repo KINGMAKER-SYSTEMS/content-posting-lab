@@ -21,7 +21,7 @@ from routers import telegram as tg_router
 from services import json_store
 from services import telegram as tg
 
-RESERVED = ["_post_render", "control_plane_generated", "control_plane_recipes", "agenticnews_assets", "_anything"]
+RESERVED = ["_post_render", "control_plane_generated", "control_plane_recipes", "agenticnews_assets", "sounds", "_anything"]
 
 
 @pytest.fixture
@@ -56,6 +56,14 @@ def test_sanitize_refuses_reserved(name):
 def test_sanitize_still_accepts_ordinary_names():
     assert project_manager.sanitize_project_name("test_project") == "test_project"
     assert project_manager.sanitize_project_name("Drake Release!!!") == "drake-release"
+
+
+def test_list_projects_omits_global_sounds_cache(monkeypatch, tmp_path):
+    monkeypatch.setattr(project_manager, "PROJECTS_DIR", tmp_path)
+    sounds_dir = project_manager.get_global_sounds_dir()
+
+    assert sounds_dir == tmp_path / "sounds"
+    assert "sounds" not in {p["name"] for p in project_manager.list_projects()}
 
 
 def test_list_projects_skips_reserved(state_dirs):
