@@ -350,7 +350,7 @@ export function CaptionsPage() {
       return;
     }
     primeBurnSelection({ captionSource: lastUsername });
-    navigate('/burn');
+    navigate('/captions/burn');
   };
 
   const updateCaptionValue = (index: number, value: string) => {
@@ -502,7 +502,7 @@ export function CaptionsPage() {
         <CaptionHistory
           projectName={activeProjectName}
           onNotification={addNotification}
-          onJumpToBurn={(username) => { primeBurnSelection({ captionSource: username }); navigate('/burn'); }}
+          onJumpToBurn={(username) => { primeBurnSelection({ captionSource: username }); navigate('/captions/burn'); }}
         />
       </div>
 
