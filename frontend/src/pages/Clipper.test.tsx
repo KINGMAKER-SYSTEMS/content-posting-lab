@@ -1,0 +1,228 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { ClipperPage } from './Clipper';
+import { useWorkflowStore } from '../stores/workflowStore';
+
+function makeDownloadResponse(batchId: string, name: string, duration: number) {
+  return {
+    batch_id: batchId,
+    files: [
+      {
+        index: 0,
+        original_name: name,
+        path: `/projects/demo/clips/_staging_${batchId}/src_000.mp4`,
+        url: `/projects/demo/clips/_staging_${batchId}/src_000.mp4`,
+        thumb_url: `/projects/demo/clips/_staging_${batchId}/thumb_000.jpg`,
+        duration,
+        width: 1080,
+        height: 1920,
+      },
+    ],
+  };
+}
+
+function getStagedCard(title: string): HTMLElement {
+  const titleBtn = screen.getByTitle(title);
+  const card = titleBtn.closest('div')?.parentElement;
+  if (!card) throw new Error(`Could not locate card container for ${title}`);
+  return card;
+}
+
+describe('ClipperPage staged file identity', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useWorkflowStore.setState({
+      activeProjectName: 'demo',
+      notifications: [],
+    });
+
+    Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
+      configurable: true,
+      value: vi.fn(),
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  async function stageViaUrl(url: string) {
+    const input = screen.getByPlaceholderText('https://www.tiktok.com/...');
+    fireEvent.change(input, { target: { value: url } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => {
+      expect((input as HTMLInputElement).value).toBe('');
+    });
+  }
+
+  function mockFetchWithDownloads(responses: ReturnType<typeof makeDownloadResponse>[]) {
+    let downloadCall = 0;
+    return vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/clipper/jobs')) {
+        return Promise.resolve(new Response(JSON.stringify({ jobs: [] }), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/cookies/status')) {
+        return Promise.resolve(new Response(JSON.stringify({ configured: false, source: null }), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/download-url')) {
+        const body = responses[downloadCall++];
+        return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+  }
+
+  it('keeps two videos with duplicate server index 0 independent when expanding, trimming, and removing', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockFetchWithDownloads([
+      makeDownloadResponse('batch_a', 'video-a.mp4', 20),
+      makeDownloadResponse('batch_b', 'video-b.mp4', 60),
+    ]);
+
+    render(
+      <MemoryRouter>
+        <ClipperPage />
+      </MemoryRouter>,
+    );
+
+    await stageViaUrl('https://example.com/video-a');
+    await screen.findByTitle('video-a.mp4');
+
+    await stageViaUrl('https://example.com/video-b');
+    await screen.findByTitle('video-b.mp4');
+
+    // No React duplicate-key warning when both responses return index: 0
+    const duplicateKeyErrors = errorSpy.mock.calls.filter((args) =>
+      args.some((arg) => typeof arg === 'string' && arg.includes('same key')),
+    );
+    expect(duplicateKeyErrors).toHaveLength(0);
+
+    // Expanding: only Video B should be expanded right after adding it
+    const cardA = getStagedCard('video-a.mp4');
+    const cardB = getStagedCard('video-b.mp4');
+    expect(within(cardA).getByAltText('video-a.mp4')).toBeTruthy();
+    expect(within(cardA).queryByText(/total$/)).toBeNull();
+    expect(within(cardB).getByText(/1:00\.0 total/)).toBeTruthy();
+
+    // Clicking Video A expands only Video A and collapses Video B
+    fireEvent.click(within(cardA).getByTitle('video-a.mp4'));
+    expect(within(cardA).getByText(/20\.0s total/)).toBeTruthy();
+    expect(within(cardB).getByAltText('video-b.mp4')).toBeTruthy();
+    expect(within(cardB).queryByText(/total$/)).toBeNull();
+
+    // Expanding Video B again leaves Video A collapsed
+    fireEvent.click(within(cardB).getByTitle('video-b.mp4'));
+    expect(within(cardB).getByText(/1:00\.0 total/)).toBeTruthy();
+    expect(within(cardA).getByAltText('video-a.mp4')).toBeTruthy();
+
+    // Updating trim bounds on Video B via drag handles (15s..45s, beyond Video A's 20s duration)
+    const handles = cardB.querySelectorAll('.cursor-ew-resize');
+    expect(handles).toHaveLength(2);
+    const track = handles[0].parentElement as HTMLElement;
+    vi.spyOn(track, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 100,
+      bottom: 40,
+      width: 100,
+      height: 40,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.pointerDown(handles[0], { pointerId: 1, clientX: 0 });
+    fireEvent.pointerMove(track, { pointerId: 1, clientX: 25 });
+    fireEvent.pointerUp(track, { pointerId: 1 });
+
+    fireEvent.pointerDown(handles[1], { pointerId: 2, clientX: 100 });
+    fireEvent.pointerMove(track, { pointerId: 2, clientX: 75 });
+    fireEvent.pointerUp(track, { pointerId: 2 });
+
+    expect(within(cardB).getByText('IN 15.0s')).toBeTruthy();
+    expect(within(cardB).getByText('OUT 45.0s')).toBeTruthy();
+    expect(within(cardB).getByText('30.0s selected')).toBeTruthy();
+    expect(within(cardB).getByText('trimmed')).toBeTruthy();
+
+    // Video A must remain completely untouched
+    expect(within(cardA).queryByText('trimmed')).toBeNull();
+    expect(within(cardA).getByText('20.0s')).toBeTruthy();
+    fireEvent.click(within(cardA).getByTitle('video-a.mp4'));
+    expect(within(cardA).getByText('IN 0.0s')).toBeTruthy();
+    expect(within(cardA).getByText('OUT 20.0s')).toBeTruthy();
+    expect(within(cardA).getByText('20.0s selected')).toBeTruthy();
+
+    // Removing Video B leaves Video A intact
+    fireEvent.click(within(cardB).getByRole('button', { name: 'x' }));
+    expect(screen.queryByTitle('video-b.mp4')).toBeNull();
+    expect(screen.getByTitle('video-a.mp4')).toBeTruthy();
+    expect(screen.getByText('1 clip staged')).toBeTruthy();
+    expect(within(getStagedCard('video-a.mp4')).getByText('20.0s selected')).toBeTruthy();
+  });
+
+  it('assigns unique keys to legacy localStorage entries missing id with colliding index 0', () => {
+    localStorage.setItem(
+      'clipper:staging:demo',
+      JSON.stringify({
+        batchId: 'batch_b',
+        stage: 'trim',
+        clipLength: 7,
+        stagedFiles: [
+          {
+            index: 0,
+            original_name: 'legacy-a.mp4',
+            path: '/projects/demo/clips/_staging_batch_a/src_000.mp4',
+            url: '/projects/demo/clips/_staging_batch_a/src_000.mp4',
+            thumbUrl: '/projects/demo/clips/_staging_batch_a/thumb_000.jpg',
+            duration: 20,
+            width: 1080,
+            height: 1920,
+            trimStart: 0,
+            trimEnd: 20,
+          },
+          {
+            index: 0,
+            original_name: 'legacy-b.mp4',
+            path: '/projects/demo/clips/_staging_batch_b/src_000.mp4',
+            url: '/projects/demo/clips/_staging_batch_b/src_000.mp4',
+            thumbUrl: '/projects/demo/clips/_staging_batch_b/thumb_000.jpg',
+            duration: 60,
+            width: 1080,
+            height: 1920,
+            trimStart: 0,
+            trimEnd: 60,
+          },
+        ],
+      }),
+    );
+
+    mockFetchWithDownloads([]);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    render(
+      <MemoryRouter>
+        <ClipperPage />
+      </MemoryRouter>,
+    );
+
+    const duplicateKeyErrors = errorSpy.mock.calls.filter((args) =>
+      args.some((arg) => typeof arg === 'string' && arg.includes('same key')),
+    );
+    expect(duplicateKeyErrors).toHaveLength(0);
+
+    const cardA = getStagedCard('legacy-a.mp4');
+    const cardB = getStagedCard('legacy-b.mp4');
+
+    fireEvent.click(within(cardB).getByTitle('legacy-b.mp4'));
+    expect(within(cardB).getByText(/1:00\.0 total/)).toBeTruthy();
+    expect(within(cardA).getByAltText('legacy-a.mp4')).toBeTruthy();
+
+    fireEvent.click(within(cardB).getByRole('button', { name: 'x' }));
+    expect(screen.queryByTitle('legacy-b.mp4')).toBeNull();
+    expect(screen.getByTitle('legacy-a.mp4')).toBeTruthy();
+  });
+});
