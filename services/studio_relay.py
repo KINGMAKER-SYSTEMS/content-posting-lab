@@ -18,7 +18,7 @@ _HOP_BY_HOP = frozenset({
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers",
     "transfer-encoding", "upgrade", "host",
 })
-_WS_FORWARD = frozenset({"authorization", "cookie", "origin", "sec-websocket-protocol"})
+_WS_FORWARD = frozenset({"authorization", "cookie", "origin"})
 _SESSION = web.AppKey("session", aiohttp.ClientSession)
 _ORIGIN = web.AppKey("origin", str)
 
@@ -38,14 +38,22 @@ def _forwardable(headers) -> CIMultiDict:
     return CIMultiDict((k, v) for k, v in headers.items() if k.lower() not in _HOP_BY_HOP)
 
 
-async def _websocket(request: web.Request) -> web.WebSocketResponse:
-    downstream = web.WebSocketResponse()
-    await downstream.prepare(request)
+async def _websocket(request: web.Request) -> web.StreamResponse:
+    downstream = None
     origin = request.app[_ORIGIN]
     url = ("wss://" if origin.startswith("https://") else "ws://") + origin.split("://", 1)[1] + str(request.rel_url)
     headers = {k: v for k, v in request.headers.items() if k.lower() in _WS_FORWARD}
+    protocols = tuple(
+        protocol.strip()
+        for value in request.headers.getall("Sec-WebSocket-Protocol", [])
+        for protocol in value.split(",") if protocol.strip()
+    )
     try:
-        async with request.app[_SESSION].ws_connect(url, headers=headers) as upstream:
+        async with request.app[_SESSION].ws_connect(url, headers=headers, protocols=protocols) as upstream:
+            # Commit the downstream handshake only after the upstream selects a protocol.
+            downstream = web.WebSocketResponse(
+                protocols=(upstream.protocol,) if upstream.protocol else ())
+            await downstream.prepare(request)
             async def pump(source, sink):
                 async for message in source:
                     if message.type == aiohttp.WSMsgType.TEXT:
@@ -60,7 +68,8 @@ async def _websocket(request: web.Request) -> web.WebSocketResponse:
             for task in pending:
                 task.cancel()
     except (aiohttp.ClientError, asyncio.TimeoutError):
-        pass
+        if downstream is None:
+            return web.Response(status=502, text="content lab relay: upstream websocket unavailable")
     await downstream.close()
     return downstream
 

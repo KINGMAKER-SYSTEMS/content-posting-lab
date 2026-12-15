@@ -65,6 +65,7 @@ def relay():
             seen["ws_path"] = str(request.rel_url)
             ws = web.WebSocketResponse(protocols=("lab.v1",))
             await ws.prepare(request)
+            seen["ws_protocol"] = ws.ws_protocol
             async for message in ws:
                 if message.type == aiohttp.WSMsgType.TEXT:
                     await ws.send_str("echo:" + message.data)
@@ -125,8 +126,17 @@ def test_upstream_errors_and_redirects_are_not_rewritten(relay):
     assert error.value.code == 302 and error.value.headers["Location"] == "/elsewhere"
 
 
-def test_websocket_upgrade_is_forwarded_with_only_allowed_headers(relay):
+@pytest.mark.parametrize(("offered", "selected"), [
+    (("lab.other", "lab.v1"), "lab.v1"),
+    (("lab.other",), None),
+    ((), None),
+])
+def test_websocket_upgrade_is_forwarded_with_only_allowed_headers(relay, offered, selected):
     base, seen = relay
+    # The fixture is module-scoped and the upstream runs on its own thread: drop what an
+    # earlier case recorded, and read it only after a frame has crossed both legs.
+    for key in ("ws_headers", "ws_path", "ws_protocol"):
+        seen.pop(key, None)
 
     async def scenario():
         async with aiohttp.ClientSession() as session:
@@ -134,8 +144,9 @@ def test_websocket_upgrade_is_forwarded_with_only_allowed_headers(relay):
                 base.replace("http", "ws", 1) + "/ws/jobs?job=7",
                 headers={"Authorization": "Bearer t", "Origin": "https://lab.example",
                          "X-Forwarded-For": "203.0.113.9", "X-Other": "nope"},
-                protocols=("lab.v1",),
+                protocols=offered,
             ) as ws:
+                assert ws.protocol == selected
                 await ws.send_str("hello")
                 first = await ws.receive(timeout=5)
                 second = await ws.receive(timeout=5)
@@ -145,6 +156,7 @@ def test_websocket_upgrade_is_forwarded_with_only_allowed_headers(relay):
                 return first, second, third, fourth
 
     first, second, third, fourth = asyncio.run(scenario())
+    assert seen["ws_protocol"] == selected
     assert (first.type, first.data) == (aiohttp.WSMsgType.TEXT, "echo:hello")
     assert (second.type, second.data) == (aiohttp.WSMsgType.BINARY, b"\x00\x01bin")
     assert (third.type, third.data) == (aiohttp.WSMsgType.TEXT, "echo:again")
@@ -153,7 +165,7 @@ def test_websocket_upgrade_is_forwarded_with_only_allowed_headers(relay):
     assert seen["ws_path"] == "/ws/jobs?job=7"
     assert headers["authorization"] == "Bearer t"
     assert headers["origin"] == "https://lab.example"
-    assert headers["sec-websocket-protocol"] == "lab.v1"
+    assert headers.get("sec-websocket-protocol") == (",".join(offered) if offered else None)
     assert "x-forwarded-for" not in headers and "x-other" not in headers
     assert "x-forwarded-host" not in headers
     assert headers["host"] != base.split("//")[1]  # the upstream's own host, not the relay's
@@ -172,11 +184,8 @@ def test_websocket_upstream_refusal_never_yields_a_live_socket(relay):
                 message = await ws.receive(timeout=5)
                 return "closed", message.type
 
-    # The relay accepts the downstream upgrade before it dials upstream, so a refused
-    # upstream handshake reaches the client as an immediate close, never as frames.
-    kind, detail = asyncio.run(scenario())
-    assert (kind == "handshake" and detail == 403) or (
-        kind == "closed" and detail in {aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED})
+    # No downstream upgrade is committed when the upstream refuses its handshake.
+    assert asyncio.run(scenario()) == ("handshake", 502)
 
 
 def test_unreachable_upstream_answers_502():
