@@ -1047,6 +1047,13 @@ async def start_meme_render(body: MemeRenderRequest):
 # ── Format Save/Load ────────────────────────────────────────────────────
 
 
+def _format_directory(project: str) -> Path:
+    try:
+        return get_project_slideshow_formats_dir(project)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid project name") from None
+
+
 class SaveFormatRequest(BaseModel):
     project: str
     name: str
@@ -1056,7 +1063,7 @@ class SaveFormatRequest(BaseModel):
 
 @router.post("/formats")
 async def save_format(body: SaveFormatRequest):
-    fmt_dir = get_project_slideshow_formats_dir(body.project)
+    fmt_dir = _format_directory(body.project)
     safe_name = safe_slug(body.name)
     if not safe_name:
         raise HTTPException(status_code=400, detail="Invalid format name")
@@ -1086,7 +1093,7 @@ async def save_format(body: SaveFormatRequest):
 
 @router.get("/formats")
 async def list_formats(project: str):
-    fmt_dir = get_project_slideshow_formats_dir(project)
+    fmt_dir = _format_directory(project)
     formats = []
     for p in sorted(fmt_dir.iterdir()):
         if p.suffix == ".json":
@@ -1100,18 +1107,21 @@ async def list_formats(project: str):
 
 @router.get("/formats/{name}")
 async def get_format(name: str, project: str):
-    fmt_dir = get_project_slideshow_formats_dir(project)
+    fmt_dir = _format_directory(project)
     safe_name = safe_slug(name)
     fmt_path = fmt_dir / f"{safe_name}.json"
     if not fmt_path.exists():
         raise HTTPException(status_code=404, detail="Format not found")
-    data = _json.loads(fmt_path.read_text(encoding="utf-8"))
+    try:
+        data = _json.loads(fmt_path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        raise HTTPException(status_code=500, detail="Unable to read format preset") from None
     return {"format": data}
 
 
 @router.delete("/formats/{name}")
 async def delete_format(name: str, project: str):
-    fmt_dir = get_project_slideshow_formats_dir(project)
+    fmt_dir = _format_directory(project)
     safe_name = safe_slug(name)
     fmt_path = fmt_dir / f"{safe_name}.json"
     if not fmt_path.exists():
