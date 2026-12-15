@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BurnPage } from './Burn';
 import { useWorkflowStore } from '../stores/workflowStore';
 
@@ -75,8 +75,16 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
   return jsonResponse({});
 });
 
+const defaultFetchImpl = fetchMock.getMockImplementation()!;
+
 beforeEach(() => {
+  fetchMock.mockImplementation(defaultFetchImpl);
   vi.stubGlobal('fetch', fetchMock);
+  vi.stubGlobal('IntersectionObserver', class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
   fetchMock.mockClear();
   Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
     configurable: true,
@@ -121,6 +129,7 @@ afterEach(() => {
   cleanup();
   Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: origCreateObjectURL });
   Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: origRevokeObjectURL });
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -266,5 +275,85 @@ describe('BurnPage', () => {
     expect(new Headers(zipCall?.[1]?.headers).get('x-api-key')).toBe('burn-api-key');
     expect(createObjectURL).not.toHaveBeenCalled();
     expect(clickSpy).not.toHaveBeenCalled();
+  });
+
+  it('stops polling once every accepted submission is done and shows the failed pair\'s submit error', async () => {
+    useWorkflowStore.setState({
+      activeProjectName: 'quick-test',
+      burnSelection: { videoPaths: ['provider/clip.mp4', 'provider/gone.mp4'], captionSource: 'artist1' },
+    });
+    let statusPolls = 0;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/burn/videos')) {
+        return jsonResponse({
+          videos: [
+            { path: 'provider/clip.mp4', name: 'clip.mp4', folder: 'provider' },
+            { path: 'provider/gone.mp4', name: 'gone.mp4', folder: 'provider' },
+          ],
+        });
+      }
+      if (url.includes('/api/burn/overlay')) {
+        const body = JSON.parse(String(init?.body));
+        if (body.index === 1) return jsonResponse({ error: 'Video not found: provider/gone.mp4' }, 400);
+        return jsonResponse({ index: 0, ok: true, status: 'queued' });
+      }
+      if (url.includes('/api/burn/batch-status/')) {
+        statusPolls++;
+        return jsonResponse({
+          items: { '0': { index: 0, ok: true, file: 'batch-1/burned_000.mp4', status: 'done' } },
+          total: 1, done: 1, ok: 1, failed: 0,
+        });
+      }
+      return defaultFetchImpl(input);
+    });
+
+    render(<BurnPage />);
+    const align = await screen.findByText('Align & Preview');
+    await waitFor(() => expect((align.closest('button') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(align);
+    const burn = await screen.findByText('Burn All');
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.click(burn);
+    // Without the fix the loop would run all 600 polls (20 minutes); allow only a few intervals.
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    vi.useRealTimers();
+
+    await waitFor(() => expect(screen.getByText('Burn All')).toBeTruthy());
+    expect(statusPolls).toBeGreaterThan(0);
+    expect(statusPolls).toBeLessThanOrEqual(3);
+    expect(screen.getByText('Done! 1/2 burned.')).toBeTruthy();
+    expect(screen.getAllByTitle('Video not found: provider/gone.mp4').length).toBeGreaterThan(0);
+    expect(screen.queryByTitle('No status returned')).toBeNull();
+  });
+
+  it('stops polling after a bounded run of empty status responses', async () => {
+    useWorkflowStore.setState({ activeProjectName: 'quick-test' });
+    let statusPolls = 0;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/burn/overlay')) return jsonResponse({ index: 0, ok: true, status: 'queued' });
+      if (url.includes('/api/burn/batch-status/')) {
+        statusPolls++;
+        return jsonResponse({ items: {}, total: 0, done: 0, ok: 0, failed: 0 });
+      }
+      return defaultFetchImpl(input);
+    });
+
+    render(<BurnPage />);
+    const align = await screen.findByText('Align & Preview');
+    await waitFor(() => expect((align.closest('button') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(align);
+    const burn = await screen.findByText('Burn All');
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.click(burn);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    vi.useRealTimers();
+
+    await waitFor(() => expect(screen.getByText('Burn All')).toBeTruthy());
+    expect(statusPolls).toBe(10);
+    expect(screen.getAllByTitle('No status returned').length).toBeGreaterThan(0);
   });
 });
