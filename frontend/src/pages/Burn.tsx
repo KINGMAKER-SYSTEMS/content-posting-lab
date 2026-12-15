@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FolderOpenIcon, FlameIcon } from '@phosphor-icons/react';
-import { apiUrl, staticUrl, fetchApiResponse } from '../lib/api';
+import { staticUrl, fetchApiResponse, downloadApiFile } from '../lib/api';
 import { EmptyState, LazyVideo, ProgressBar } from '../components';
 import { useWorkflowStore } from '../stores/workflowStore';
 import { captureTextOverlay as captureTextOverlayShared, fontFamilyName } from '../lib/textOverlay';
@@ -1118,12 +1118,17 @@ export function BurnPage() {
     }
   }, [projectName, loadData, addNotification]);
 
-  const downloadBatchZip = useCallback((bId: string) => {
+  const downloadBatchZip = useCallback(async (bId: string) => {
     if (!projectName) return;
-    const a = document.createElement('a');
-    a.href = apiUrl(`/api/burn/zip/${encodeURIComponent(bId)}?project=${encodeURIComponent(projectName)}`);
-    a.download = `burned_${bId}.zip`; a.click();
-  }, [projectName]);
+    try {
+      await downloadApiFile(
+        `/api/burn/zip/${encodeURIComponent(bId)}?project=${encodeURIComponent(projectName)}`,
+        `burned_${bId}.zip`,
+      );
+    } catch (e) {
+      addNotification('error', e instanceof Error ? e.message : 'Failed to download ZIP');
+    }
+  }, [projectName, addNotification]);
 
   const hasPairs = pairs.length > 0;
 
@@ -1576,7 +1581,7 @@ export function BurnPage() {
                           <strong className="text-foreground">{b.label || b.id}</strong> · {b.count} clips
                         </button>
                       )}
-                      <Button size="xs" onClick={() => downloadBatchZip(b.id)}>ZIP</Button>
+                      <Button size="xs" onClick={() => void downloadBatchZip(b.id)}>ZIP</Button>
                     </div>
                     <div className="flex items-center gap-1">
                       <span className="text-[10px] text-muted-foreground">{formatBatchTime(b.created)}</span>
@@ -1626,7 +1631,7 @@ export function BurnPage() {
 
         {burnBatchId && exportCount > 0 ? (
           <div className="mt-3 flex flex-col gap-2">
-            <Button variant="outline" onClick={() => downloadBatchZip(burnBatchId)} className="w-full">
+            <Button variant="outline" onClick={() => void downloadBatchZip(burnBatchId)} className="w-full">
               Download All Burned
             </Button>
           </div>
@@ -1706,7 +1711,7 @@ export function BurnPage() {
                 <CardContent className="flex items-center justify-between py-3">
                   <span className="text-sm text-muted-foreground">{exportCount} burned</span>
                   <div className="flex items-center gap-2">
-                    <Button size="sm" variant="outline" onClick={() => downloadBatchZip(burnBatchId)}>Download</Button>
+                    <Button size="sm" variant="outline" onClick={() => void downloadBatchZip(burnBatchId)}>Download</Button>
                   </div>
                 </CardContent>
               </Card>
