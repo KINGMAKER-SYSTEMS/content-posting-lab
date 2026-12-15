@@ -6,6 +6,8 @@ import asyncio
 import base64
 import json
 import os
+import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -925,52 +927,162 @@ def test_cli_submit_and_status_round_trip(tmp_path, monkeypatch):
         thread.join(timeout=5)
 
 
-def _gate(command: str, **extra_env: str) -> subprocess.CompletedProcess:
-    env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", ""), "SSH_ORIGINAL_COMMAND": command}
+def _gate_tree(root: Path) -> tuple[Path, Path, Path]:
+    scripts_dir = root / "scripts"
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    gate_script = scripts_dir / "ocean_gate.sh"
+    shutil.copy2(ROOT / "scripts" / "ocean_gate.sh", gate_script)
+    stub = scripts_dir / "agent_render.py"
+    stub.write_text(
+        "import json, sys\nprint(json.dumps(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+    return gate_script, stub, root / "logs" / "ocean_gate.jsonl"
+
+
+def _gate(gate_script: Path, command: str | None, **extra_env: str) -> subprocess.CompletedProcess:
+    env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "")}
+    if command is not None:
+        env["SSH_ORIGINAL_COMMAND"] = command
     env.update(extra_env)
     return subprocess.run(
-        ["bash", str(ROOT / "scripts" / "ocean_gate.sh")],
+        ["bash", str(gate_script)],
         env=env, capture_output=True, text=True, timeout=20, check=False,
     )
 
 
-def test_ocean_gate_refuses_a_command_that_is_not_allowlisted():
-    log_path = ROOT / "logs" / "ocean_gate.jsonl"
-    if log_path.exists():
-        log_path.unlink()
-    refused = _gate("rm -rf /")
+def test_ocean_gate_refuses_a_command_that_is_not_allowlisted(tmp_path):
+    gate_script, script, log_path = _gate_tree(tmp_path)
+    refused = _gate(gate_script, "rm -rf /")
     assert refused.returncode == 126
     assert refused.stderr.startswith("refused:")
-    sneaky = _gate("python3 /tmp/agent_render.py submit --reason hi")
+    sneaky = _gate(gate_script, "python3 /tmp/agent_render.py submit --reason hi")
     assert sneaky.returncode == 126
     assert "refused:" in sneaky.stderr
-    other_uid = _gate("launchctl kickstart -k gui/999999/com.risingtides.comfyui")
+    other_uid = _gate(gate_script, "launchctl kickstart -k gui/999999/com.risingtides.comfyui")
     assert other_uid.returncode == 126
     assert "refused:" in other_uid.stderr
     injected = _gate(
+        gate_script,
         "python3 -c 'import os; os.system(\"id\")' gate-token-not-logged",
         AGENT_RENDER_TOKEN="gate-token-not-logged",
     )
     assert injected.returncode == 126
     assert injected.stderr.startswith("refused:")
-    image_cmd = _gate("echo data:image/png;base64,SENTINELGATEIMAGE")
+    image_cmd = _gate(gate_script, "echo data:image/png;base64,SENTINELGATEIMAGE")
     assert image_cmd.returncode == 126
-    lines = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    log_text = log_path.read_text(encoding="utf-8")
+    lines = [json.loads(line) for line in log_text.splitlines()]
     assert [line["result"] for line in lines] == ["refused", "refused", "refused", "refused", "refused"]
-    assert "SENTINELGATEIMAGE" not in log_path.read_text(encoding="utf-8")
+    assert "SENTINELGATEIMAGE" not in log_text
     assert "data:[redacted]" in lines[-1]["command"]
-    assert "gate-token-not-logged" not in log_path.read_text(encoding="utf-8")
-    assert "[redacted]" in lines[-1]["command"]
+    assert "gate-token-not-logged" not in log_text
+    assert "[redacted]" in lines[3]["command"]
 
-    script = ROOT / "scripts" / "agent_render.py"
     allowed = _gate(
-        f"python3 {script} status ar_doesnotexist --json",
+        gate_script,
+        f"python3 {shlex.quote(str(script))} status ar_doesnotexist --json",
         AGENT_RENDER_TOKEN="gate-token-not-logged",
         AGENT_RENDER_URL="http://127.0.0.1:1",
     )
-    assert allowed.returncode != 126
+    assert allowed.returncode == 0, allowed.stderr
     assert "refused:" not in allowed.stderr
-    assert "gate-token-not-logged" not in log_path.read_text(encoding="utf-8")
-    last = json.loads(log_path.read_text(encoding="utf-8").splitlines()[-1])
+    assert json.loads(allowed.stdout) == ["status", "ar_doesnotexist", "--json"]
+    final_log = log_path.read_text(encoding="utf-8")
+    assert "gate-token-not-logged" not in final_log
+    last = json.loads(final_log.splitlines()[-1])
     assert last["result"] == "allowed" and last["reason"] == "status"
-    log_path.unlink()
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_reason"),
+    [
+        pytest.param("unset", "empty command", id="unset-command"),
+        pytest.param("empty", "empty command", id="empty-command"),
+        pytest.param("whitespace", "empty command", id="whitespace-command"),
+        pytest.param("newline", "command contains a newline", id="newline"),
+        pytest.param("carriage-return", "command contains a newline", id="carriage-return"),
+        pytest.param("unparsable-quote", "could not parse the command", id="unparsable-quote"),
+        pytest.param("bogus-subcommand", "command is not allowlisted", id="bogus-subcommand"),
+        pytest.param("python-flag", "command is not allowlisted", id="python-flag"),
+        pytest.param("symlink-with-python", "command is not allowlisted", id="symlink-with-python"),
+        pytest.param("symlink-direct", "command is not allowlisted", id="symlink-direct"),
+    ],
+)
+def test_ocean_gate_refuses_malformed_and_disallowed_commands(tmp_path, case, expected_reason):
+    gate_script, script, log_path = _gate_tree(tmp_path)
+    quoted_script = shlex.quote(str(script))
+
+    decoy = tmp_path / "decoy.py"
+    decoy.write_text("print('DECOY_EXECUTED')\n", encoding="utf-8")
+    fake_dir = tmp_path / "elsewhere"
+    fake_dir.mkdir()
+    fake_link = fake_dir / "agent_render.py"
+    fake_link.symlink_to(decoy)
+    quoted_link = shlex.quote(str(fake_link))
+
+    commands: dict[str, str | None] = {
+        "unset": None,
+        "empty": "",
+        "whitespace": "   \t  ",
+        "newline": f"python3 {quoted_script} list\nid",
+        "carriage-return": f"python3 {quoted_script} list\rid",
+        "unparsable-quote": f"python3 {quoted_script} submit --reason 'unterminated",
+        "bogus-subcommand": f"python3 {quoted_script} bogus-subcommand",
+        "python-flag": f"python3 -I {quoted_script} submit --reason hi",
+        "symlink-with-python": f"python3 {quoted_link} submit --reason hi",
+        "symlink-direct": f"{quoted_link} status ar_1",
+    }
+
+    result = _gate(gate_script, commands[case])
+    assert result.returncode == 126
+    assert f"refused: {expected_reason}" in result.stderr
+    assert "DECOY_EXECUTED" not in result.stdout
+    lines = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert len(lines) == 1
+    assert lines[0]["result"] == "refused"
+    assert lines[0]["reason"] == expected_reason
+
+
+def test_ocean_gate_allows_no_interpreter_form(tmp_path):
+    gate_script, script, log_path = _gate_tree(tmp_path)
+    allowed = _gate(
+        gate_script,
+        f"{shlex.quote(str(script))} status ar_123 --json",
+    )
+    assert allowed.returncode == 0, allowed.stderr
+    assert "refused:" not in allowed.stderr
+    assert json.loads(allowed.stdout) == ["status", "ar_123", "--json"]
+    lines = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert len(lines) == 1
+    assert lines[0]["result"] == "allowed"
+    assert lines[0]["reason"] == "status"
+
+
+def test_ocean_gate_exits_126_when_log_dir_is_unwritable(tmp_path):
+    # Case 1: logs path blocked by a regular file (fails os.makedirs even as root).
+    file_root = tmp_path / "blocked-file"
+    gate_script, script, _ = _gate_tree(file_root)
+    (file_root / "logs").write_text("not a directory", encoding="utf-8")
+
+    for cmd in ("rm -rf /", f"{shlex.quote(str(script))} status ar_1"):
+        res = _gate(gate_script, cmd)
+        assert res.returncode == 126
+        assert "could not write the gate log" in res.stderr
+        assert res.stdout == ""
+
+    # Case 2: read-only logs directory (when not running as root).
+    if os.geteuid() != 0:
+        ro_root = tmp_path / "readonly-dir"
+        ro_gate, ro_script, _ = _gate_tree(ro_root)
+        ro_logs = ro_root / "logs"
+        ro_logs.mkdir()
+        ro_logs.chmod(0o500)
+        try:
+            for cmd in ("rm -rf /", f"{shlex.quote(str(ro_script))} status ar_1"):
+                res = _gate(ro_gate, cmd)
+                assert res.returncode == 126
+                assert "could not write the gate log" in res.stderr
+                assert res.stdout == ""
+        finally:
+            ro_logs.chmod(0o700)
