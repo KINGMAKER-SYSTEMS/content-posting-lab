@@ -147,7 +147,7 @@ describe('downloadApiFile', () => {
 
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     const downloadedBlob = (createObjectURL.mock.calls as unknown[][])[0][0] as Blob;
-    expect(downloadedBlob).toBeInstanceOf(Blob);
+    expect(Object.prototype.toString.call(downloadedBlob)).toBe('[object Blob]');
     expect(await downloadedBlob.text()).toBe('video_id,caption\n1,hello');
 
     expect(clickSpy).toHaveBeenCalledTimes(1);

@@ -220,7 +220,7 @@ describe('BurnPage', () => {
     expect(zipCall).toBeTruthy();
     expect(new Headers(zipCall?.[1]?.headers).get('x-api-key')).toBe('burn-api-key');
     expect(createObjectURL).toHaveBeenCalledTimes(1);
-    expect((createObjectURL.mock.calls as unknown[][])[0][0]).toBeInstanceOf(Blob);
+    expect(Object.prototype.toString.call((createObjectURL.mock.calls as unknown[][])[0][0])).toBe('[object Blob]');
     expect(clicked).toEqual([{ href: 'blob:burn-zip', download: 'burned_batch-42.zip' }]);
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:burn-zip');
     expect(useWorkflowStore.getState().notifications.some((n) => n.type === 'error')).toBe(false);

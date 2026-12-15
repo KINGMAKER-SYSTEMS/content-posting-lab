@@ -371,7 +371,7 @@ describe('CaptionsPage', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('/api/captions/export/artist1?project=quick-test');
     expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('x-api-key')).toBe('captions-api-key');
     expect(createObjectURL).toHaveBeenCalledTimes(1);
-    expect((createObjectURL.mock.calls as unknown[][])[0][0]).toBeInstanceOf(Blob);
+    expect(Object.prototype.toString.call((createObjectURL.mock.calls as unknown[][])[0][0])).toBe('[object Blob]');
     expect(clicked).toEqual([{ href: 'blob:captions-csv', download: 'artist1_captions.csv' }]);
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:captions-csv');
 
