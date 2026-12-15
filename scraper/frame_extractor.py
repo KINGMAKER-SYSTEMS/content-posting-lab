@@ -70,7 +70,7 @@ def reset_cookies_cache() -> None:
 def _add_cookies(cmd: list[str]) -> list[str]:
     cp = get_cookies_path()
     if cp and cp.exists():
-        cmd += ["--cookies", str(cp)]
+        cmd[1:1] = ["--cookies", str(cp)]
     return cmd
 
 
@@ -196,6 +196,7 @@ async def list_profile_videos(
         str(max_videos),
         "--print",
         "webpage_url",
+        "--",
         profile_url,
     ]
     cmd = _add_cookies(cmd)
@@ -266,6 +267,7 @@ async def get_thumbnail(video_url: str, dest: Path) -> Path:
         "--write-thumbnail",
         "--convert-thumbnails", "jpg",
         "-o", f"thumbnail:{thumb_base}",
+        "--",
         video_url,
     ]
     cmd = _add_cookies(cmd)
@@ -303,6 +305,7 @@ async def get_thumbnail(video_url: str, dest: Path) -> Path:
         "--no-warnings",
         "--no-check-certificates",
         "--print", "thumbnail",
+        "--",
         video_url,
     ]
     cmd2 = _add_cookies(cmd2)
@@ -578,7 +581,7 @@ async def download_video(
                 os.close(fd)
                 shutil.copyfile(env_cookies, private_jar)
                 extra = [str(private_jar) if arg == "<private-jar>" else arg for arg in extra]
-            cmd = base_cmd + extra + [video_url]
+            cmd = base_cmd + extra + ["--", video_url]
             process_options = {
                 "stdout": asyncio.subprocess.PIPE,
                 "stderr": asyncio.subprocess.PIPE,
