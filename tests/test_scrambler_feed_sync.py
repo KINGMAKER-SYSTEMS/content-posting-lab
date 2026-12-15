@@ -35,7 +35,33 @@ def test_sync_copies_fresh_feed_atomically(tmp_path):
 
 def test_sync_accepts_recent_usage_within_staleness_window(tmp_path):
     src = write_feed(tmp_path, usage_age_s=3600)
-    feed_sync.sync_feed(src, tmp_path / "dest", now_epoch=NOW)
+    dest = tmp_path / "dest"
+    result = feed_sync.sync_feed(src, dest, now_epoch=NOW)
+    assert (dest / "usage.jsonl").read_bytes() == (src / "usage.jsonl").read_bytes()
+    assert (dest / "origins.json").read_bytes() == (src / "origins.json").read_bytes()
+    assert result["usageBytes"] > 0 and result["originsBytes"] > 0
+
+
+def test_sync_refuses_usage_just_past_staleness_limit_and_keeps_previous_dest(tmp_path):
+    limit = feed_sync.originality.USAGE_STALE_AFTER_S
+    src = write_feed(tmp_path, usage_age_s=limit + 1)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "usage.jsonl").write_text('{"page":"@previous"}\n')
+    (dest / "origins.json").write_text("{}")
+    before = {p.name: p.read_bytes() for p in dest.iterdir()}
+    with pytest.raises(feed_sync.FeedSyncRefused):
+        feed_sync.sync_feed(src, dest, now_epoch=NOW)
+    assert {p.name: p.read_bytes() for p in dest.iterdir()} == before
+
+
+def test_sync_refuses_usage_just_past_limit_writes_nothing_to_new_dest(tmp_path):
+    limit = feed_sync.originality.USAGE_STALE_AFTER_S
+    src = write_feed(tmp_path, usage_age_s=limit + 1)
+    dest = tmp_path / "dest"
+    with pytest.raises(feed_sync.FeedSyncRefused):
+        feed_sync.sync_feed(src, dest, now_epoch=NOW)
+    assert not dest.exists()
 
 
 def test_sync_refuses_missing_usage(tmp_path):

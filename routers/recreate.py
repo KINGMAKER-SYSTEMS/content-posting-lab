@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from project_manager import get_project_recreate_dir
 from services.fsutil import safe_rmtree
 from services.generation_recovery import runner_lock
+from services.video_urls import validate_video_url
 
 log = logging.getLogger("recreate")
 log.setLevel(logging.DEBUG)
@@ -466,16 +467,21 @@ async def websocket_recreate(ws: WebSocket, job_id: str):
         while True:
             raw = await ws.receive_text()
             msg = json.loads(raw)
-            log.info("WS received: action=%s, url=%s", msg.get("action"), msg.get("video_url", "")[:60])
+            log.info("WS received: action=%s", msg.get("action"))
             if msg.get("action") == "ping":
                 await ws.send_text(json.dumps({"event": "pong"}))
             elif msg.get("action") == "start":
+                try:
+                    video_url = validate_video_url(msg.get("video_url"))
+                except ValueError as exc:
+                    await _send(job_id, "error", {"error": str(exc)})
+                    continue
                 if job_id in _running_jobs:
                     continue
                 task = asyncio.create_task(
                     _run_pipeline(
                         job_id,
-                        msg["video_url"],
+                        video_url,
                         msg.get("project", "quick-test"),
                     )
                 )
