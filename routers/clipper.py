@@ -21,6 +21,7 @@ from project_manager import PROJECTS_DIR, sanitize_project_name
 import services.r2 as r2
 from services.fsutil import is_within, safe_rmtree, safe_unlink
 from services.json_store import atomic_load, atomic_save
+from services.video_urls import validate_video_url
 
 log = logging.getLogger("clipper")
 
@@ -1126,10 +1127,11 @@ async def download_url(body: dict):
     """Download a video from URL into staging, return it as a staged file for trimming."""
     from scraper.frame_extractor import download_video
 
-    video_url = body.get("video_url", "").strip()
+    try:
+        video_url = validate_video_url(body.get("video_url"))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
     project = body.get("project", "quick-test")
-    if not video_url:
-        raise HTTPException(400, "video_url is required")
 
     clipper_dir = _get_clipper_dir(project)
     batch_id = uuid.uuid4().hex[:12]
@@ -1677,6 +1679,11 @@ async def websocket_clipper(ws: WebSocket, job_id: str):
             raw = await ws.receive_text()
             msg = json.loads(raw)
             if msg.get("action") == "start":
+                try:
+                    video_url = validate_video_url(msg.get("video_url"))
+                except ValueError as exc:
+                    await _send(job_id, "error", {"error": str(exc)})
+                    continue
                 project = msg.get("project", "quick-test")
                 if not _ws_job_id_ok(project, job_id):
                     await _send(job_id, "error", {"error": "Invalid clipper job ID"})
@@ -1691,7 +1698,7 @@ async def websocket_clipper(ws: WebSocket, job_id: str):
                 asyncio.create_task(
                     _run_pipeline(
                         job_id,
-                        msg["video_url"],
+                        video_url,
                         project,
                         clip_min,
                         clip_max,
