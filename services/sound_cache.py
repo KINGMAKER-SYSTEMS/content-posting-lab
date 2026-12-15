@@ -148,6 +148,7 @@ def _download_and_extract(video_url: str, output_mp3: Path) -> None:
             "--no-check-certificates",
             "-f", "bv*+ba/b",
             "-o", f"{tmp_video}.%(ext)s",
+            "--",
             video_url,
         ]
         result = subprocess.run(cmd, capture_output=True, timeout=120)
