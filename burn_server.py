@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 
 from burn_quality_gate import run_quality_check
 from services.ffmpeg import build_cc_filter
+from services.fsutil import is_within
 from services.caption_render import (
     ERROR_SCHEMA as CAPTION_RENDER_ERROR_SCHEMA,
     CaptionRenderError,
@@ -313,6 +314,32 @@ async def caption_render_v2(request: CaptionRenderRequestV2):
         )
 
 
+def _is_safe_batch_id(batch_id: object) -> bool:
+    """True when `batch_id` is one plain directory name (same rules as routers/burn.py)."""
+    return (
+        isinstance(batch_id, str)
+        and bool(batch_id)
+        and not batch_id.startswith(".")
+        and not any(ch in batch_id for ch in ("/", "\\", "\x00"))
+    )
+
+
+def _confined_batch_dir(batch_id: object) -> Path | None:
+    """The batch directory under BURN_DIR, or None when `batch_id` escapes it."""
+    if not _is_safe_batch_id(batch_id):
+        return None
+    batch_dir = BURN_DIR / batch_id
+    return batch_dir if is_within(batch_dir, BURN_DIR) else None
+
+
+def _confined_video_path(video_rel: object) -> str | None:
+    """Absolute source path inside VIDEO_DIR (symlinks resolved), or None."""
+    if not isinstance(video_rel, str) or not video_rel or "\x00" in video_rel:
+        return None
+    candidate = VIDEO_DIR / video_rel
+    return str(candidate) if is_within(candidate, VIDEO_DIR) else None
+
+
 @app.post("/api/burn-overlay")
 async def api_burn_overlay(request: Request):
     """Receive html2canvas PNG + video path, composite with ffmpeg at full fps."""
@@ -324,10 +351,18 @@ async def api_burn_overlay(request: Request):
     overlay_b64 = body.get("overlayPng")  # base64 PNG from html2canvas
     color_correction = body.get("colorCorrection")
 
-    batch_dir = BURN_DIR / batch_id
+    batch_dir = _confined_batch_dir(batch_id)
+    if batch_dir is None:
+        return JSONResponse(
+            {"index": idx, "ok": False, "error": "Invalid batch id"}, status_code=400
+        )
+    video_abs = _confined_video_path(video_rel)
+    if video_abs is None:
+        return JSONResponse(
+            {"index": idx, "ok": False, "error": "Invalid video path"}, status_code=400
+        )
     batch_dir.mkdir(exist_ok=True)
 
-    video_abs = str(VIDEO_DIR / video_rel)
     mp4_path = str(batch_dir / f"burned_{idx:03d}.mp4")
 
     try:
@@ -371,7 +406,9 @@ async def api_burn_zip(batch_id: str):
     import zipfile
     from fastapi.responses import FileResponse
 
-    batch_dir = BURN_DIR / batch_id
+    batch_dir = _confined_batch_dir(batch_id)
+    if batch_dir is None:
+        return JSONResponse({"error": "Invalid batch id"}, status_code=400)
     if not batch_dir.exists():
         return JSONResponse({"error": "Batch not found"}, status_code=404)
 
@@ -409,7 +446,7 @@ async def ws_burn(ws: WebSocket):
         results = []
 
         for i, pair in enumerate(pairs):
-            video_abs = str(VIDEO_DIR / pair["videoPath"])
+            video_abs = _confined_video_path(pair.get("videoPath"))
             overlay_png = pair.get("overlayPng")  # base64 PNG from browser canvas
             color_correction = pair.get("colorCorrection")
             out_name = f"burned_{i:03d}.mp4"
@@ -422,6 +459,8 @@ async def ws_burn(ws: WebSocket):
             })
 
             try:
+                if video_abs is None:
+                    raise ValueError("Invalid video path")
                 if overlay_png or color_correction:
                     await burn_video(
                         video_abs, overlay_png, out_path, color_correction,
