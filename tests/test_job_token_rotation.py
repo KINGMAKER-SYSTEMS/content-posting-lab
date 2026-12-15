@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 import routers.control_plane as cp
+import services.job_token_rotation as rotation
 from scripts.rotate_job_download_token import main
 from services.generation_recovery import store_lock
 from services.job_token_rotation import RotationRefused, inspect_job, rotate_job
@@ -145,6 +146,73 @@ def test_dry_run_and_apply_change_only_selected_token_without_secret_output(stor
     assert refused_thumb.value.status_code == 403
     assert cp.job_download(TARGET, 0, token=after["jobs"][TARGET]["token"]).path.name == "clip.mp4"
     assert cp.job_thumbnail(TARGET, 0, token=after["jobs"][TARGET]["token"]).path.name == "thumb.jpg"
+
+
+@pytest.mark.parametrize("failure_point", ["fsync", "replace"])
+def test_atomic_write_failure_is_private_and_retryable(store, monkeypatch, capsys, failure_point):
+    store.parent.chmod(0o700)
+    current = _read(store)
+    current["jobs"][TARGET]["signedUrlTokenRotation"] = {
+        "at": "2026-10-10T12:00:00+00:00",
+        "reason": "scheduled_credential_rotation",
+        "count": 3,
+    }
+    atomic_save(store, current)
+    before_bytes = store.read_bytes()
+    assert main(["--store", str(store), "--job-id", TARGET, "--dry-run"]) == 0
+    revision = json.loads(capsys.readouterr().out)["jobRevisionSha256"]
+    apply_args = ["--store", str(store), "--job-id", TARGET, "--apply",
+                  "--expected-job-sha256", revision]
+    replacement = "synthetic-replacement-signed-url-token"
+    private_error = "synthetic storage failure token=" + replacement
+    temporary = store.with_suffix(f"{store.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
+    calls = []
+
+    def fail_before_commit(*args):
+        pending = _read(temporary)
+        assert pending["jobs"][TARGET]["token"] == replacement
+        assert pending["jobs"][TARGET]["signedUrlTokenRotation"]["count"] == 4
+        assert temporary.stat().st_mode & 0o077 == 0
+        active_umask = os.umask(0o077)
+        os.umask(active_umask)
+        assert active_umask == 0o077
+        # Record only after the checks: rotation wraps every writer exception.
+        calls.append(failure_point)
+        raise OSError(private_error)
+
+    original_umask = os.umask(0o022)
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(rotation.secrets, "token_urlsafe", lambda size: replacement)
+            fault.setattr(os, failure_point, fail_before_commit)
+            assert main(apply_args) == 2
+        output = capsys.readouterr()
+        assert output.out == '{"reason": "store_write_failed", "status": "refused"}\n'
+        assert output.err == ""
+        for secret in (OLD_TOKEN, OTHER_TOKEN, replacement, private_error):
+            assert secret not in output.out + output.err
+        assert calls == [failure_point]
+        restored_umask = os.umask(0o022)
+        assert restored_umask == 0o022
+        assert store.read_bytes() == before_bytes
+        assert _read(store) == current
+        assert not temporary.exists()
+        assert not list(store.parent.glob(f"{store.name}.*.tmp"))
+
+        # The failed write did not consume the reviewed compare-and-set revision.
+        assert main(apply_args) == 0
+        output = capsys.readouterr()
+        assert json.loads(output.out)["status"] == "rotated"
+        assert output.err == ""
+        after = _read(store)
+        new_token = after["jobs"][TARGET]["token"]
+        assert new_token != OLD_TOKEN
+        assert new_token not in output.out
+        assert after["jobs"][TARGET]["signedUrlTokenRotation"]["count"] == 4
+        assert after["jobs"][OTHER] == current["jobs"][OTHER]
+        assert not list(store.parent.glob(f"{store.name}.*.tmp"))
+    finally:
+        os.umask(original_umask)
 
 
 def test_absent_or_archived_job_is_a_safe_no_op(store):
