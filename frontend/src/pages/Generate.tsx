@@ -95,6 +95,21 @@ function deliveredFileCount(videos: VideoEntry[]): number {
   }, 0);
 }
 
+function doneVideoPaths(videos: VideoEntry[]): string[] {
+  const out: string[] = [];
+  for (const v of videos) {
+    if (v.status !== 'done') continue;
+    if (v.crops && v.crops.length > 0) {
+      for (const c of v.crops) {
+        if (c.file) out.push(c.file);
+      }
+    } else if (v.file) {
+      out.push(v.file);
+    }
+  }
+  return out;
+}
+
 interface PromptEntry {
   prompt: string;
   provider: string;
@@ -780,10 +795,14 @@ export function GeneratePage() {
     });
   }, []);
 
+  const allSelectableVideoPaths = useMemo(
+    () => Array.from(new Set(generateJobs.flatMap((j) => doneVideoPaths(j.videos)))),
+    [generateJobs],
+  );
+
   const selectAllFromJob = useCallback((job: Job) => {
-    const paths = job.videos
-      .filter((v) => v.status === 'done' && typeof v.file === 'string')
-      .map((v) => v.file as string);
+    const paths = doneVideoPaths(job.videos);
+    if (paths.length === 0) return;
     setSelectedVideos((prev) => {
       const next = new Set(prev);
       const allSelected = paths.every((p) => next.has(p));
@@ -794,14 +813,14 @@ export function GeneratePage() {
   }, []);
 
   const selectAllVideos = useCallback(() => {
-    const allPaths = generateJobs.flatMap((j) =>
-      j.videos.filter((v) => v.status === 'done' && typeof v.file === 'string').map((v) => v.file as string)
-    );
+    if (allSelectableVideoPaths.length === 0) return;
     setSelectedVideos((prev) => {
-      if (prev.size === allPaths.length && allPaths.every((p) => prev.has(p))) return new Set();
-      return new Set(allPaths);
+      if (prev.size === allSelectableVideoPaths.length && allSelectableVideoPaths.every((p) => prev.has(p))) {
+        return new Set();
+      }
+      return new Set(allSelectableVideoPaths);
     });
-  }, [generateJobs]);
+  }, [allSelectableVideoPaths]);
 
   const sendSelectedToBurn = useCallback(() => {
     const paths = Array.from(selectedVideos);
@@ -809,16 +828,11 @@ export function GeneratePage() {
     primeBurnSelection({ videoPaths: paths });
     setSelectMode(false);
     setSelectedVideos(new Set());
-    navigate('/burn');
+    navigate('/captions/burn');
   }, [selectedVideos, primeBurnSelection, navigate, addNotification]);
 
   const sendSelectionToBurn = (job: Job) => {
-    const videoPaths = job.videos.reduce<string[]>((paths, video) => {
-      if (video.status === 'done' && typeof video.file === 'string') {
-        paths.push(video.file);
-      }
-      return paths;
-    }, []);
+    const videoPaths = doneVideoPaths(job.videos);
 
     if (videoPaths.length === 0) {
       addNotification('info', 'No completed videos available to preselect in Burn yet.');
@@ -826,7 +840,7 @@ export function GeneratePage() {
     }
 
     primeBurnSelection({ videoPaths });
-    navigate('/burn');
+    navigate('/captions/burn');
   };
 
   // Live CSS preview for the batch color-correct sliders, shown on selected
@@ -850,20 +864,10 @@ export function GeneratePage() {
 
   // Every done video file in the live feed (including per-crop outputs).
   // Archived jobs are excluded — Download All targets visible work only.
-  const allDoneVideoPaths = useMemo(() => {
-    const out: string[] = [];
-    for (const job of liveJobs) {
-      for (const v of job.videos) {
-        if (v.status !== 'done') continue;
-        if (v.crops && v.crops.length > 0) {
-          for (const c of v.crops) if (c.file) out.push(c.file);
-        } else if (v.file) {
-          out.push(v.file);
-        }
-      }
-    }
-    return out;
-  }, [liveJobs]);
+  const allDoneVideoPaths = useMemo(
+    () => liveJobs.flatMap((job) => doneVideoPaths(job.videos)),
+    [liveJobs],
+  );
 
   const runBatchColorCorrect = useCallback(async () => {
     if (allDoneVideoPaths.length === 0) {
@@ -907,14 +911,7 @@ export function GeneratePage() {
         const allTerminal = job.videos.every(isTerminal);
         const anyError = job.videos.some((v) => v.status === 'error' || v.status === 'failed');
         if (!allTerminal || anyError) continue;
-        const jobPaths: string[] = [];
-        for (const v of job.videos) {
-          if (v.crops && v.crops.length > 0) {
-            for (const c of v.crops) if (c.file) jobPaths.push(c.file);
-          } else if (v.file) {
-            jobPaths.push(v.file);
-          }
-        }
+        const jobPaths = doneVideoPaths(job.videos);
         if (jobPaths.length > 0 && jobPaths.every((p) => downloadedSet.has(p))) {
           toArchive.push(job.id);
         }
@@ -1153,7 +1150,8 @@ export function GeneratePage() {
                         type="button"
                         onClick={async (e) => {
                           e.stopPropagation();
-                          const project = job.project || 'quick-test';
+                          const project = job.project || activeProjectName;
+                          if (!project) return;
                           try {
                             const r = await fetchApiResponse(`/api/video/file?project=${encodeURIComponent(project)}&path=${encodeURIComponent(file!)}`, { method: 'DELETE' });
                             if (!r.ok) throw new Error('Failed');
@@ -1161,7 +1159,14 @@ export function GeneratePage() {
                               if (vi !== vIdx) return vv;
                               if (vv.crops && vv.crops.length > 0) {
                                 const remainingCrops = vv.crops.filter((c) => c.file !== file);
-                                if (remainingCrops.length > 0) return { ...vv, crops: remainingCrops };
+                                if (remainingCrops.length > 0) {
+                                  return {
+                                    ...vv,
+                                    crops: remainingCrops,
+                                    file: vv.file === file ? remainingCrops[0].file : vv.file,
+                                    url: vv.file === file ? remainingCrops[0].url : vv.url,
+                                  };
+                                }
                               }
                               return { ...vv, status: 'failed' as const, error: 'Deleted', file: undefined, url: undefined, crops: undefined };
                             });
@@ -1205,7 +1210,12 @@ export function GeneratePage() {
             <div className="flex gap-2 justify-end mt-2 flex-wrap">
               {selectMode ? (
                 <Button variant="outline" size="sm" onClick={() => selectAllFromJob(job)}>
-                  {job.videos.filter((v) => v.status === 'done' && v.file).every((v) => selectedVideos.has(v.file!)) ? 'Deselect Job' : 'Select Job'}
+                  {(() => {
+                    const jobPaths = doneVideoPaths(job.videos);
+                    return jobPaths.length > 0 && jobPaths.every((p) => selectedVideos.has(p))
+                      ? 'Deselect Job'
+                      : 'Select Job';
+                  })()}
                 </Button>
               ) : (
                 <Button variant="secondary" size="sm" onClick={() => sendSelectionToBurn(job)}>
@@ -1769,7 +1779,9 @@ export function GeneratePage() {
             <div className="flex items-center gap-3">
               <Badge variant="secondary">{selectedVideos.size} selected</Badge>
               <Button variant="ghost" size="sm" onClick={selectAllVideos}>
-                {selectedVideos.size === generateJobs.reduce((n, j) => n + j.videos.filter((v) => v.status === 'done' && v.file).length, 0) ? 'Deselect All' : 'Select All'}
+                {allSelectableVideoPaths.length > 0 && allSelectableVideoPaths.every((p) => selectedVideos.has(p))
+                  ? 'Deselect All'
+                  : 'Select All'}
               </Button>
             </div>
             <Button size="sm" disabled={selectedVideos.size === 0} onClick={sendSelectedToBurn}>
