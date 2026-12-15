@@ -421,7 +421,7 @@ async def caption_history(project: str = Query(default="quick-test")):
     """
     import csv as csv_mod
 
-    caption_dir = get_project_caption_dir(project)
+    caption_dir = _caption_dir(project)
     if not caption_dir.exists():
         return {"batches": []}
 

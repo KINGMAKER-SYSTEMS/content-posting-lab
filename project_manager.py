@@ -40,6 +40,10 @@ def is_reserved_volume_dir(name: str) -> bool:
     return name in RESERVED_VOLUME_DIRS or name.startswith("_")
 
 
+class InvalidProjectName(ValueError):
+    """Raised when a project name cannot safely identify a project."""
+
+
 def sanitize_project_name(name: str) -> str:
     """
     Sanitize project name for filesystem safety.
@@ -61,11 +65,11 @@ def sanitize_project_name(name: str) -> str:
             sanitization, or names a reserved volume dir (is_reserved_volume_dir)
     """
     if not name or not isinstance(name, str):
-        raise ValueError("Project name must be a non-empty string")
+        raise InvalidProjectName("Project name must be a non-empty string")
 
     # Block path traversal attempts
     if ".." in name or "/" in name or "\\" in name:
-        raise ValueError(
+        raise InvalidProjectName(
             "Project name cannot contain path traversal characters (.., /, \\)"
         )
 
@@ -80,12 +84,12 @@ def sanitize_project_name(name: str) -> str:
 
     # Ensure not empty after sanitization
     if not sanitized:
-        raise ValueError(
+        raise InvalidProjectName(
             "Project name must contain at least one alphanumeric character"
         )
 
     if is_reserved_volume_dir(sanitized):
-        raise ValueError(f"'{sanitized}' is reserved for service state, not a project")
+        raise InvalidProjectName(f"'{sanitized}' is reserved for service state, not a project")
 
     return sanitized
 
