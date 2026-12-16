@@ -477,6 +477,46 @@ describe('CaptionsPage', () => {
     expect(clickSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('exports the edited table rows as CSV when a caption was changed in the table', async () => {
+    vi.stubEnv('VITE_APP_API_KEY', 'captions-api-key');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response('video_id,video_url,caption,error\n1,https://tiktok.com/@artist1/video/1,caption text,', {
+          status: 200,
+          headers: { 'Content-Type': 'text/csv' },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { createObjectURL, revokeObjectURL } = mockObjectUrls('blob:edited-csv');
+    const clicked: Array<{ href: string; download: string }> = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({ href: this.href, download: this.download });
+    });
+
+    await completeScrape('artist1');
+
+    fireEvent.click(screen.getByRole('button', { name: /Table/i }));
+    const textarea = await screen.findByRole('textarea');
+    fireEvent.change(textarea, { target: { value: 'corrected text' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+
+    await waitFor(() => {
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+    });
+    // The edited rows are serialized locally; the backend's original CSV is not fetched.
+    expect(fetchMock).toHaveBeenCalledTimes(1); // only the in-page history load
+    expect(clicked).toEqual([{ href: 'blob:edited-csv', download: 'artist1_captions.csv' }]);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:edited-csv');
+
+    const blob = (createObjectURL.mock.calls as unknown[][])[0][0] as Blob;
+    await expect(blob.text()).resolves.toBe(
+      'video_id,video_url,caption,error\n"1","https://tiktok.com/@artist1/video/1","corrected text",""',
+    );
+  });
+
   it('downloads per-batch history CSV with x-api-key on 200 and notifies on 401', async () => {
     vi.stubEnv('VITE_APP_API_KEY', 'captions-api-key');
     let exportCalls = 0;
