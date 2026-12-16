@@ -670,8 +670,13 @@ export function GeneratePage() {
 
   const clearHistory = async () => {
     if (!activeProjectName) return;
-    await fetchApiResponse(`/api/video/prompts?project=${encodeURIComponent(activeProjectName)}`, { method: 'DELETE' });
-    setPromptHistory([]);
+    try {
+      const resp = await fetchApiResponse(`/api/video/prompts?project=${encodeURIComponent(activeProjectName)}`, { method: 'DELETE' });
+      if (!resp.ok) throw new Error(`Failed to clear history (${resp.status})`);
+      setPromptHistory([]);
+    } catch {
+      addNotification('error', 'Failed to clear prompt history');
+    }
   };
 
   const handleSubmit: React.FormEventHandler<HTMLFormElement> = async (e) => {

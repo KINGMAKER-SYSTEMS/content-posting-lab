@@ -909,7 +909,8 @@ export function ClipperPage() {
   const deletePastJob = async (jobId: string) => {
     if (!activeProjectName) return;
     try {
-      await fetchApiResponse(`/api/clipper/jobs/${jobId}?project=${encodeURIComponent(activeProjectName)}`, { method: 'DELETE' });
+      const resp = await fetchApiResponse(`/api/clipper/jobs/${encodeURIComponent(jobId)}?project=${encodeURIComponent(activeProjectName)}`, { method: 'DELETE' });
+      if (!resp.ok) throw new Error(`Delete failed (${resp.status})`);
       setPastJobs((prev) => prev.filter((j) => j.job_id !== jobId));
       if (resultJobId === jobId) { setResultClips([]); setResultJobId(null); setStage('ingest'); }
     } catch { addNotification('error', 'Failed to delete job'); }
@@ -918,7 +919,7 @@ export function ClipperPage() {
   const downloadAll = async (jobId: string) => {
     if (!activeProjectName) return;
     try {
-      const url = apiUrl(`/api/clipper/jobs/${jobId}/download-all?project=${encodeURIComponent(activeProjectName)}`);
+      const url = apiUrl(`/api/clipper/jobs/${encodeURIComponent(jobId)}/download-all?project=${encodeURIComponent(activeProjectName)}`);
       const resp = await fetch(url, withApiKey());
       if (!resp.ok) {
         const text = await resp.text();
