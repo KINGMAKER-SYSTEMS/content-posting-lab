@@ -497,8 +497,22 @@ describe('CaptionsPage', () => {
 
     await completeScrape('artist1');
 
+    // Populate the table rows the way a live scrape does, then correct a caption in the table.
+    act(() => {
+      latestOptions?.onMessage?.({
+        data: JSON.stringify({
+          event: 'urls_collected',
+          count: 1,
+          urls: ['https://tiktok.com/@artist1/video/1'],
+        }),
+      } as MessageEvent);
+      latestOptions?.onMessage?.({
+        data: JSON.stringify({ event: 'ocr_done', index: 0, video_id: '1', caption: 'caption text' }),
+      } as MessageEvent);
+    });
+
     fireEvent.click(screen.getByRole('button', { name: /Table/i }));
-    const textarea = await screen.findByRole('textarea');
+    const textarea = await screen.findByDisplayValue('caption text');
     fireEvent.change(textarea, { target: { value: 'corrected text' } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
@@ -507,7 +521,7 @@ describe('CaptionsPage', () => {
       expect(createObjectURL).toHaveBeenCalledTimes(1);
     });
     // The edited rows are serialized locally; the backend's original CSV is not fetched.
-    expect(fetchMock).toHaveBeenCalledTimes(1); // only the in-page history load
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(clicked).toEqual([{ href: 'blob:edited-csv', download: 'artist1_captions.csv' }]);
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:edited-csv');
 
