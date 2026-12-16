@@ -1057,4 +1057,89 @@ describe('GeneratePage', () => {
     expect(jobAPollCount).toBe(1);
     expect(getPollStatus('job-unmount-a')).toBeUndefined();
   });
+
+describe('GeneratePage prompt history clear', () => {
+  const historyEntry = {
+    prompt: 'Persist this prompt',
+    provider: 'wan-t2v',
+    count: 1,
+    duration: 10,
+    aspect_ratio: '16:9',
+    resolution: '720p',
+    has_media: false,
+    job_id: 'job-hist-1',
+    timestamp: new Date().toISOString(),
+  };
+
+  beforeEach(() => {
+    useWorkflowStore.setState({
+      activeProjectName: 'demo',
+      notifications: [],
+      generateJobs: [],
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('keeps prompt history and notifies error when clearing history fails', async () => {
+    customFetchHandler = (url, init) => {
+      if (url.includes('/api/video/prompts') && init?.method === 'DELETE') {
+        return jsonResponse({ detail: 'boom' }, 500);
+      }
+      if (url.includes('/api/video/prompts')) {
+        return jsonResponse([historyEntry]);
+      }
+      return undefined;
+    };
+
+    renderGeneratePage();
+
+    await waitFor(() => {
+      expect(screen.getByText('Persist this prompt')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear history' }));
+
+    await waitFor(() => {
+      expect(
+        useWorkflowStore
+          .getState()
+          .notifications.some((n) => n.type === 'error' && n.message === 'Failed to clear prompt history'),
+      ).toBe(true);
+    });
+    expect(screen.getByText('Persist this prompt')).toBeTruthy();
+  });
+
+  it('clears prompt history when the delete succeeds', async () => {
+    const deleteUrls: string[] = [];
+    customFetchHandler = (url, init) => {
+      if (url.includes('/api/video/prompts') && init?.method === 'DELETE') {
+        deleteUrls.push(url);
+        return jsonResponse({ deleted: true }, 200);
+      }
+      if (url.includes('/api/video/prompts')) {
+        return jsonResponse([historyEntry]);
+      }
+      return undefined;
+    };
+
+    renderGeneratePage();
+
+    await waitFor(() => {
+      expect(screen.getByText('Persist this prompt')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear history' }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('Persist this prompt')).toBeNull();
+    });
+    expect(deleteUrls).toEqual(['/api/video/prompts?project=demo']);
+  });
 });
+
+});
+
