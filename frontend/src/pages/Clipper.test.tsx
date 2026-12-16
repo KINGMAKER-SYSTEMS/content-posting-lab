@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { ClipperPage } from './Clipper';
 import { useWorkflowStore } from '../stores/workflowStore';
 
@@ -28,6 +28,29 @@ function getStagedCard(title: string): HTMLElement {
   const card = titleBtn.closest('div')?.parentElement;
   if (!card) throw new Error(`Could not locate card container for ${title}`);
   return card;
+}
+
+function LocationDisplay() {
+  const location = useLocation();
+  return <div data-testid="location-pathname">{location.pathname}</div>;
+}
+
+function mockFetchWithDownloads(responses: ReturnType<typeof makeDownloadResponse>[]) {
+  let downloadCall = 0;
+  return vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('/api/clipper/jobs')) {
+      return Promise.resolve(new Response(JSON.stringify({ jobs: [] }), { status: 200 }));
+    }
+    if (url.includes('/api/clipper/cookies/status')) {
+      return Promise.resolve(new Response(JSON.stringify({ configured: false, source: null }), { status: 200 }));
+    }
+    if (url.includes('/api/clipper/download-url')) {
+      const body = responses[downloadCall++];
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    }
+    return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+  });
 }
 
 describe('ClipperPage staged file identity', () => {
@@ -59,24 +82,6 @@ describe('ClipperPage staged file identity', () => {
     });
   }
 
-  function mockFetchWithDownloads(responses: ReturnType<typeof makeDownloadResponse>[]) {
-    let downloadCall = 0;
-    return vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes('/api/clipper/jobs')) {
-        return Promise.resolve(new Response(JSON.stringify({ jobs: [] }), { status: 200 }));
-      }
-      if (url.includes('/api/clipper/cookies/status')) {
-        return Promise.resolve(new Response(JSON.stringify({ configured: false, source: null }), { status: 200 }));
-      }
-      if (url.includes('/api/clipper/download-url')) {
-        const body = responses[downloadCall++];
-        return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
-      }
-      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
-    });
-  }
-
   it('keeps two videos with duplicate server index 0 independent when expanding, trimming, and removing', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     mockFetchWithDownloads([
@@ -87,6 +92,7 @@ describe('ClipperPage staged file identity', () => {
     render(
       <MemoryRouter>
         <ClipperPage />
+        <LocationDisplay />
       </MemoryRouter>,
     );
 
@@ -310,5 +316,61 @@ describe('ClipperPage staged file identity', () => {
     await act(async () => { await Promise.resolve(); });
     await act(async () => { await Promise.resolve(); });
     expect(screen.queryByText(/stale-a-job/)).toBeNull();
+  });
+});
+
+describe('ClipperPage Send to Burn routing', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useWorkflowStore.setState({
+      activeProjectName: 'demo',
+      notifications: [],
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it('clicking Use in Burn primes the selection and navigates to /captions/burn', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/clipper/jobs')) {
+        return Promise.resolve(new Response(JSON.stringify({ jobs: [{
+          job_id: 'job_abc123',
+          label: 'demo batch',
+          clip_count: 1,
+          clips: [{
+            name: 'video-a_000.mp4',
+            url: '/projects/demo/clips/_staging_batch_a/video-a_000.mp4',
+            thumb_url: null,
+          }],
+        }] }), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/create/clipper']}>
+        <ClipperPage />
+        <LocationDisplay />
+      </MemoryRouter>,
+    );
+
+    // Open the past job so the results stage renders its "Use in Burn" action.
+    fireEvent.click(await screen.findByRole('button', { name: /demo batch/ }));
+    const useInBurn = await screen.findByRole('button', { name: 'Use in Burn' });
+    expect(screen.getByTestId('location-pathname').textContent).toBe('/create/clipper');
+
+    fireEvent.click(useInBurn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-pathname').textContent).toBe('/captions/burn');
+    });
+    expect(useWorkflowStore.getState().burnSelection.videoPaths).toEqual([
+      'clips/_staging_batch_a/video-a_000.mp4',
+    ]);
   });
 });
