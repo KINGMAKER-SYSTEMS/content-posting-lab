@@ -79,12 +79,13 @@ function AppShell() {
       const list = payload.projects ?? [];
       setProjects(list);
       updateProjectStats(list);
+      // Only a completed fetch reconciles the selection. A failed refresh
+      // keeps the last successful list and the active project: a network
+      // error is not evidence that projects were deleted.
+      setProjectsLoaded(true);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to load projects';
       addNotification('error', message);
-      setProjects([]);
-    } finally {
-      setProjectsLoaded(true);
     }
   }, [addNotification, updateProjectStats]);
 
