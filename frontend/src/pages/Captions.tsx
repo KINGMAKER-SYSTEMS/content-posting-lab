@@ -98,6 +98,10 @@ export function CaptionsPage() {
   const frameProgressSetRef = useRef<Set<number>>(new Set());
   const ocrProgressSetRef = useRef<Set<number>>(new Set());
   const copyResetTimerRef = useRef<number | null>(null);
+  // The project that owned the current scrape/results. Captured at start so a
+  // global project switch mid-run (the page stays mounted) cannot redirect the
+  // start payload, completion bookkeeping or CSV exports to another project.
+  const scrapeProjectRef = useRef<string | null>(null);
 
   const wsEndpoint = isScraping && jobId ? wsUrl(`/api/captions/ws/${jobId}`) : null;
 
@@ -262,9 +266,10 @@ export function CaptionsPage() {
         setStatusText('Complete');
         setLogs((prev) => [...prev, `[done] Completed ${data.results.length} results`]);
         setResults(data.results || []);
-        if (activeProjectName && data.username) {
+        const scrapeProject = scrapeProjectRef.current ?? activeProjectName;
+        if (scrapeProject && data.username) {
           setCsvExport({
-            path: `/api/captions/export/${encodeURIComponent(data.username)}?project=${encodeURIComponent(activeProjectName)}`,
+            path: `/api/captions/export/${encodeURIComponent(data.username)}?project=${encodeURIComponent(scrapeProject)}`,
             filename: `${data.username}_captions.csv`,
           });
           addScrapedCaption(data.username);
@@ -293,12 +298,13 @@ export function CaptionsPage() {
 
   const { status, error, sendMessage, reconnect, clearStartPayload } = useWebSocket(wsEndpoint, {
     onOpen: () => {
-      if (!activeProjectName) return;
+      const startProject = scrapeProjectRef.current ?? activeProjectName;
+      if (!startProject) return;
       setStatusText('Scanning profile...');
       setShowStatusSpinner(true);
       sendMessage({
         action: 'start', profile_url: profileUrl,
-        max_videos: maxVideos, sort: sortBy, project: activeProjectName,
+        max_videos: maxVideos, sort: sortBy, project: startProject,
       });
     },
     onMessage: (event) => {
@@ -330,6 +336,7 @@ export function CaptionsPage() {
   const handleStart: FormEventHandler<HTMLFormElement> = (event) => {
     event.preventDefault();
     if (!profileUrl || !activeProjectName) return;
+    scrapeProjectRef.current = activeProjectName;
     setJobId(Math.random().toString(36).slice(2, 10));
     setHasStarted(true);
     setActiveTab('grid');
@@ -386,9 +393,10 @@ export function CaptionsPage() {
   };
 
   const exportCsv = () => {
-    if (lastUsername && activeProjectName && !hasCaptionEdits) {
+    const exportProject = scrapeProjectRef.current ?? activeProjectName;
+    if (lastUsername && exportProject && !hasCaptionEdits) {
       void downloadCsvFile(
-        `/api/captions/export/${encodeURIComponent(lastUsername)}?project=${encodeURIComponent(activeProjectName)}`,
+        `/api/captions/export/${encodeURIComponent(lastUsername)}?project=${encodeURIComponent(exportProject)}`,
         `${lastUsername}_captions.csv`,
       );
       return;
