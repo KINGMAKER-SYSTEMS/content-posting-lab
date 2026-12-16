@@ -499,11 +499,13 @@ class _FinalRate:
     ``rate`` is the final's one constant rate (None: the preset's 30, the rate
     could not be read). ``resample``: it is not the body's own, so the graph's
     fps step makes the change. ``keep_times``: a variable-rate body keeps each
-    frame's own time (no constant rate at all).
+    frame's own time (no constant rate at all). ``keep_every``: the final keeps
+    one body frame in every ``keep_every`` (60p to 30 is 2), else 1.
     """
     rate: Fraction | None = None
     resample: bool = False
     keep_times: bool = False
+    keep_every: int = 1
 
 
 # One frame-timing reading shared by both twins of a paired final, by rate cap.
@@ -552,7 +554,30 @@ def _read_final_frame_rate(source: Path, tools: RenderTools, max_rate: Fraction 
     rate = delivery_frame_rate(native)
     if max_rate is not None and rate > max_rate:
         rate = max_rate if native <= max_rate * Fraction(101, 100) else native / math.ceil(native / max_rate)
-    return _FinalRate(rate, rate != native)
+    step = native / rate
+    return _FinalRate(rate, rate != native, keep_every=int(step) if step > 1 and step.denominator == 1 else 1)
+
+
+def _rate_step(timing: _FinalRate, rate: Fraction) -> str:
+    """The graph step that puts the final's frames on its own ``rate`` grid.
+
+    When the final keeps one body frame in every k, the frame nearest each grid
+    point is kept first, then ``fps`` sets the times. ``fps`` alone keeps the
+    LAST frame that rounds to a grid point: for a 50p body at 25 the frames
+    between grid points round exactly half way, so which ones are kept turns
+    on one timestamp tick. A body whose frames start a tick early kept every
+    in-between frame, up to one body frame (20 ms) off the sound. A frame is
+    kept here when it is within half a body frame of a grid point, measured on
+    a half-open window, so exactly one body frame per grid point and never a
+    frame that only rounds onto it. The first frame is always kept: a body
+    that starts between grid points still opens on its own first frame, as
+    before, instead of a repeat of the second.
+    """
+    text = frame_rate_text(rate)
+    if timing.keep_every <= 1:
+        return f"fps={text}"
+    k = timing.keep_every
+    return f"select='max(eq(n\\,0)\\,lt(mod(t*({text})+1/{2 * k}\\,1)\\,1/{k}))',fps={text}"
 
 
 def _repair_frame_rate_cap() -> Fraction:
@@ -593,14 +618,14 @@ def _video_graph(source_probe: MediaProbe, frame_height: int | None = None, *, i
         # same one the encoder gets), so this passes each frame through. When
         # that reading failed, both twins resample to 30 fps together, which
         # repeats frames of a 24/25 fps body, as before #414.
-        chain.append(f"fps={frame_rate_text(timing.rate or Fraction(30))}")
+        chain.append(_rate_step(timing, timing.rate) if timing.rate else "fps=30")
     elif timing.resample and timing.rate is not None:
         # The final's rate is not the body's own (60p kept at every second
         # frame, a sub-20 fps body shown k times, a repair capped at 30). The
-        # fps step picks the frames on the final's own grid, which is the
-        # sound's clock; the encoder's -r alone could keep the frames between
-        # grid points instead, up to one source frame off the sound.
-        chain.append(f"fps={frame_rate_text(timing.rate)}")
+        # rate step picks the frames on the final's own grid, which is the
+        # sound's clock (see _rate_step); the encoder's -r alone could keep the
+        # frames between grid points instead, up to one source frame off the sound.
+        chain.append(_rate_step(timing, timing.rate))
     if in_app:
         # No caption overlay input: the clean clip is delivery-only. The
         # encoder's -pix_fmt yuv420p still turns the chain into the delivery
