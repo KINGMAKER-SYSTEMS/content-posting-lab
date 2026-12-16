@@ -75,6 +75,14 @@ export function SlideshowPage() {
   const [batchJob, setBatchJob] = useState<BatchJobStatus | null>(null);
   const [memeRendering, setMemeRendering] = useState(false);
   const memePollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Bumped by each render start so an older handler/poller can tell it was superseded.
+  const fanRenderSeqRef = useRef(0);
+  const memeRenderSeqRef = useRef(0);
+  // Tracks the project a render/poll belongs to. The POST await may resolve after
+  // a project switch, so each handler compares against this before starting a
+  // poller or applying state; the project-change effect clears the pollers.
+  const activeProjectRef = useRef(activeProjectName);
+  useEffect(() => { activeProjectRef.current = activeProjectName; }, [activeProjectName]);
 
   // ── Campaign sound picker (beat-synced slideshows) ──
   const [campaignSounds, setCampaignSounds] = useState<CampaignSound[]>([]);
@@ -231,6 +239,10 @@ export function SlideshowPage() {
     setSelectedCampaignSoundId('');
     setPreparedSound(null);
     setPrepareSoundError(null);
+    // Invalidate any render whose POST is still in flight, so its late response
+    // does not start a poller for a project that is no longer selected.
+    fanRenderSeqRef.current += 1;
+    memeRenderSeqRef.current += 1;
     if (pollingRef.current) { clearInterval(pollingRef.current); pollingRef.current = null; }
     if (memePollingRef.current) { clearInterval(memePollingRef.current); memePollingRef.current = null; }
     void fetchImages();
@@ -338,10 +350,27 @@ export function SlideshowPage() {
   const addAllImages = useCallback(() => { setB1Images(new Set(images.map((i) => i.name))); }, [images]);
   const clearB1Images = useCallback(() => { setB1Images(new Set()); }, []);
 
+  // ── Pollers ──
+  // Stop a poller and drop its rendering flag. Called for every terminal
+  // answer: complete, error, not_found (job gone, e.g. after a restart) and a
+  // non-OK poll response (a 500 must not leave the loop running forever).
+  const stopFanPagePolling = useCallback(() => {
+    if (pollingRef.current) { clearInterval(pollingRef.current); pollingRef.current = null; }
+    setRendering(false);
+  }, []);
+  const stopMemePolling = useCallback(() => {
+    if (memePollingRef.current) { clearInterval(memePollingRef.current); memePollingRef.current = null; }
+    setMemeRendering(false);
+  }, []);
+
   // ── Fan-page Render ──
 
   const handleRender = useCallback(async () => {
     if (!activeProjectName || b1Images.size === 0 || !b2Source) return;
+    const renderProject = activeProjectName;
+    // A newer render supersedes this one; only the latest may start a poller.
+    const renderSeq = ++fanRenderSeqRef.current;
+    stopFanPagePolling();
     setRendering(true);
     setJob(null);
 
@@ -369,31 +398,46 @@ export function SlideshowPage() {
       if (!res.ok) throw new Error(`Render request failed (${res.status})`);
       const data = await res.json();
       const newJobId = data.job_id as string;
+      // Project switched or a newer render started while the POST was in flight:
+      // this job is not ours to poll any more.
+      if (activeProjectRef.current !== renderProject || fanRenderSeqRef.current !== renderSeq) return;
 
       pollingRef.current = setInterval(async () => {
         try {
           const pollRes = await fetchApiResponse(`/api/slideshow/job/${newJobId}`);
-          if (!pollRes.ok) return;
+          // The project-change effect clears pollingRef; a tick already in
+          // flight (or from a superseded render) must not touch the current state.
+          if (activeProjectRef.current !== renderProject || fanRenderSeqRef.current !== renderSeq) return;
+          if (!pollRes.ok) {
+            stopFanPagePolling();
+            addNotification('error', `Render status check failed (${pollRes.status})`);
+            return;
+          }
           const pollData = (await pollRes.json()) as SlideshowRenderJob;
           setJob(pollData);
           if (pollData.status === 'complete' || pollData.status === 'error' || pollData.status === 'not_found') {
-            if (pollingRef.current) { clearInterval(pollingRef.current); pollingRef.current = null; }
-            setRendering(false);
+            stopFanPagePolling();
             if (pollData.status === 'complete') { addNotification('success', 'Slideshow render complete!'); void fetchRenders(); }
             else if (pollData.status === 'error') { addNotification('error', pollData.message || 'Render failed'); }
+            else { addNotification('error', 'Render job not found; the server may have restarted. Please render again.'); }
           }
         } catch { /* ignore */ }
       }, 1000);
     } catch (err) {
+      if (activeProjectRef.current !== renderProject || fanRenderSeqRef.current !== renderSeq) return;
       addNotification('error', err instanceof Error ? err.message : 'Render failed');
       setRendering(false);
     }
-  }, [activeProjectName, b1Images, b1Duration, b1ShuffleSpeed, b1Caption, b1FontFile, b1FontSize, b1TextX, b1TextY, b1MaxWidthPct, b2Source, b2SourceType, b2Duration, selectedAudio, addNotification, fetchRenders]);
+  }, [activeProjectName, b1Images, b1Duration, b1ShuffleSpeed, b1Caption, b1FontFile, b1FontSize, b1TextX, b1TextY, b1MaxWidthPct, b2Source, b2SourceType, b2Duration, selectedAudio, addNotification, fetchRenders, stopFanPagePolling]);
 
   // ── Meme Batch Render ──
 
   const handleMemeRender = useCallback(async () => {
     if (!activeProjectName || b1Images.size === 0 || !selectedCaptionSource || effectiveBatchSize < 1) return;
+    const renderProject = activeProjectName;
+    // A newer render supersedes this one; only the latest may start a poller.
+    const renderSeq = ++memeRenderSeqRef.current;
+    stopMemePolling();
     setMemeRendering(true);
     setBatchJob(null);
 
@@ -421,31 +465,43 @@ export function SlideshowPage() {
       if (!res.ok) throw new Error(`Meme render failed (${res.status})`);
       const data = await res.json();
       const newJobId = data.job_id as string;
+      // Project switched or a newer render started while the POST was in flight:
+      // this job is not ours to poll any more.
+      if (activeProjectRef.current !== renderProject || memeRenderSeqRef.current !== renderSeq) return;
 
       memePollingRef.current = setInterval(async () => {
         try {
           const pollRes = await fetchApiResponse(`/api/slideshow/job/${newJobId}`);
-          if (!pollRes.ok) return;
+          // The project-change effect clears memePollingRef; a tick already in
+          // flight (or from a superseded render) must not touch the current state.
+          if (activeProjectRef.current !== renderProject || memeRenderSeqRef.current !== renderSeq) return;
+          if (!pollRes.ok) {
+            stopMemePolling();
+            addNotification('error', `Batch status check failed (${pollRes.status})`);
+            return;
+          }
           const pollData = (await pollRes.json()) as BatchJobStatus;
           setBatchJob(pollData);
-          if (pollData.status === 'complete' || pollData.status === 'error') {
-            if (memePollingRef.current) { clearInterval(memePollingRef.current); memePollingRef.current = null; }
-            setMemeRendering(false);
+          if (pollData.status === 'complete' || pollData.status === 'error' || pollData.status === 'not_found') {
+            stopMemePolling();
             if (pollData.status === 'complete') {
               const ok = (pollData.items ?? []).filter((it) => it.status === 'complete').length;
               addNotification('success', `Batch complete: ${ok}/${pollData.batch_size} rendered`);
               void fetchRenders();
-            } else {
+            } else if (pollData.status === 'error') {
               addNotification('error', pollData.message || 'Batch render failed');
+            } else {
+              addNotification('error', 'Batch render job not found; the server may have restarted. Please render again.');
             }
           }
         } catch { /* ignore */ }
       }, 1000);
     } catch (err) {
+      if (activeProjectRef.current !== renderProject || memeRenderSeqRef.current !== renderSeq) return;
       addNotification('error', err instanceof Error ? err.message : 'Batch render failed');
       setMemeRendering(false);
     }
-  }, [activeProjectName, b1Images, b1Duration, b1ShuffleSpeed, selectedAudio, selectedCaptionSource, effectiveBatchSize, preparedSound, addNotification, fetchRenders]);
+  }, [activeProjectName, b1Images, b1Duration, b1ShuffleSpeed, selectedAudio, selectedCaptionSource, effectiveBatchSize, preparedSound, addNotification, fetchRenders, stopMemePolling]);
 
   // ── Use in Burn ──
 
