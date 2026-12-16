@@ -550,9 +550,13 @@ export function BurnPage() {
   const [batchLabel, setBatchLabel] = useState('');
   const [showExportBar, setShowExportBar] = useState(false);
   const [exportCount, setExportCount] = useState(0);
+  // The project the retained export bar belongs to. It is cleared when the
+  // workspace switches project so an old batch's download action can never
+  // run under the new project; a completion from a project the operator has
+  // left sets it for that project only, so it never shows under another.
+  const [exportProject, setExportProject] = useState<string | null>(null);
   const [renamingBatchId, setRenamingBatchId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
-
   const wrapRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const gridRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
@@ -683,8 +687,12 @@ export function BurnPage() {
 
   useEffect(() => {
     // The owning project of the rendered lists changed: nothing retained
-    // belongs to the workspace being shown now.
-    setBatchesOwner(null); setPairsProject(null); setRenamingBatchId(null);
+    // belongs to the workspace being shown now. The export bar and its
+    // counter belong to the old project's batch, and a retained rename
+    // editor would rename that project's batch under the new project.
+    setBatchesOwner(null); setPairsProject(null);
+    setRenamingBatchId(null);
+    setExportProject(null);
   }, [activeProjectName, setBatchesOwner]);
 
   const loadBatches = useCallback(async () => {
@@ -872,9 +880,12 @@ export function BurnPage() {
     }));
     wrapRefs.current = {};
     setPairs(np); setPairsProject(projectName); setSelectedIndex(-1); setInlineEditIndex(null);
-    // A new alignment in this project supersedes its earlier burn results.
-    setBurnResults((r) => (r?.project === projectName ? null : r));
+    // A new alignment supersedes every earlier burn result, in this project
+    // or another: the export bar and its batch download belong to the batch
+    // that preview produced, not to this new one.
+    setBurnResults(null);
     setShowExportBar(false); setExportCount(0); setBurnBatchId(null);
+    setExportProject(null);
     setProgressVisible(false); setProgressLabel(''); setProgressValue(0);
     if (burnSelection.videoPaths.length > 0 || burnSelection.captionSource) {
       consumeBurnSelection();
@@ -1132,6 +1143,7 @@ export function BurnPage() {
       // while the batch polled cleared pairsProject, so an operator who came
       // back would otherwise see "No Pairs Yet" beside "Done! 1/2 burned.".
       setBurnResults({ project: projectName, batchId, okCount, pairs: completed });
+      setExportProject(projectName);
       setExportCount(okCount); setProgressValue(100);
       setProgressLabel(`Done! ${okCount}/${pairs.length} burned.`);
 
@@ -1156,6 +1168,11 @@ export function BurnPage() {
 
   const handleRenameBatch = useCallback(async (batchId: string, label: string) => {
     if (!projectName || !label.trim()) return;
+    // The editor opens on a batch of the workspace's own project. If it is no
+    // longer in the shown list (a refresh replaced the list, or the workspace
+    // switched project and shows nothing yet) the PATCH must not run: it would
+    // rename a batch under the wrong project.
+    if (!shownBatches.some((b) => b.id === batchId)) { setRenamingBatchId(null); return; }
     try {
       const r = await fetchApiResponse(`/api/burn/batches/${encodeURIComponent(batchId)}/rename?project=${encodeURIComponent(projectName)}`, {
         method: 'PATCH',
@@ -1166,9 +1183,10 @@ export function BurnPage() {
       setRenamingBatchId(null);
       await loadBatches();
     } catch (e) {
+      setRenamingBatchId(null);
       addNotification('error', e instanceof Error ? e.message : 'Rename failed');
     }
-  }, [projectName, loadBatches, addNotification]);
+  }, [projectName, loadBatches, addNotification, shownBatches]);
 
   const handleRenameSourceFolder = useCallback(async (oldFolder: string, newName: string) => {
     const trimmed = newName.trim();
@@ -1742,7 +1760,7 @@ export function BurnPage() {
           </>
         ) : null}
 
-        {burnBatchId && exportCount > 0 ? (
+        {exportProject === projectName && showExportBar && burnBatchId && exportCount > 0 ? (
           <div className="mt-3 flex flex-col gap-2">
             <Button variant="outline" onClick={() => void downloadBatchZip(burnBatchId)} className="w-full">
               Download All Burned
@@ -1845,7 +1863,7 @@ export function BurnPage() {
               </CardContent>
             </Card>
 
-            {showExportBar && burnBatchId ? (
+            {exportProject === projectName && showExportBar && burnBatchId ? (
               <Card>
                 <CardContent className="flex items-center justify-between py-3">
                   <span className="text-sm text-muted-foreground">{exportCount} burned</span>
