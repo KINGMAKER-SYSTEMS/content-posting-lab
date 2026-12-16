@@ -137,3 +137,60 @@ def test_ws_burn_refuses_escaping_video_paths(client, env):
     outs = sorted(p.name for p in (burn_dir / msg["batchId"]).iterdir())
     assert outs == ["burned_003.mp4"]
     assert not (tmp_path / "burned_000.mp4").exists()
+
+
+@pytest.mark.parametrize("overlay", [False, True])
+def test_overlay_symlinked_output_refused(client, env, monkeypatch, overlay):
+    tmp_path, _, burn_dir = env
+    calls = []
+
+    async def fake_burn(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setattr(burn_server, "burn_video", fake_burn)
+    sentinel = tmp_path / "sentinel.mp4"
+    sentinel.write_bytes(b"sentinel")
+    (burn_dir / "b1").mkdir()
+    (burn_dir / "b1" / "burned_000.mp4").symlink_to(sentinel)
+    over = {"overlayPng": "AAAA"} if overlay else {}
+    r = _post(client, **over)
+    assert r.status_code == 400
+    assert r.json()["ok"] is False
+    assert sentinel.read_bytes() == b"sentinel"
+    assert calls == []
+
+
+def test_overlay_dangling_symlink_output_refused(client, env):
+    tmp_path, _, burn_dir = env
+    (burn_dir / "b1").mkdir()
+    target = tmp_path / "new-outside.mp4"
+    (burn_dir / "b1" / "burned_000.mp4").symlink_to(target)
+    assert _post(client).status_code == 400
+    assert not target.exists()
+
+
+def test_zip_symlinked_member_refused(client, env):
+    tmp_path, _, burn_dir = env
+    assert _post(client).status_code == 200
+    sentinel = tmp_path / "secret-member.mp4"
+    sentinel.write_bytes(b"outside-bytes")
+    member = burn_dir / "b1" / "burned_000.mp4"
+    member.unlink()
+    member.symlink_to(sentinel)
+    before = _snapshot(tmp_path)
+    r = client.get("/api/burn-zip/b1")
+    assert r.status_code == 400
+    assert _snapshot(tmp_path) == before
+    assert sentinel.read_bytes() == b"outside-bytes"
+    assert not (burn_dir / "b1" / "b1.zip").exists()
+
+
+def test_zip_symlinked_archive_destination_refused(client, env):
+    tmp_path, _, burn_dir = env
+    assert _post(client).status_code == 200
+    outside = tmp_path / "outside.zip"
+    outside.write_bytes(b"sentinel-zip")
+    (burn_dir / "b1" / "b1.zip").symlink_to(outside)
+    r = client.get("/api/burn-zip/b1")
+    assert r.status_code == 400
+    assert outside.read_bytes() == b"sentinel-zip"
