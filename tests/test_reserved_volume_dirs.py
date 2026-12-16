@@ -84,6 +84,51 @@ def test_create_project_refuses_reserved(isolated_projects_root):
         project_manager.create_project("_post_render")
 
 
+# ── delete project ──────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def reserved_dirs_as_projects(isolated_projects_root):
+    """Give every reserved dir a complete project layout.
+
+    delete_project rmtree's any existing directory that has both videos/ and
+    captions/, so these look exactly like a project. Only the reserved-name
+    refusal in sanitize_project_name then keeps DELETE away from the service
+    state; a delete path that skipped or lost that check would remove it.
+    """
+    root = isolated_projects_root
+    for name in RESERVED:
+        d = root / name
+        (d / "videos").mkdir(parents=True)
+        (d / "captions").mkdir()
+        (d / "jobs.sqlite").write_bytes(b"SQLite format 3\x00")
+        (d / "videos" / "private.mp4").write_bytes(b"mp4")
+        (d / "captions" / "captions.csv").write_text("video_id,video_url,caption,error\n")
+        batch = d / "burned" / "b1"
+        batch.mkdir(parents=True)
+        (batch / "burned_000.mp4").write_bytes(b"mp4")
+    return root
+
+
+def _files(root):
+    return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("name", RESERVED)
+def test_delete_project_refuses_reserved_and_keeps_state(client, reserved_dirs_as_projects, name):
+    target = reserved_dirs_as_projects / name
+    before = _files(target)
+
+    r = client.delete(f"/api/projects/{name}")
+
+    assert r.status_code == 400, r.text
+    assert "reserved" in r.json()["detail"]
+    assert target.is_dir()
+    assert _files(target) == before
+    assert (target / "jobs.sqlite").is_file()
+    assert (target / "videos" / "private.mp4").is_file()
+
+
 # ── burn overlay ────────────────────────────────────────────────────────────
 
 
