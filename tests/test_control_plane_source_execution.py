@@ -2861,6 +2861,7 @@ async def test_runner_fails_a_job_whose_page_seed_history_is_unknown(lab, monkey
 
     job = cp._load_jobs()["jobs"][job_id]
     assert job["status"] == "failed"
+    assert "page_seed_unknown" in job.get("error", "")
     assert not job.get("clips")
     # Control: the same job without the unknown page completes.
     store = cp._load_jobs()
@@ -2870,5 +2871,11 @@ async def test_runner_fails_a_job_whose_page_seed_history_is_unknown(lab, monkey
     store = cp._load_jobs()
     store[compaction.ARCHIVE_INDEX_KEY][compaction.SEED_UNKNOWN_PAGES_KEY] = []
     cp.atomic_save(cp._jobs_path(), store)
+    # The planner spreads cuts across the 180s master. This fixture file is
+    # 10s, so a window past its end fails the encode on Linux (ffmpeg exits
+    # non-zero) even though the seed itself is known. Pin the control cut
+    # onto the file, the same way every sibling runner test does.
+    _pin_cuts_to_first_frame(known_id)
     await cp._run_dossier_source(known_id)
-    assert cp._load_jobs()["jobs"][known_id]["status"] == "completed"
+    known = cp._load_jobs()["jobs"][known_id]
+    assert known["status"] == "completed", known.get("error")
