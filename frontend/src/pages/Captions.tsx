@@ -111,6 +111,14 @@ export function CaptionsPage() {
     [rows],
   );
 
+  const hasCaptionEdits = useMemo(() => {
+    const ocr = new Map(results.map((r) => [r.index, r.caption]));
+    return rows.some((row) => {
+      const original = ocr.get(row.index) ?? row.caption;
+      return row.caption !== original;
+    });
+  }, [results, rows]);
+
   const hasPendingSkeleton = useMemo(
     () => rows.some((row) => row.frameStatus === 'pending' && !row.b64),
     [rows],
@@ -378,7 +386,7 @@ export function CaptionsPage() {
   };
 
   const exportCsv = () => {
-    if (lastUsername && activeProjectName) {
+    if (lastUsername && activeProjectName && !hasCaptionEdits) {
       void downloadCsvFile(
         `/api/captions/export/${encodeURIComponent(lastUsername)}?project=${encodeURIComponent(activeProjectName)}`,
         `${lastUsername}_captions.csv`,
@@ -393,7 +401,7 @@ export function CaptionsPage() {
     const href = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = href;
-    a.download = 'captions.csv';
+    a.download = `${lastUsername ?? 'captions'}_captions.csv`;
     a.click();
     URL.revokeObjectURL(href);
   };
