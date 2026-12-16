@@ -929,7 +929,7 @@ export function ClipperPage() {
       .map((c) => { const m = c.url!.match(/\/clips\/(.+)$/); return m ? `clips/${m[1]}` : c.url!; });
     if (videoPaths.length === 0) { addNotification('info', 'No clips available.'); return; }
     primeBurnSelection({ videoPaths });
-    navigate('/burn');
+    navigate('/captions/burn');
   };
 
   if (!activeProjectName) {
