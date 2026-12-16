@@ -550,13 +550,11 @@ export function BurnPage() {
   const [batchLabel, setBatchLabel] = useState('');
   const [showExportBar, setShowExportBar] = useState(false);
   const [exportCount, setExportCount] = useState(0);
-  // The project the retained export bar / completion banner belongs to. Both
-  // are cleared when the workspace switches project so an old batch's
-  // download action can never run under the new project, and an in-flight
-  // completion from a project the operator has left cannot repopulate the
-  // new workspace.
+  // The project the retained export bar belongs to. It is cleared when the
+  // workspace switches project so an old batch's download action can never
+  // run under the new project; a completion from a project the operator has
+  // left sets it for that project only, so it never shows under another.
   const [exportProject, setExportProject] = useState<string | null>(null);
-  const [completionBannerProject, setCompletionBannerProject] = useState<string | null>(null);
   const [renamingBatchId, setRenamingBatchId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const wrapRefs = useRef<Record<number, HTMLDivElement | null>>({});
@@ -694,7 +692,7 @@ export function BurnPage() {
     // editor would rename that project's batch under the new project.
     setBatchesOwner(null); setPairsProject(null);
     setRenamingBatchId(null);
-    setExportProject(null); setCompletionBannerProject(null);
+    setExportProject(null);
   }, [activeProjectName, setBatchesOwner]);
 
   const loadBatches = useCallback(async () => {
@@ -887,7 +885,7 @@ export function BurnPage() {
     // that preview produced, not to this new one.
     setBurnResults(null);
     setShowExportBar(false); setExportCount(0); setBurnBatchId(null);
-    setExportProject(null); setCompletionBannerProject(null);
+    setExportProject(null);
     setProgressVisible(false); setProgressLabel(''); setProgressValue(0);
     if (burnSelection.videoPaths.length > 0 || burnSelection.captionSource) {
       consumeBurnSelection();
@@ -1146,7 +1144,6 @@ export function BurnPage() {
       // back would otherwise see "No Pairs Yet" beside "Done! 1/2 burned.".
       setBurnResults({ project: projectName, batchId, okCount, pairs: completed });
       setExportProject(projectName);
-      setCompletionBannerProject(projectName);
       setExportCount(okCount); setProgressValue(100);
       setProgressLabel(`Done! ${okCount}/${pairs.length} burned.`);
 
@@ -1264,10 +1261,7 @@ export function BurnPage() {
   const hasPairs = usablePairs.length > 0;
   // Finished results show only while this project shows none of its own
   // previews: they are read-only evidence, never a submission source.
-  const shownBurnResults = !hasPairs && burnResults?.project === projectName && completionBannerProject === projectName && showExportBar ? burnResults : null;
-  useEffect(() => {
-    if (shownBurnResults) setCompletionBannerProject(null);
-  }, [shownBurnResults, setCompletionBannerProject]);
+  const shownBurnResults = !hasPairs && burnResults?.project === projectName ? burnResults : null;
 
   if (!activeProjectName) {
     return (
