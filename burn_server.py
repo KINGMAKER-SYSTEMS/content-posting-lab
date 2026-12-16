@@ -360,6 +360,15 @@ def _confined_batch_dir(batch_id: object) -> Path | None:
     return batch_dir if is_within(batch_dir, BURN_DIR) else None
 
 
+def _is_symlink_leaf(path: Path) -> bool:
+    """True when `path` itself is a symlink (dangling or not).
+
+    Batch files are written and read through their leaf name, and writers
+    follow symlinks, so a leaf symlink is refused before any work is done.
+    """
+    return path.is_symlink()
+
+
 def _confined_video_path(video_rel: object) -> str | None:
     """Absolute source path inside VIDEO_DIR (symlinks resolved), or None."""
     if not isinstance(video_rel, str) or not video_rel or "\x00" in video_rel:
@@ -389,9 +398,14 @@ async def api_burn_overlay(request: Request):
         return JSONResponse(
             {"index": idx, "ok": False, "error": "Invalid video path"}, status_code=400
         )
+    mp4_leaf = batch_dir / f"burned_{idx:03d}.mp4"
+    if _is_symlink_leaf(mp4_leaf):
+        return JSONResponse(
+            {"index": idx, "ok": False, "error": "Invalid output path"}, status_code=400
+        )
     batch_dir.mkdir(exist_ok=True)
 
-    mp4_path = str(batch_dir / f"burned_{idx:03d}.mp4")
+    mp4_path = str(mp4_leaf)
 
     try:
         if overlay_b64 or color_correction:
@@ -444,7 +458,11 @@ async def api_burn_zip(batch_id: str):
     if not mp4s:
         return JSONResponse({"error": "No burned files in batch"}, status_code=404)
 
-    zip_path = str(batch_dir / f"{batch_id}.zip")
+    zip_leaf = batch_dir / f"{batch_id}.zip"
+    if any(_is_symlink_leaf(p) for p in [zip_leaf, *mp4s]):
+        return JSONResponse({"error": "Unsafe path in batch"}, status_code=400)
+
+    zip_path = str(zip_leaf)
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for mp4 in mp4s:
             zf.write(mp4, mp4.name)
