@@ -139,7 +139,11 @@ def _count_files(root: Path, extensions: set[str] | None = None) -> int:
 
     count = 0
     for f in root.rglob("*"):
-        if not f.is_file():
+        try:
+            if not f.is_file():
+                continue
+        except OSError:
+            # A file removed mid-scan (a render cleaning up) is skipped, not fatal.
             continue
         if extensions is not None and f.suffix.lower() not in extensions:
             continue
@@ -153,9 +157,13 @@ def _latest_mtime(*roots: Path) -> float | None:
         if not root.exists():
             continue
         for f in root.rglob("*"):
-            if not f.is_file():
+            try:
+                if not f.is_file():
+                    continue
+                mtime = f.stat().st_mtime
+            except OSError:
+                # A file removed between is_file() and stat() must not drop the project.
                 continue
-            mtime = f.stat().st_mtime
             if latest is None or mtime > latest:
                 latest = mtime
     return latest
