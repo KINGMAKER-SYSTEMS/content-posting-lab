@@ -197,3 +197,153 @@ describe("Slideshow fan-page render poller", () => {
     expect(jobCalls(fetchMock)).toHaveLength(1);
   });
 });
+
+// ── Render polling ──
+// GET /api/slideshow/job/{id} answers 200 {status: 'not_found'} once the server
+// lost the in-memory job (a restart), and a 500 while it is unhealthy. Both are
+// terminal: the poller stops, the rendering flag drops and the operator is told.
+const errorNotifications = () =>
+  useWorkflowStore.getState().notifications.filter((n) => n.type === 'error').map((n) => n.message);
+
+const json = (data: unknown) => ({ ok: true, status: 200, json: async () => data }) as Response;
+
+function stubRenderFetch(opts: { poll: () => Response; holdPost?: (release: () => void) => void }) {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/slideshow/project-videos')) return json({ videos: [{ name: 'clip.mp4', path: 'clip.mp4', full_path: 'videos/clip.mp4' }] });
+    if (url.includes('/slideshow/images')) return json({ images: [{ name: 'photo.jpg', path: 'photos/photo.jpg' }] });
+    if (url.includes('/slideshow/captions')) {
+      return json({ sources: [{ username: 'bank', csv_path: 'bank.csv', count: 3, captions: [
+        { text: 'one', video_id: '1', video_url: 'https://example.com/1' },
+        { text: 'two', video_id: '2', video_url: 'https://example.com/2' },
+        { text: 'three', video_id: '3', video_url: 'https://example.com/3' },
+      ] }] });
+    }
+    if (url.includes('/slideshow/render-meme') || url.includes('/slideshow/render-v2')) {
+      if (opts.holdPost) {
+        return new Promise<Response>((resolve) => { opts.holdPost!(() => resolve(json({ job_id: 'job-1' }))); });
+      }
+      return json({ job_id: 'job-1' });
+    }
+    if (/\/slideshow\/job\//.test(url)) return opts.poll();
+    return json({});
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+async function renderMemeReady() {
+  render(<MemoryRouter><SlideshowPage /></MemoryRouter>);
+  await screen.findAllByAltText('photo.jpg');
+  fireEvent.click(screen.getByRole('button', { name: 'Add All' }));
+  fireEvent.click(screen.getByRole('button', { name: /Meme/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /@bank/ }));
+}
+
+async function renderFanPageReady() {
+  render(<MemoryRouter><SlideshowPage /></MemoryRouter>);
+  await screen.findAllByAltText('photo.jpg');
+  fireEvent.click(screen.getByRole('button', { name: 'Add All' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Video' }));
+  await screen.findByRole('option', { name: 'clip.mp4' });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Block 2 video' }), { target: { value: 'clip.mp4' } });
+}
+
+describe('Slideshow render polling ends on a lost or failing job', () => {
+  it('re-enables Render and shows an error when the meme job is not_found', async () => {
+    useWorkflowStore.setState({ activeProjectName: 'project', notifications: [] });
+    let polls = 0;
+    const fetchMock = stubRenderFetch({ poll: () => { polls += 1; return json({ status: 'not_found', message: '' }); } });
+    await renderMemeReady();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Render \d+ Meme/ }));
+    await waitFor(() => { expect(screen.getByRole('button', { name: 'Rendering...' })).toBeTruthy(); });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Render \d+ Meme/ })).toBeTruthy();
+      expect(screen.getByRole('button', { name: /^Render \d+ Meme/ }).hasAttribute('disabled')).toBe(false);
+    }, { timeout: 4000 });
+    expect(errorNotifications().some((m) => /not found/i.test(m))).toBe(true);
+
+    // The interval is gone: no further polls once the job was reported missing.
+    const pollsAtStop = polls;
+    await act(async () => { await new Promise((r) => setTimeout(r, 1200)); });
+    expect(polls).toBe(pollsAtStop);
+    expect(fetchMock.mock.calls.filter(([url]) => /\/slideshow\/job\//.test(String(url))).length).toBe(pollsAtStop);
+  });
+
+  it('ends the meme poll and shows an error when the job poll is not OK', async () => {
+    useWorkflowStore.setState({ activeProjectName: 'project', notifications: [] });
+    let polls = 0;
+    stubRenderFetch({ poll: () => { polls += 1; return { ok: false, status: 500 } as Response; } });
+    await renderMemeReady();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Render \d+ Meme/ }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Render \d+ Meme/ }).hasAttribute('disabled')).toBe(false);
+    }, { timeout: 4000 });
+    expect(errorNotifications().some((m) => /500/.test(m))).toBe(true);
+    const pollsAtStop = polls;
+    await act(async () => { await new Promise((r) => setTimeout(r, 1200)); });
+    expect(polls).toBe(pollsAtStop);
+  });
+
+  it('does not leave memeRendering true when the project changes before the POST resolves', async () => {
+    useWorkflowStore.setState({ activeProjectName: 'first-project', notifications: [] });
+    let release: (() => void) | null = null;
+    const fetchMock = stubRenderFetch({
+      poll: () => json({ status: 'running' }),
+      holdPost: (r) => { release = r; },
+    });
+    await renderMemeReady();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Render \d+ Meme/ }));
+    await waitFor(() => { expect(release).not.toBeNull(); });
+    expect(screen.getByRole('button', { name: 'Rendering...' })).toBeTruthy();
+
+    // Switch project while the POST is still in flight, then let it resolve.
+    act(() => { useWorkflowStore.setState({ activeProjectName: 'second-project' }); });
+    await act(async () => { release!(); });
+
+    // The late response must not start a poller or flag the new project as rendering.
+    await act(async () => { await new Promise((r) => setTimeout(r, 1200)); });
+    // memeRendering is false: the button shows its idle label, not "Rendering...".
+    expect(screen.queryByRole('button', { name: 'Rendering...' })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Render \d+ Meme/ })).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([url]) => /\/slideshow\/job\//.test(String(url)))).toBe(false);
+    expect(errorNotifications()).toEqual([]);
+  });
+
+  it('ends the fan-page poll with an error when the job is not_found', async () => {
+    useWorkflowStore.setState({ activeProjectName: 'project', notifications: [] });
+    let polls = 0;
+    stubRenderFetch({ poll: () => { polls += 1; return json({ status: 'not_found', message: '' }); } });
+    await renderFanPageReady();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Render Slideshow' }));
+    await waitFor(() => {
+      const button = screen.getByRole('button', { name: 'Render Slideshow' });
+      expect(button.hasAttribute('disabled')).toBe(false);
+    }, { timeout: 4000 });
+    expect(errorNotifications().some((m) => /not found/i.test(m))).toBe(true);
+    const pollsAtStop = polls;
+    await act(async () => { await new Promise((r) => setTimeout(r, 1200)); });
+    expect(polls).toBe(pollsAtStop);
+  });
+
+  it('ends the fan-page poll with an error when the job poll is not OK', async () => {
+    useWorkflowStore.setState({ activeProjectName: 'project', notifications: [] });
+    let polls = 0;
+    stubRenderFetch({ poll: () => { polls += 1; return { ok: false, status: 500 } as Response; } });
+    await renderFanPageReady();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Render Slideshow' }));
+    await waitFor(() => {
+      const button = screen.getByRole('button', { name: 'Render Slideshow' });
+      expect(button.hasAttribute('disabled')).toBe(false);
+    }, { timeout: 4000 });
+    expect(errorNotifications().some((m) => /500/.test(m))).toBe(true);
+    const pollsAtStop = polls;
+    await act(async () => { await new Promise((r) => setTimeout(r, 1200)); });
+    expect(polls).toBe(pollsAtStop);
+  });
+});
