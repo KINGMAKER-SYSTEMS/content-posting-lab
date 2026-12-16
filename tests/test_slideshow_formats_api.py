@@ -14,6 +14,9 @@ from routers import slideshow
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(project_manager, "PROJECTS_DIR", tmp_path / "projects")
+    # Slideshow getters no longer create a missing project; these presets need real roots.
+    project_manager.create_project("demo")
+    project_manager.create_project("other")
     app = FastAPI()
     app.include_router(slideshow.router, prefix="/api/slideshow")
     with TestClient(app) as client:
@@ -122,7 +125,7 @@ def test_invalid_project_is_bad_request(client, tmp_path, method, path):
         response = getattr(client, method)(path, params={"project": "../x"})
     assert response.status_code == 400
     assert response.json() == {"detail": "Invalid project name"}
-    assert not (tmp_path / "projects").exists()
+    assert sorted(p.name for p in (tmp_path / "projects").iterdir()) == ["demo", "other"]
 
 
 @pytest.mark.parametrize("method", ["get", "delete"])
