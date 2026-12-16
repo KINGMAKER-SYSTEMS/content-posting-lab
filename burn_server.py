@@ -39,6 +39,8 @@ CAPTION_DIR = BASE_DIR / "caption_output"
 BURN_DIR = BASE_DIR / "burn_output"
 FONT_DIR = BASE_DIR / "fonts"
 
+_BURN_TIMEOUT_SECONDS = 600
+
 VIDEO_DIR.mkdir(exist_ok=True)
 CAPTION_DIR.mkdir(exist_ok=True)
 BURN_DIR.mkdir(exist_ok=True)
@@ -138,6 +140,7 @@ async def burn_video(
                      If None/empty, only color correction is applied.
     """
     overlay_path = None
+    render_path = None
 
     try:
         # Write browser-rendered overlay PNG to temp file
@@ -149,6 +152,12 @@ async def burn_video(
             fd, overlay_path = tempfile.mkstemp(suffix=".png")
             os.write(fd, png_bytes)
             os.close(fd)
+
+        # Keep partial renders out of discovery and extension-based legacy imports.
+        fd, render_path = tempfile.mkstemp(
+            prefix=".burn-", suffix=".tmp", dir=Path(output_path).parent
+        )
+        os.close(fd)
 
         filter_complex = build_filter_complex(color_correction)
 
@@ -164,6 +173,7 @@ async def burn_video(
             "-r", "30",
             "-movflags", "+faststart",
             "-c:a", "aac", "-b:a", "128k",
+            "-f", "mp4",
         ]
 
         if overlay_path:
@@ -174,7 +184,7 @@ async def burn_video(
                 "-i", overlay_path,
                 "-filter_complex", filter_complex,
                 *tiktok_encode,
-                output_path,
+                render_path,
             ]
         else:
             # No overlay — just apply color correction to the video directly
@@ -185,7 +195,7 @@ async def burn_video(
                 "-i", video_path,
                 "-vf", cc_filter,
                 *tiktok_encode,
-                output_path,
+                render_path,
             ]
 
         proc = await asyncio.create_subprocess_exec(
@@ -193,14 +203,32 @@ async def burn_video(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        _, stderr = await proc.communicate()
+        try:
+            async with asyncio.timeout(_BURN_TIMEOUT_SECONDS):
+                _, stderr = await proc.communicate()
+        except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+            # Stop and reap this child before removing its overlay input.
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            await proc.communicate()
+            if isinstance(exc, asyncio.TimeoutError):
+                raise asyncio.TimeoutError(
+                    f"Burn render exceeded {_BURN_TIMEOUT_SECONDS:g}-second deadline"
+                ) from exc
+            raise
 
         if proc.returncode != 0:
             raise RuntimeError(stderr.decode()[-500:])
 
+        os.replace(render_path, output_path)
         return output_path
 
     finally:
+        if render_path and os.path.exists(render_path):
+            os.unlink(render_path)
         if overlay_path and os.path.exists(overlay_path):
             os.unlink(overlay_path)
 
