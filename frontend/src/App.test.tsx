@@ -51,6 +51,9 @@ function makeProject(name: string): Project {
 
 let projectsPayload: Project[] = [makeProject('quick-test')];
 
+// When set, the next /api/projects fetch returns this HTTP status.
+let projectsErrorStatus: number | null = null;
+
 type HealthBehavior =
   | { kind: 'ok'; payload: HealthResponse }
   | { kind: 'http-error'; status: number }
@@ -71,6 +74,14 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
   const url = String(input);
 
   if (url.includes('/api/projects')) {
+    if (projectsErrorStatus !== null) {
+      return {
+        ok: false,
+        status: projectsErrorStatus,
+        json: async () => ({}),
+        text: async () => 'Service Unavailable',
+      } as Response;
+    }
     return {
       ok: true,
       status: 200,
@@ -138,6 +149,7 @@ beforeEach(() => {
     captionJobActive: false,
     recreateJobActive: false,
   });
+  projectsErrorStatus = null;
   projectsPayload = [makeProject('quick-test')];
   healthBehavior = {
     kind: 'ok',
@@ -310,6 +322,49 @@ describe('App startup and active project recovery', () => {
     expect(window.localStorage.getItem('activeProjectName')).toBe('fallback-first');
     expect(screen.getAllByText('fallback-first').length).toBeGreaterThan(0);
     expect(screen.queryByText('deleted-project')).toBeNull();
+  });
+
+  it('keeps the active project when a projects:changed refresh fails', async () => {
+    projectsPayload = [makeProject('project-a')];
+    useWorkflowStore.getState().setActiveProjectName('project-a');
+
+    renderApp();
+
+    await waitFor(() => {
+      expect(useWorkflowStore.getState().activeProjectName).toBe('project-a');
+    });
+
+    projectsErrorStatus = 503;
+    window.dispatchEvent(new Event('projects:changed'));
+
+    await waitFor(() => {
+      const requested = fetchMock.mock.calls.map((call) => String(call[0]));
+      expect(requested.filter((url) => url.includes('/api/projects')).length).toBeGreaterThanOrEqual(2);
+    });
+
+    expect(useWorkflowStore.getState().activeProjectName).toBe('project-a');
+    expect(window.localStorage.getItem('activeProjectName')).toBe('project-a');
+    expect(screen.getAllByText('project-a').length).toBeGreaterThan(0);
+  });
+
+  it('clears activeProjectName when a successful projects:changed refresh returns an empty list', async () => {
+    projectsPayload = [makeProject('removed-project')];
+    useWorkflowStore.getState().setActiveProjectName('removed-project');
+
+    renderApp();
+
+    await waitFor(() => {
+      expect(useWorkflowStore.getState().activeProjectName).toBe('removed-project');
+    });
+
+    projectsPayload = [];
+    window.dispatchEvent(new Event('projects:changed'));
+
+    await waitFor(() => {
+      expect(useWorkflowStore.getState().activeProjectName).toBeNull();
+    });
+    expect(window.localStorage.getItem('activeProjectName')).toBeNull();
+    expect(screen.getByText('Select project')).toBeTruthy();
   });
 
   it('clears activeProjectName when /api/projects returns an empty list', async () => {
