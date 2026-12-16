@@ -356,4 +356,224 @@ describe('BurnPage', () => {
     expect(statusPolls).toBe(10);
     expect(screen.getAllByTitle('No status returned').length).toBeGreaterThan(0);
   });
+
+  async function renderAlignedPairAndStartBurn(): Promise<void> {
+    useWorkflowStore.setState({ activeProjectName: 'quick-test' });
+    render(<BurnPage />);
+    const align = await screen.findByText('Align & Preview');
+    await waitFor(() => expect((align.closest('button') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(align);
+    const burnButton = (await screen.findByRole('button', { name: 'Burn All' })) as HTMLButtonElement;
+    expect(burnButton.disabled).toBe(false);
+
+    vi.useFakeTimers();
+    fireEvent.click(burnButton);
+    // Flush overlay capture and /api/burn/overlay submission so the first 2000ms poll timer is scheduled.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  }
+
+  it('stops polling after 10 consecutive HTTP error status responses', async () => {
+    let statusPolls = 0;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/burn/overlay')) return jsonResponse({ index: 0, ok: true, status: 'queued' });
+      if (url.includes('/api/burn/batch-status/')) {
+        statusPolls++;
+        return jsonResponse({ detail: 'Service Unavailable' }, 503);
+      }
+      return defaultFetchImpl(input);
+    });
+
+    await renderAlignedPairAndStartBurn();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(18_000); });
+    expect(statusPolls).toBe(9);
+    expect((screen.getByRole('button', { name: 'Burning...' }) as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(statusPolls).toBe(10);
+
+    const restoredBurnButton = screen.getByRole('button', { name: 'Burn All' }) as HTMLButtonElement;
+    expect(restoredBurnButton.disabled).toBe(false);
+    expect(screen.getByText('Done! 0/1 burned.')).toBeTruthy();
+    expect(screen.getAllByTitle('No status returned').length).toBeGreaterThan(0);
+    expect(useWorkflowStore.getState().notifications.some((n) => n.type === 'error' && n.message === 'Burn 0/1')).toBe(true);
+
+    const fetchCountAfterStop = fetchMock.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(statusPolls).toBe(10);
+    expect(fetchMock.mock.calls.length).toBe(fetchCountAfterStop);
+  });
+
+  it('stops polling after 10 consecutive rejected fetch status requests', async () => {
+    let statusPolls = 0;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/burn/overlay')) return jsonResponse({ index: 0, ok: true, status: 'queued' });
+      if (url.includes('/api/burn/batch-status/')) {
+        statusPolls++;
+        throw new TypeError('Failed to fetch');
+      }
+      return defaultFetchImpl(input);
+    });
+
+    await renderAlignedPairAndStartBurn();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(18_000); });
+    expect(statusPolls).toBe(9);
+    expect((screen.getByRole('button', { name: 'Burning...' }) as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(statusPolls).toBe(10);
+
+    const restoredBurnButton = screen.getByRole('button', { name: 'Burn All' }) as HTMLButtonElement;
+    expect(restoredBurnButton.disabled).toBe(false);
+    expect(screen.getByText('Done! 0/1 burned.')).toBeTruthy();
+    expect(screen.getAllByTitle('No status returned').length).toBeGreaterThan(0);
+    expect(useWorkflowStore.getState().notifications.some((n) => n.type === 'error' && n.message === 'Burn 0/1')).toBe(true);
+
+    const fetchCountAfterStop = fetchMock.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(statusPolls).toBe(10);
+    expect(fetchMock.mock.calls.length).toBe(fetchCountAfterStop);
+  });
+
+  it('stops polling after 10 consecutive malformed status JSON responses', async () => {
+    let statusPolls = 0;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/burn/overlay')) return jsonResponse({ index: 0, ok: true, status: 'queued' });
+      if (url.includes('/api/burn/batch-status/')) {
+        statusPolls++;
+        return new Response('<html>Bad Gateway</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      return defaultFetchImpl(input);
+    });
+
+    await renderAlignedPairAndStartBurn();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(18_000); });
+    expect(statusPolls).toBe(9);
+    expect((screen.getByRole('button', { name: 'Burning...' }) as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(statusPolls).toBe(10);
+
+    const restoredBurnButton = screen.getByRole('button', { name: 'Burn All' }) as HTMLButtonElement;
+    expect(restoredBurnButton.disabled).toBe(false);
+    expect(screen.getByText('Done! 0/1 burned.')).toBeTruthy();
+    expect(screen.getAllByTitle('No status returned').length).toBeGreaterThan(0);
+    expect(useWorkflowStore.getState().notifications.some((n) => n.type === 'error' && n.message === 'Burn 0/1')).toBe(true);
+
+    const fetchCountAfterStop = fetchMock.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(statusPolls).toBe(10);
+    expect(fetchMock.mock.calls.length).toBe(fetchCountAfterStop);
+  });
+
+  it('resets consecutive poll failures after an in-progress burning status and recovers to completion', async () => {
+    vi.stubEnv('VITE_API_URL', '');
+    let statusPolls = 0;
+    const makeTransientFailure = (step: number): Response => {
+      switch (step % 4) {
+        case 0:
+          return jsonResponse({ detail: 'Temporary upstream error' }, 503);
+        case 1:
+          throw new TypeError('Failed to fetch');
+        case 2:
+          return new Response('{', {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        default:
+          return jsonResponse({ items: {}, total: 0, done: 0, ok: 0, failed: 0 });
+      }
+    };
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/burn/overlay')) return jsonResponse({ index: 0, ok: true, status: 'queued' });
+      if (url.includes('/api/burn/batch-status/')) {
+        statusPolls++;
+        if (statusPolls <= 9) {
+          return makeTransientFailure(statusPolls - 1);
+        }
+        if (statusPolls === 10) {
+          return jsonResponse({
+            items: { '0': { status: 'burning' } },
+            total: 1,
+            done: 0,
+            ok: 0,
+            failed: 0,
+          });
+        }
+        if (statusPolls <= 19) {
+          return makeTransientFailure(statusPolls - 11);
+        }
+        return jsonResponse({
+          items: { '0': { index: 0, ok: true, file: 'batch-1/burned_000.mp4', status: 'done' } },
+          total: 1,
+          done: 1,
+          ok: 1,
+          failed: 0,
+        });
+      }
+      return defaultFetchImpl(input);
+    });
+
+    await renderAlignedPairAndStartBurn();
+
+    // First 9 consecutive failures do not abort the poll loop.
+    await act(async () => { await vi.advanceTimersByTimeAsync(18_000); });
+    expect(statusPolls).toBe(9);
+    expect((screen.getByRole('button', { name: 'Burning...' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Poll 10 returns the backend's in-progress burning item, resetting badPolls back to 0.
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(statusPolls).toBe(10);
+    expect(screen.getByText('Burned 0/1 (0 OK)...')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Burning...' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Next 9 consecutive failures still do not abort because the counter was reset.
+    await act(async () => { await vi.advanceTimersByTimeAsync(18_000); });
+    expect(statusPolls).toBe(19);
+    expect((screen.getByRole('button', { name: 'Burning...' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Poll 20 completes the burn with the final artifact.
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(statusPolls).toBe(20);
+
+    const restoredBurnButton = screen.getByRole('button', { name: 'Burn All' }) as HTMLButtonElement;
+    expect(restoredBurnButton.disabled).toBe(false);
+    expect(screen.getByText('Done! 1/1 burned.')).toBeTruthy();
+    expect(screen.getByText('Burned')).toBeTruthy();
+    expect(screen.getByText('1 burned')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Download All Burned' })).toBeTruthy();
+    expect(screen.queryByTitle('No status returned')).toBeNull();
+    expect(useWorkflowStore.getState().notifications.some((n) => n.type === 'success' && n.message === 'Burn complete: 1/1')).toBe(true);
+    expect(useWorkflowStore.getState().notifications.some((n) => n.type === 'error')).toBe(false);
+
+    // Selecting the card renders LazyVideo with the burned artifact URL.
+    fireEvent.click(screen.getByText('clip.mp4'));
+    const video = document.querySelector('video');
+    expect(video?.getAttribute('src')).toBe('/projects/quick-test/burned/batch-1/burned_000.mp4#t=0.001');
+
+    const fetchCountAfterDone = fetchMock.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(statusPolls).toBe(20);
+    expect(fetchMock.mock.calls.length).toBe(fetchCountAfterDone);
+  });
 });
