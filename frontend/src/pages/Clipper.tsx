@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiUrl, staticUrl, fetchApiResponse, withApiKey } from '../lib/api';
 import { EmptyState, YtdlpCookiesControl } from '../components';
@@ -55,6 +55,37 @@ interface PastJob {
 }
 
 type ClipperStage = 'ingest' | 'trim' | 'configure' | 'processing' | 'results';
+
+// Read and normalize one project's persisted staging state from localStorage.
+// Used both for the first render and again on every project switch.
+function readStagedState(key: string): {
+  stagedFiles: StagedFile[];
+  batchId: string | null;
+  stage: ClipperStage;
+  clipLength: number;
+} | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      stagedFiles?: Array<Omit<StagedFile, 'id'> & { id?: string }>;
+      batchId: string | null;
+      stage: ClipperStage;
+      clipLength: number;
+    };
+    const seenIds = new Set<string>();
+    const normalizedFiles: StagedFile[] = (parsed.stagedFiles ?? []).map((f) => {
+      let id = f.id || f.path || createStagedFileId();
+      while (seenIds.has(id)) {
+        id = createStagedFileId(f.path);
+      }
+      seenIds.add(id);
+      return { ...f, id };
+    });
+    return { ...parsed, stagedFiles: normalizedFiles };
+  } catch { /* ignore */ }
+  return null;
+}
 
 // ── Trim Timeline (mini editor) ─────────────────────────────────────
 
@@ -356,33 +387,10 @@ export function ClipperPage() {
 
   // Restore persisted staging state
   const storageKey = activeProjectName ? `clipper:staging:${activeProjectName}` : null;
-  const restored = useRef(false);
-  const initial = (() => {
-    if (restored.current || !storageKey) return null;
-    restored.current = true;
-    try {
-      const raw = localStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as {
-          stagedFiles?: Array<Omit<StagedFile, 'id'> & { id?: string }>;
-          batchId: string | null;
-          stage: ClipperStage;
-          clipLength: number;
-        };
-        const seenIds = new Set<string>();
-        const normalizedFiles: StagedFile[] = (parsed.stagedFiles ?? []).map((f) => {
-          let id = f.id || f.path || createStagedFileId();
-          while (seenIds.has(id)) {
-            id = createStagedFileId(f.path);
-          }
-          seenIds.add(id);
-          return { ...f, id };
-        });
-        return { ...parsed, stagedFiles: normalizedFiles };
-      }
-    } catch { /* ignore */ }
-    return null;
-  })();
+  const initial = useMemo(() => {
+    if (!storageKey) return null;
+    return readStagedState(storageKey);
+  }, [storageKey]);
 
   // Pipeline stage
   const [stage, setStage] = useState<ClipperStage>(initial?.stage && initial.stage !== 'processing' ? initial.stage : 'ingest');
@@ -421,14 +429,48 @@ export function ClipperPage() {
   const [resultClips, setResultClips] = useState<ClipInfo[]>([]);
   const [resultJobId, setResultJobId] = useState<string | null>(null);
   const [pastJobs, setPastJobs] = useState<PastJob[]>([]);
+  const pastJobsRequestId = useRef(0);
   const [renamingJobId, setRenamingJobId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
 
+  // Reset everything when the active project changes: without this, the
+  // persist effect above would write the previous project's staged files,
+  // batch id and stage under the new project's storage key, so project B
+  // would inherit (and later post) project A's clips. The reset restores
+  // from the new key and refetches past jobs; a stale jobs response for the
+  // old project is ignored via the render-scoped requestId.
+  const projectSwitchKey = useRef(activeProjectName);
+  if (projectSwitchKey.current !== activeProjectName) {
+    projectSwitchKey.current = activeProjectName;
+    const freshKey = activeProjectName ? `clipper:staging:${activeProjectName}` : null;
+    const fresh = freshKey ? readStagedState(freshKey) : null;
+    setStage(fresh?.stage && fresh.stage !== 'processing' ? fresh.stage : 'ingest');
+    setStagedFiles(fresh?.stagedFiles ?? []);
+    setBatchId(fresh?.batchId ?? null);
+    setExpandedKey(null);
+    setResultClips([]);
+    setResultJobId(null);
+    setPastJobs([]);
+    setUploading(false);
+    setDownloading(false);
+    setProcessing(false);
+    setProcessProgress(null);
+    setUploadProgress(0);
+    setVideoUrl('');
+    setClipLength(fresh?.clipLength ?? 7);
+  }
+
   const fetchPastJobs = useCallback(() => {
     if (!activeProjectName) return;
+    const requestId = ++pastJobsRequestId.current;
     fetchApiResponse(`/api/clipper/jobs?project=${encodeURIComponent(activeProjectName)}`)
       .then((r) => (r.ok ? r.json() : { jobs: [] }))
-      .then((data: { jobs: PastJob[] }) => setPastJobs(data.jobs || []))
+      .then((data: { jobs: PastJob[] }) => {
+        // Ignore a response for a project other than the active one: a slow
+        // reply for the old project must not overwrite the new project's list.
+        if (pastJobsRequestId.current !== requestId) return;
+        setPastJobs(data.jobs || []);
+      })
       .catch(() => {});
   }, [activeProjectName]);
 

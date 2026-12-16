@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { ClipperPage } from './Clipper';
@@ -224,5 +225,90 @@ describe('ClipperPage staged file identity', () => {
     fireEvent.click(within(cardB).getByRole('button', { name: 'x' }));
     expect(screen.queryByTitle('legacy-b.mp4')).toBeNull();
     expect(screen.getByTitle('legacy-a.mp4')).toBeTruthy();
+  });
+
+  it('resets staging state when the active project changes and does not write the old draft under the new project key', async () => {
+    const fetchSpy = mockFetchWithDownloads([makeDownloadResponse('batch_a', 'video-a.mp4', 20)]);
+
+    render(
+      <MemoryRouter>
+        <ClipperPage />
+      </MemoryRouter>,
+    );
+
+    await stageViaUrl('https://example.com/video-a');
+    await screen.findByTitle('video-a.mp4');
+    expect(screen.getByText('1 clip staged')).toBeTruthy();
+
+    // Project A's draft is persisted under its own key.
+    const storedA = JSON.parse(localStorage.getItem('clipper:staging:demo') || 'null') as
+      { stagedFiles: { original_name: string }[] } | null;
+    expect(storedA?.stagedFiles.map((f) => f.original_name)).toEqual(['video-a.mp4']);
+
+    // Switch to project B: staging state resets to the new project's (empty) draft.
+    act(() => {
+      useWorkflowStore.setState({ activeProjectName: 'other' });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTitle('video-a.mp4')).toBeNull();
+    });
+    expect(screen.queryByText('1 clip staged')).toBeNull();
+    expect(screen.getByText('No previous jobs.')).toBeTruthy();
+
+    // Project B's key was never touched by project A's draft.
+    expect(localStorage.getItem('clipper:staging:other')).toBeNull();
+
+    // Past jobs are refetched for project B.
+    await waitFor(() => {
+      const jobsUrls = fetchSpy.mock.calls
+        .map((c) => (typeof c[0] === 'string' ? c[0] : String(c[0])))
+        .filter((u) => u.includes('/api/clipper/jobs?project='));
+      expect(jobsUrls.some((u) => u.includes('project=other'))).toBe(true);
+    });
+
+    // Project A's draft survives under its own key.
+    expect(localStorage.getItem('clipper:staging:demo')).toBeTruthy();
+  });
+
+  it('ignores a stale past-jobs response for a project that is no longer active', async () => {
+    let resolveJobs: ((value: Response) => void) | null = null;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/clipper/jobs')) {
+        return new Promise<Response>((resolve) => {
+          resolveJobs = resolve;
+        });
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+
+    render(
+      <MemoryRouter>
+        <ClipperPage />
+      </MemoryRouter>,
+    );
+
+    // Initial fetch for project A is pending.
+    await waitFor(() => { expect(resolveJobs).not.toBeNull(); });
+    expect(fetchSpy.mock.calls.some((c) => String(c[0]).includes('project=demo'))).toBe(true);
+
+    // Switch to project B before A's response arrives: B's fetch fires, and A's
+    // slow reply must not overwrite the state.
+    act(() => {
+      useWorkflowStore.setState({ activeProjectName: 'other' });
+    });
+    await waitFor(() => {
+      expect(fetchSpy.mock.calls.some((c) => String(c[0]).includes('project=other'))).toBe(true);
+    });
+
+    // Late response for project A — ignored because a newer request exists.
+    act(() => {
+      resolveJobs!(new Response(JSON.stringify({ jobs: [{ job_id: 'stale-a-job', clip_count: 3, clips: [] }] }), { status: 200 }));
+    });
+
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText(/stale-a-job/)).toBeNull();
   });
 });
