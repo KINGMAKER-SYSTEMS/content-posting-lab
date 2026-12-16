@@ -292,6 +292,151 @@ describe('CaptionsPage', () => {
     expect(screen.getByTestId('location').textContent).toBe('/captions/burn');
   });
 
+  it('keeps start and completion bound to the project selected at start when the project switches mid-run', async () => {
+    useWorkflowStore.setState({ activeProjectName: 'project-a' });
+    wsState.status = 'connected';
+    renderAtCaptions();
+
+    fireEvent.change(screen.getByPlaceholderText('@username'), { target: { value: '@artist' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Extract Captions' }));
+
+    await waitFor(() => {
+      expect(latestOptions).toBeTruthy();
+    });
+
+    act(() => {
+      latestOptions?.onOpen?.(new Event('open'));
+    });
+    expect(wsState.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ project: 'project-a' }),
+    );
+
+    sendWs({ event: 'urls_collected', count: 1, urls: ['https://tiktok.com/@artist/video/1'] });
+    sendWs({ event: 'ocr_done', index: 0, video_id: '1', caption: 'caption text' });
+
+    // The operator switches the global project while the scrape runs; the page stays mounted.
+    act(() => {
+      useWorkflowStore.setState({ activeProjectName: 'project-b' });
+    });
+
+    sendWs({
+      event: 'all_complete',
+      username: 'artist1',
+      csv: '/tmp/captions.csv',
+      results: [
+        {
+          index: 0,
+          video_id: '1',
+          video_url: 'https://tiktok.com/@artist/video/1',
+          caption: 'caption text',
+        },
+      ],
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Download CSV' })).toBeTruthy();
+    });
+
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response('video_id,caption\n1,caption text', {
+          status: 200,
+          headers: { 'Content-Type': 'text/csv' },
+        }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { createObjectURL } = mockObjectUrls('blob:csv');
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
+    await waitFor(() => {
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/captions/export/artist1?project=project-a');
+
+    fireEvent.click(screen.getByRole('button', { name: /Table/i }));
+    const exportBtn = await screen.findByRole('button', { name: 'Export CSV' });
+    fireEvent.click(exportBtn);
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
+    });
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/captions/export/artist1?project=project-a');
+    expect(fetchMock.mock.calls.every((call) => String(call[0]).includes('project=project-a'))).toBe(true);
+    expect(createObjectURL).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps exports bound to the originating project when the project switches after completion', async () => {
+    useWorkflowStore.setState({ activeProjectName: 'project-a' });
+    wsState.status = 'connected';
+    renderAtCaptions();
+
+    fireEvent.change(screen.getByPlaceholderText('@username'), { target: { value: '@artist' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Extract Captions' }));
+
+    await waitFor(() => {
+      expect(latestOptions).toBeTruthy();
+    });
+
+    act(() => {
+      latestOptions?.onOpen?.(new Event('open'));
+    });
+    expect(wsState.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ project: 'project-a' }),
+    );
+
+    sendWs({
+      event: 'all_complete',
+      username: 'artist1',
+      csv: '/tmp/captions.csv',
+      results: [
+        {
+          index: 0,
+          video_id: '1',
+          video_url: 'https://tiktok.com/@artist/video/1',
+          caption: 'caption text',
+        },
+      ],
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Download CSV' })).toBeTruthy();
+    });
+
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response('video_id,caption\n1,caption text', {
+          status: 200,
+          headers: { 'Content-Type': 'text/csv' },
+        }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { createObjectURL } = mockObjectUrls('blob:csv');
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    // The operator switches the global project after the scrape completed.
+    act(() => {
+      useWorkflowStore.setState({ activeProjectName: 'project-b' });
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
+    await waitFor(() => {
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/captions/export/artist1?project=project-a');
+
+    fireEvent.click(screen.getByRole('button', { name: /Table/i }));
+    const exportBtn = await screen.findByRole('button', { name: 'Export CSV' });
+    fireEvent.click(exportBtn);
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
+    });
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/captions/export/artist1?project=project-a');
+    expect(fetchMock.mock.calls.every((call) => String(call[0]).includes('project=project-a'))).toBe(true);
+    expect(createObjectURL).toHaveBeenCalledTimes(2);
+  });
+
   it('shows grid/table tabs after urls_collected event', async () => {
     useWorkflowStore.setState({
       activeProjectName: 'quick-test',
