@@ -313,36 +313,46 @@ def get_project_clips_dir(name: str) -> Path:
     return PROJECTS_DIR / sanitized_name / "clips"
 
 
+class ProjectNotFound(FileNotFoundError):
+    """Raised when a project root does not exist; slideshow reads must not create one."""
+
+
+def _existing_project_subdir(name: str, *parts: str) -> Path:
+    """Return ``projects/<name>/<parts...>``, creating only the last directory.
+
+    The project root must already exist. A read of a name that was never created
+    raises ProjectNotFound instead of making a ghost project that list_projects
+    would show and delete_project would refuse.
+    """
+    sanitized_name = sanitize_project_name(name)
+    root = PROJECTS_DIR / sanitized_name
+    if not root.is_dir():
+        raise ProjectNotFound(f"Project '{sanitized_name}' does not exist")
+    path = root.joinpath(*parts)
+    if len(parts) > 1:
+        path.parent.mkdir(exist_ok=True)
+    path.mkdir(exist_ok=True)
+    return path
+
+
 def get_project_slideshow_dir(name: str) -> Path:
     """Get the slideshow subdirectory for a project (rendered videos)."""
-    sanitized_name = sanitize_project_name(name)
-    path = PROJECTS_DIR / sanitized_name / "videos" / "slideshow"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return _existing_project_subdir(name, "videos", "slideshow")
 
 
 def get_project_slideshow_images_dir(name: str) -> Path:
     """Get the slideshow images subdirectory for a project (uploaded/cropped images)."""
-    sanitized_name = sanitize_project_name(name)
-    path = PROJECTS_DIR / sanitized_name / "slideshow-images"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return _existing_project_subdir(name, "slideshow-images")
 
 
 def get_project_slideshow_audio_dir(name: str) -> Path:
     """Get the slideshow audio subdirectory for a project (uploaded audio tracks)."""
-    sanitized_name = sanitize_project_name(name)
-    path = PROJECTS_DIR / sanitized_name / "slideshow-audio"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return _existing_project_subdir(name, "slideshow-audio")
 
 
 def get_project_slideshow_formats_dir(name: str) -> Path:
     """Get the slideshow formats subdirectory for a project (saved format presets)."""
-    sanitized_name = sanitize_project_name(name)
-    path = PROJECTS_DIR / sanitized_name / "slideshow-formats"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return _existing_project_subdir(name, "slideshow-formats")
 
 
 def get_global_sounds_dir() -> Path:
