@@ -288,3 +288,101 @@ describe('ClipperPage Send to Burn routing', () => {
     ]);
   });
 });
+
+describe('ClipperPage past job deletion', () => {
+  const pastJob = {
+    job_id: 'cl_500/special id',
+    label: 'Keep Me',
+    clip_count: 2,
+    clips: [],
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    useWorkflowStore.setState({
+      activeProjectName: 'demo',
+      notifications: [],
+    });
+    Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
+      configurable: true,
+      value: vi.fn(),
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  function mockPastJobsFetch(deleteStatus: number) {
+    return vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/clipper/jobs/') && init?.method === 'DELETE') {
+        return Promise.resolve(new Response(JSON.stringify({ detail: 'boom' }), { status: deleteStatus }));
+      }
+      if (url.includes('/api/clipper/jobs?')) {
+        return Promise.resolve(new Response(JSON.stringify({ jobs: [pastJob] }), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/cookies/status')) {
+        return Promise.resolve(new Response(JSON.stringify({ configured: false, source: null }), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+  }
+
+  async function renderWithJob(): Promise<HTMLElement> {
+    render(
+      <MemoryRouter>
+        <ClipperPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => {
+      expect(screen.getByText('Keep Me (2 clips)', { exact: false })).toBeTruthy();
+    });
+    return screen.getByText('Keep Me (2 clips)', { exact: false }).closest('div.group') as HTMLElement;
+  }
+
+  it('keeps the job listed and notifies error when the server returns 500 on delete', async () => {
+    mockPastJobsFetch(500);
+
+    const jobCard = await renderWithJob();
+
+    fireEvent.click(within(jobCard).getByRole('button', { name: 'x' }));
+
+    await waitFor(() => {
+      expect(
+        useWorkflowStore.getState().notifications.some((n) => n.type === 'error' && n.message === 'Failed to delete job'),
+      ).toBe(true);
+    });
+    expect(screen.getByText('Keep Me (2 clips)', { exact: false })).toBeTruthy();
+  });
+
+  it('removes the job and encodes the job id in the DELETE URL on success', async () => {
+    const deleteUrls: string[] = [];
+    const fetchSpy = mockPastJobsFetch(200);
+    fetchSpy.mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/clipper/jobs/') && init?.method === 'DELETE') {
+        deleteUrls.push(url);
+        return Promise.resolve(new Response(JSON.stringify({ deleted: true }), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/jobs?')) {
+        return Promise.resolve(new Response(JSON.stringify({ jobs: [pastJob] }), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/cookies/status')) {
+        return Promise.resolve(new Response(JSON.stringify({ configured: false, source: null }), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+
+    const jobCard = await renderWithJob();
+
+    fireEvent.click(within(jobCard).getByRole('button', { name: 'x' }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('Keep Me (2 clips)', { exact: false })).toBeNull();
+    });
+    expect(deleteUrls).toEqual(['/api/clipper/jobs/cl_500%2Fspecial%20id?project=demo']);
+  });
+});
