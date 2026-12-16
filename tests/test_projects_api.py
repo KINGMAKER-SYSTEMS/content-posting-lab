@@ -46,6 +46,46 @@ def test_projects_crud_and_stats(sync_client):
     assert missing.status_code == 404
 
 
+@pytest.mark.parametrize("missing", ["captions", "videos"])
+def test_delete_project_refuses_directory_without_project_layout(
+    sync_client, isolated_projects_root, missing
+):
+    """A directory on the volume that is not a project is never rmtree'd.
+
+    Only the videos/ + captions/ check stands between DELETE and shutil.rmtree
+    of whatever directory the name resolves to, so a directory lacking either
+    one must answer 400 and leave every file in place.
+    """
+    stray = isolated_projects_root / "stray-dir"
+    (stray / "videos").mkdir(parents=True)
+    (stray / "captions").mkdir()
+    (stray / "jobs.sqlite").write_bytes(b"SQLite format 3\x00")
+    (stray / ("videos" if missing == "captions" else "captions") / "keep.bin").write_bytes(b"keep")
+    (stray / missing).rmdir()
+
+    response = sync_client.delete("/api/projects/stray-dir")
+
+    assert response.status_code == 400
+    assert "valid project" in response.json()["detail"]
+    assert sorted(p.name for p in stray.iterdir()) == sorted(
+        n for n in ["jobs.sqlite", "videos", "captions"] if n != missing
+    )
+    assert (stray / "jobs.sqlite").read_bytes() == b"SQLite format 3\x00"
+    for kept in ("videos", "captions"):
+        if kept != missing:
+            assert (stray / kept).is_dir()
+
+
+def test_delete_project_refuses_traversal_name(sync_client):
+    assert sync_client.delete("/api/projects/..%2F..%2Fetc").status_code in (400, 404)
+
+
+def test_delete_missing_project_is_404(sync_client):
+    response = sync_client.delete("/api/projects/never-created")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Project 'never-created' not found"
+
+
 def test_projects_reject_path_traversal(sync_client):
     response = sync_client.post("/api/projects", json={"name": "../../etc"})
     assert response.status_code == 400
