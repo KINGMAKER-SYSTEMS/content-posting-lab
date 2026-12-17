@@ -639,7 +639,7 @@ export function RecreatePage() {
                           variant="secondary"
                           className="flex-1"
                           onClick={async () => {
-                            setGeneratedPrompt(null);
+                            const previousPrompt = generatedPrompt;
                             setPromptLoading(true);
                             try {
                               const resp = await fetchApiResponse('/api/recreate/generate-prompt', {
@@ -659,6 +659,7 @@ export function RecreatePage() {
                               const data = await resp.json() as { prompt: string };
                               setGeneratedPrompt(data.prompt);
                             } catch (e) {
+                              setGeneratedPrompt(previousPrompt);
                               addNotification('error', e instanceof Error ? e.message : 'Failed to regenerate prompt');
                             } finally {
                               setPromptLoading(false);
