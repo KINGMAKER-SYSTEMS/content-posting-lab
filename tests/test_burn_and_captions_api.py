@@ -1650,3 +1650,103 @@ def test_cancelled_copy_settles_before_cleanup(monkeypatch, tmp_path):
     asyncio.run(scenario())
     assert list(batch_dir.iterdir()) == []
     assert burn_router._burn_jobs["cancelled-copy"][0]["status"] == "error"
+
+
+# ── symlinked batches and burned leaves ────────────────────────────────────
+#
+# `_is_safe_batch_id` keeps batch_id a single name, but mkdir, ffmpeg -y,
+# glob('burned_*.mp4') and ZipFile.write all follow symlinks. A symlinked batch
+# directory or a symlinked burned_000.mp4 leaf must be refused with a 400 and
+# leave the outside target untouched.
+
+
+def _seed_symlink_case(tmp_path, sync_client, name):
+    """A project with a source video, plus an outside burned_000.mp4 target."""
+    assert sync_client.post("/api/projects", json={"name": name}).status_code == 201
+    slug = name.lower().replace(" ", "-")
+
+    outside = tmp_path / "outside"
+    outside.mkdir(parents=True, exist_ok=True)
+    outside_mp4 = outside / "burned_000.mp4"
+    outside_mp4.write_bytes(b"outside bytes")
+
+    video_dir = get_project_video_dir(slug)
+    video_dir.mkdir(parents=True, exist_ok=True)
+    (video_dir / "clip.mp4").write_bytes(b"source clip")
+
+    burn_dir = get_project_burn_dir(slug)
+    burn_dir.mkdir(parents=True, exist_ok=True)
+    return slug, burn_dir, outside, outside_mp4
+
+
+def test_burn_overlay_refuses_symlinked_batch_dir(tmp_path, sync_client):
+    slug, burn_dir, outside, outside_mp4 = _seed_symlink_case(
+        tmp_path, sync_client, "Burn Symlink Batch"
+    )
+    (burn_dir / "linked-batch").symlink_to(outside, target_is_directory=True)
+    before = sorted(p.name for p in outside.iterdir())
+
+    resp = sync_client.post(
+        "/api/burn/overlay",
+        json={
+            "project": slug,
+            "batchId": "linked-batch",
+            "index": 0,
+            "videoPath": "clip.mp4",
+        },
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "Invalid batch id"
+    assert outside_mp4.read_bytes() == b"outside bytes"
+    assert sorted(p.name for p in outside.iterdir()) == before
+
+
+def test_burn_overlay_refuses_symlinked_burned_leaf(tmp_path, sync_client):
+    slug, burn_dir, outside, outside_mp4 = _seed_symlink_case(
+        tmp_path, sync_client, "Burn Symlink Leaf"
+    )
+    batch_dir = burn_dir / "batch-link"
+    batch_dir.mkdir()
+    (batch_dir / "burned_000.mp4").symlink_to(outside_mp4)
+
+    resp = sync_client.post(
+        "/api/burn/overlay",
+        json={
+            "project": slug,
+            "batchId": "batch-link",
+            "index": 0,
+            "videoPath": "clip.mp4",
+        },
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "Invalid output path"
+    assert outside_mp4.read_bytes() == b"outside bytes"
+    assert (batch_dir / "burned_000.mp4").is_symlink()
+
+
+def test_burn_zip_refuses_symlinked_batch_dir(tmp_path, sync_client):
+    slug, burn_dir, outside, outside_mp4 = _seed_symlink_case(
+        tmp_path, sync_client, "Burn Zip Symlink Batch"
+    )
+    (burn_dir / "linked-batch").symlink_to(outside, target_is_directory=True)
+
+    resp = sync_client.get(
+        "/api/burn/zip/linked-batch", params={"project": slug}
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "Invalid batch id"
+    assert outside_mp4.read_bytes() == b"outside bytes"
+
+
+def test_burn_zip_refuses_symlinked_burned_leaf(tmp_path, sync_client):
+    slug, burn_dir, outside, outside_mp4 = _seed_symlink_case(
+        tmp_path, sync_client, "Burn Zip Symlink Leaf"
+    )
+    batch_dir = burn_dir / "batch-link"
+    batch_dir.mkdir()
+    (batch_dir / "burned_000.mp4").symlink_to(outside_mp4)
+
+    resp = sync_client.get("/api/burn/zip/batch-link", params={"project": slug})
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "Unsafe path in batch"
+    assert outside_mp4.read_bytes() == b"outside bytes"
