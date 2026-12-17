@@ -243,4 +243,56 @@ describe('RecreatePage saved job integrity', () => {
     expect(screen.queryByText('generate landing')).toBeNull();
     expect(useWorkflowStore.getState().generatePrefill?.provider).toBe('wan-i2v-fast');
   });
+
+  it('keeps the edited prompt when Regenerate returns a 500', async () => {
+    useWorkflowStore.setState({ activeProjectName: 'quick-test' });
+    wsState.status = 'connected';
+    let promptCalls = 0;
+    global.fetch = vi.fn().mockImplementation((url: string) => {
+      if (String(url).includes('/api/recreate/generate-prompt')) {
+        promptCalls += 1;
+        if (promptCalls === 1) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ prompt: 'first prompt' }) });
+        }
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          text: () => Promise.resolve('{"detail":"boom"}'),
+        });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ jobs: [] }) });
+    });
+
+    render(<MemoryRouter><RecreatePage /></MemoryRouter>);
+
+    fireEvent.change(screen.getByPlaceholderText('https://www.tiktok.com/@user/video/...'), {
+      target: { value: 'https://www.tiktok.com/@artist/video/123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Extract & Clean/i }));
+    await waitFor(() => expect(latestOptions).toBeTruthy());
+
+    const frame = 'data:image/png;base64,dGVzdA==';
+    act(() => {
+      latestOptions?.onMessage?.({
+        data: JSON.stringify({ event: 'frames_ready', text: 'ok', first_frame: frame, last_frame: frame }),
+      } as MessageEvent);
+    });
+    act(() => {
+      latestOptions?.onMessage?.({
+        data: JSON.stringify({ event: 'complete', text: 'done', first_clean: frame, last_clean: frame }),
+      } as MessageEvent);
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: /Generate Prompt/i }));
+    const textarea = (await screen.findByPlaceholderText('Video generation prompt...')) as HTMLTextAreaElement;
+    await waitFor(() => expect(textarea.value).toBe('first prompt'));
+
+    fireEvent.change(textarea, { target: { value: 'edited prompt' } });
+    fireEvent.click(screen.getByRole('button', { name: /Regenerate/i }));
+
+    await waitFor(() => expect(promptCalls).toBe(2));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Regenerate/i })).toHaveProperty('disabled', false));
+    expect((screen.getByPlaceholderText('Video generation prompt...') as HTMLTextAreaElement).value).toBe('edited prompt');
+    expect(screen.queryByRole('button', { name: /Generate Prompt from Frames/i })).toBeNull();
+  });
 });
