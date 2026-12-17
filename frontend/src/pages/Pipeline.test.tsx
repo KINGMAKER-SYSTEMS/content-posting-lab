@@ -72,6 +72,83 @@ function errorMessages(): string[] {
   return useWorkflowStore.getState().notifications.filter((n) => n.type === 'error').map((n) => n.message);
 }
 
+describe('PipelinePage inflight intake draft', () => {
+  it('ignores a malformed stored draft and still renders the intake form', async () => {
+    window.localStorage.setItem(
+      'pipeline.intake.inflight',
+      JSON.stringify({ step: 2, form: {} }),
+    );
+    render(
+      <BrowserRouter>
+        <PipelinePage />
+      </BrowserRouter>,
+    );
+    fireEvent.click(await screen.findByText('New Sale Intake', { selector: 'button' }));
+    await waitFor(() => {
+      expect(screen.getByText(/Step 1: Mint Email/)).toBeTruthy();
+    });
+    expect(screen.getByText('🔑 Mint Email + Open TikTok', { selector: 'button' })).toBeTruthy();
+    expect(errorMessages()).toEqual([]);
+  });
+
+  it('ignores a draft whose form fields are not strings', async () => {
+    window.localStorage.setItem(
+      'pipeline.intake.inflight',
+      JSON.stringify({
+        step: 2,
+        form: { account_username: null, label_artist: 5, notes: {} },
+      }),
+    );
+    render(
+      <BrowserRouter>
+        <PipelinePage />
+      </BrowserRouter>,
+    );
+    fireEvent.click(await screen.findByText('New Sale Intake', { selector: 'button' }));
+    await waitFor(() => {
+      expect(screen.getByText(/Step 1: Mint Email/)).toBeTruthy();
+    });
+    expect(screen.getByText('🔑 Mint Email + Open TikTok', { selector: 'button' })).toBeTruthy();
+    expect(errorMessages()).toEqual([]);
+  });
+
+  it('restores a well-formed step 2 draft', async () => {
+    window.localStorage.setItem(
+      'pipeline.intake.inflight',
+      JSON.stringify({
+        step: 2,
+        emailAlias: null,
+        fwdDestination: null,
+        notionPageId: null,
+        emailLocal: '',
+        form: {
+          account_username: 'saved.handle',
+          label_artist: '',
+          pipeline_choice: 'Flow Stage',
+          page_type: '',
+          sounds_reference: '',
+          notes: '',
+          poster: '',
+          go_live_date: '',
+          group: '',
+          group_label: '',
+          account_type: '',
+        },
+      }),
+    );
+    render(
+      <BrowserRouter>
+        <PipelinePage />
+      </BrowserRouter>,
+    );
+    fireEvent.click(await screen.findByText('New Sale Intake', { selector: 'button' }));
+    const input = screen.getByPlaceholderText('e.g. gavin.wilder1') as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('saved.handle'));
+    const submit = screen.getByText('Submit Intake', { selector: 'button' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(false);
+  });
+});
+
 describe('PipelinePage runSetup', () => {
   it('survives a JSON 404 without a steps key and notifies', async () => {
     setupReply = () => response(JSON.stringify({ detail: 'Page not found' }), 404);
