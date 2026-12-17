@@ -256,7 +256,7 @@ export function RecreatePage() {
   const deletePastJob = async (jobId: string) => {
     if (!activeProjectName) return;
     try {
-      const response = await fetchApiResponse(`/api/recreate/jobs/${jobId}?project=${encodeURIComponent(activeProjectName)}`, {
+      const response = await fetchApiResponse(`/api/recreate/jobs/${encodeURIComponent(jobId)}?project=${encodeURIComponent(activeProjectName)}`, {
         method: 'DELETE',
       });
       if (!response.ok) {
