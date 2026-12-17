@@ -337,7 +337,11 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
     set((state) => ({
       burnSelection: {
         videoPaths: selection.videoPaths ?? state.burnSelection.videoPaths,
-        captionSource: selection.captionSource ?? state.burnSelection.captionSource,
+        // null clears the caption. ?? would keep the previous username.
+        captionSource:
+          selection.captionSource !== undefined
+            ? selection.captionSource
+            : state.burnSelection.captionSource,
       },
     }));
   },
