@@ -861,7 +861,7 @@ describe('Slideshow Use in Burn', () => {
   async function renderMemeWithOutputs(poll: () => Response = () => json(completeJob)) {
     useWorkflowStore.setState({ activeProjectName: 'project', notifications: [] });
     stubBurnFetch(poll);
-    // The hand-off is a navigate('/burn'); with no route for it in this router
+    // The hand-off is a navigate('/captions/burn'); with no route for it in this router
     // the page stays mounted, so the probe is how the navigation is observed.
     const paths: string[] = [];
     function LocationProbe() {
@@ -885,7 +885,7 @@ describe('Slideshow Use in Burn', () => {
     return location;
   }
 
-  it('primes the Burn selection with the outputs and caption source, then navigates to /burn', async () => {
+  it('primes the Burn selection with the outputs and caption source, then navigates to /captions/burn', async () => {
     useWorkflowStore.setState({ burnSelection: { videoPaths: ['videos/stale.mp4'], captionSource: 'old' } });
     const location = await renderMemeWithOutputs();
     await screen.findByRole('button', { name: 'Use in Burn' }, { timeout: 4000 });
@@ -896,7 +896,7 @@ describe('Slideshow Use in Burn', () => {
     const selection = useWorkflowStore.getState().burnSelection;
     expect(selection.videoPaths).toEqual(['videos/slideshow/meme-0.mp4', 'videos/slideshow/meme-1.mp4']);
     expect(selection.captionSource).toBe('bank');
-    await waitFor(() => { expect(location.path).toBe('/burn'); });
+    await waitFor(() => { expect(location.path).toBe('/captions/burn'); });
   });
 
   it('notifies and stays put when there are no videos to send', async () => {

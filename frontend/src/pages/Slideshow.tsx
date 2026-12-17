@@ -534,7 +534,7 @@ export function SlideshowPage() {
     const outputs = memeOutputs.map((it) => `videos/slideshow/${it.output}`);
     if (outputs.length === 0) { addNotification('info', 'No videos to send.'); return; }
     primeBurnSelection({ videoPaths: outputs, captionSource: selectedCaptionSource || null });
-    navigate('/burn');
+    navigate('/captions/burn');
   }, [memeOutputs, selectedCaptionSource, primeBurnSelection, navigate, addNotification]);
 
   // ── Delete render ──
