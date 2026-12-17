@@ -294,7 +294,9 @@ export function CaptionsPage() {
   };
 
   const isScrapingRef = useRef(isScraping);
-  isScrapingRef.current = isScraping;
+  useEffect(() => {
+    isScrapingRef.current = isScraping;
+  }, [isScraping]);
 
   const { status, error, sendMessage, reconnect, clearStartPayload } = useWebSocket(wsEndpoint, {
     onOpen: () => {
