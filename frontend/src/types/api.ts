@@ -643,6 +643,20 @@ export interface NotionSyncResult {
   errors: string[];
 }
 
+/** POST /api/telegram/sounds/sync. Not the Notion page-sync shape above. */
+export interface SoundSyncResult {
+  active_campaigns: number;
+  completed_campaigns: number;
+  sounds_added: number;
+  sounds_deactivated: number;
+  sounds_reactivated: number;
+  matched_deterministic: number;
+  matched_fuzzy: number;
+  matched_ai: number;
+  unmatched: string[];
+  errors: string[];
+}
+
 export interface TelegramPoster {
   poster_id: string;
   name: string;
