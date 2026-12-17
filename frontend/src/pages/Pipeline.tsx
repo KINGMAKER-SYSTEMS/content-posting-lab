@@ -14,6 +14,7 @@ import {
   PlusIcon,
 } from '@phosphor-icons/react';
 import { fetchApiResponse } from '../lib/api';
+import { previewIntakeEmail } from '@/lib/aliasPreview';
 import { ROSTER_HIDDEN_LABEL, rosterEmailHidden } from '@/lib/rosterRedaction';
 import { useWorkflowStore } from '../stores/workflowStore';
 import { Badge } from '@/components/ui/badge';
@@ -667,6 +668,26 @@ function IntakeModal({
   const [fwdDestination, setFwdDestination] = useState<string | null>(inflight?.fwdDestination ?? null);
   const [notionPageId, setNotionPageId] = useState<string | null>(inflight?.notionPageId ?? null);
   const [emailLocal, setEmailLocal] = useState(inflight?.emailLocal ?? '');
+  const [emailDomain, setEmailDomain] = useState<string | null>(null);
+
+  // The minted alias uses the operator-configured CF_EMAIL_DOMAIN; show the
+  // same domain in the preview (falls back to the default when unconfigured).
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const resp = await fetchApiResponse('/api/email/status');
+        if (!resp.ok) throw new Error('email status unavailable');
+        const data = (await resp.json()) as { configured?: boolean; domain?: string | null };
+        if (!cancelled) setEmailDomain(data.configured ? data.domain ?? null : null);
+      } catch {
+        if (!cancelled) setEmailDomain(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [form, setForm] = useState(inflight?.form ?? {
     account_username: '',
     label_artist: '',
@@ -853,8 +874,8 @@ function IntakeModal({
         )}
 
         {step === 1 && (() => {
-          const sanitized = emailLocal.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '-').replace(/^-+|-+$/g, '');
-          const previewEmail = sanitized ? `${sanitized}@risingtidesviral.com` : 'acct-{random}@risingtidesviral.com';
+          const previewEmail = previewIntakeEmail(emailLocal, emailDomain);
+          const previewSlug = previewEmail.split('@')[0];
           return (
             <div className="p-6 space-y-4">
               <Field label="Which pipeline owns this account?" required>
@@ -884,7 +905,7 @@ function IntakeModal({
                 />
                 <p className="text-[11px] text-muted-foreground mt-1">
                   Will become: <span className="font-mono text-foreground">{previewEmail}</span>
-                  {sanitized && sanitized !== emailLocal.trim().toLowerCase() && (
+                  {previewSlug && previewSlug !== emailLocal.trim().toLowerCase() && (
                     <span className="ml-2 text-warning">(special chars get cleaned)</span>
                   )}
                 </p>
