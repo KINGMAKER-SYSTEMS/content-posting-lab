@@ -364,18 +364,22 @@ def _sync_source_a_tick_early(root: Path, rate: str) -> tuple[Path, Fraction]:
     scale = 256 * int(rate)  # the mp4 muxer's own timescale for these rates
     tick = Fraction(1, scale)
     flash = Fraction(3, 5) - 1 / native
+    # The body frame one frame before the beep. A ±5 ms time window is narrower
+    # than one 60 fps frame, so a build that stamps t at the middle of the
+    # frame paints nothing and the source has no white frame (#871).
+    frame = int(flash * native)
     path = root / f"tick-early-{rate}.mp4"
     _ffmpeg("-f", "lavfi", "-i", f"testsrc2=size=540x960:rate={rate}:duration=4",
             "-f", "lavfi", "-i",
             "aevalsrc='if(between(t,0.6,0.6333),0.8*sin(2*PI*1000*t),0)':s=48000:d=4",
             "-vf", "drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:"
-                   f"enable='between(t,{float(flash) - 0.005:.6f},{float(flash) + 0.005:.6f})',"
+                   f"enable='eq(n,{frame})',"
                    f"settb=1/{scale},setpts=PTS+{scale // int(rate) - 1}",
             # The tick survives to the file only on the tick's own clock: the
             # encoder's (else 1/rate), the track's and the movie's (else 1 ms).
             "-fps_mode", "passthrough", "-enc_time_base:v", f"1/{scale}",
             "-video_track_timescale", str(scale), "-movie_timescale", str(scale),
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-threads", "2",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-threads", "1",
             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-shortest", str(path))
     raw = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                           "packet=pts", "-of", "csv=p=0", str(path)],
@@ -537,8 +541,18 @@ def _flash_time(path: Path) -> float:
     result = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-v", "info", "-i", str(path), "-an",
                              "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG",
                              "-f", "null", "-"], check=True, timeout=120, capture_output=True, text=True)
-    rows = re.findall(r"pts_time:([0-9.]+)\s*\n.*?YAVG=([0-9.]+)", result.stderr)
-    flashes = [float(time) for time, luma in rows if float(luma) > 200]
+    # pts_time and YAVG are one frame, but a log line can land between them.
+    # `.` does not cross that line, so a pair regex then sees no white frame.
+    flashes: list[float] = []
+    pending: float | None = None
+    for line in result.stderr.splitlines():
+        stamped = re.search(r"pts_time:([0-9.]+)", line)
+        if stamped:
+            pending = float(stamped.group(1))
+        luma = re.search(r"YAVG=([0-9.]+)", line)
+        if luma and pending is not None and float(luma.group(1)) > 200:
+            flashes.append(pending)
+            pending = None
     assert flashes, "white frame not found"
     return flashes[0]
 
