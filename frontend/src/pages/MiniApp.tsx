@@ -94,13 +94,16 @@ export function MiniApp() {
   const [requests, setRequests] = useState<ContentRequest[]>([]);
   const [activePage, setActivePage] = useState<string>('all');
   const [tab, setTab] = useState<'content' | 'requests'>('content');
-  const [error, setError] = useState<string | null>(null);
+  // Fatal: the initial load (usually auth) failed, so the whole app is unusable.
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Request form
+  // Request form. A failed submit is an inline error only: it must not throw
+  // away the typed request or replace the app with the fatal screen.
   const [reqText, setReqText] = useState('');
   const [reqPage, setReqPage] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     const tg = window.Telegram?.WebApp;
@@ -130,7 +133,7 @@ export function MiniApp() {
         setVideos(vidData.videos);
         await loadRequests();
       } catch (e) {
-        setError(e instanceof Error ? e.message : 'Failed to load');
+        setLoadError(e instanceof Error ? e.message : 'Failed to load');
       } finally {
         setLoading(false);
       }
@@ -145,6 +148,7 @@ export function MiniApp() {
   const submitRequest = async () => {
     if (!reqText.trim()) return;
     setSubmitting(true);
+    setSubmitError(null);
     try {
       await apiPost('/api/miniapp/requests', {
         text: reqText.trim(),
@@ -155,7 +159,7 @@ export function MiniApp() {
       await loadRequests();
       setTab('requests');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to send request');
+      setSubmitError(e instanceof Error ? e.message : 'Failed to send request');
     } finally {
       setSubmitting(false);
     }
@@ -169,10 +173,10 @@ export function MiniApp() {
     );
   }
 
-  if (error) {
+  if (loadError) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-2 bg-background px-6 text-center">
-        <p className="text-sm font-semibold text-destructive">{error}</p>
+        <p className="text-sm font-semibold text-destructive">{loadError}</p>
         <p className="text-xs text-muted-foreground">
           Open this from your Telegram client, or ask an admin to link your Telegram account.
         </p>
@@ -271,6 +275,11 @@ export function MiniApp() {
             >
               {submitting ? 'Sending…' : 'Send request'}
             </button>
+            {submitError && (
+              <p role="alert" className="mt-2 text-xs text-destructive">
+                {submitError}
+              </p>
+            )}
           </div>
 
           {/* Request history */}
