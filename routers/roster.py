@@ -24,6 +24,7 @@ from services.roster import (
     list_all_pages,
     list_pages_for_project,
     load_roster,
+    mutate_roster,
     parse_drive_folder_id,
     remove_page,
     save_roster,
@@ -166,44 +167,47 @@ async def dedup_roster():
     """Remove duplicate roster entries, keeping the most complete record."""
     from collections import defaultdict
 
-    roster = load_roster()
-    pages = roster["pages"]
-
-    by_name: dict[str, list[str]] = defaultdict(list)
-    for ig_id, page in pages.items():
-        # External rows are exact machine-owned identities, not alternate
-        # provider integrations. Never merge their assets or delete by name.
-        if page.get("source") in EXTERNAL_PAGE_SOURCES:
-            continue
-        key = _normalize_name(page.get("name") or ig_id)
-        by_name[key].append(ig_id)
-
     removed_ids: list[str] = []
     removed_names: list[str] = []
 
-    for name, ids in by_name.items():
-        if len(ids) <= 1:
-            continue
+    # One locked load-mutate-save transaction: reading the roster for the
+    # decision and deleting the losers happen under ROSTER_PATH's lock, so
+    # concurrent set_page / remove_page callers (email_routing, pipeline,
+    # notion sync) are serialized against the whole decision instead of being
+    # clobbered by one remove_page per row.
+    with mutate_roster() as roster_data:
+        pages = roster_data["pages"]
 
-        # Prefer entries with a project and a Drive folder.
-        def score(ig_id: str) -> int:
-            s = 0
-            p = pages[ig_id]
-            if p.get("project"):
-                s += 10
-            if p.get("drive_folder_id"):
-                s += 5
-            return s
+        by_name: dict[str, list[str]] = defaultdict(list)
+        for ig_id, page in pages.items():
+            # External rows are exact machine-owned identities, not alternate
+            # provider integrations. Never merge their assets or delete by name.
+            if page.get("source") in EXTERNAL_PAGE_SOURCES:
+                continue
+            key = _normalize_name(page.get("name") or ig_id)
+            by_name[key].append(ig_id)
 
-        ids_sorted = sorted(ids, key=score, reverse=True)
-        keep_id = ids_sorted[0]
+        for name, ids in by_name.items():
+            if len(ids) <= 1:
+                continue
 
-        for dupe_id in ids_sorted[1:]:
-            removed_ids.append(dupe_id)
-            removed_names.append(pages[dupe_id].get("name", dupe_id))
+            # Prefer entries with a project and a Drive folder.
+            def score(ig_id: str) -> int:
+                s = 0
+                p = pages[ig_id]
+                if p.get("project"):
+                    s += 10
+                if p.get("drive_folder_id"):
+                    s += 5
+                return s
 
-    for dupe_id in removed_ids:
-        remove_page(dupe_id)
+            ids_sorted = sorted(ids, key=score, reverse=True)
+            keep_id = ids_sorted[0]
+
+            for dupe_id in ids_sorted[1:]:
+                removed_names.append(pages[dupe_id].get("name", dupe_id))
+                del pages[dupe_id]
+                removed_ids.append(dupe_id)
 
     return {
         "removed": len(removed_ids),
