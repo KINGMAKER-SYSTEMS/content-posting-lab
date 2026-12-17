@@ -346,4 +346,135 @@ describe('Slideshow render polling ends on a lost or failing job', () => {
     await act(async () => { await new Promise((r) => setTimeout(r, 1200)); });
     expect(polls).toBe(pollsAtStop);
   });
+
+  // A slow poll started while the job was running can resolve after a newer
+  // tick has already seen complete and stopped the poller. The late response
+  // must be ignored: the UI stays on the terminal (complete) state.
+  it("keeps complete state when a stale running poll resolves after it", async () => {
+    const notify = vi.fn();
+    useWorkflowStore.setState({ activeProjectName: "project", addNotification: notify, notifications: [] });
+    let pollCount = 0;
+    let resolveSlow: ((res: Response) => void) | null = null;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/slideshow/project-videos")) {
+        return json({ videos: [{ name: "clip.mp4", path: videoPaths[0], full_path: `videos/${videoPaths[0]}` }] });
+      }
+      if (url.includes("/slideshow/images")) {
+        return json({ images: [{ name: "photo.jpg", path: "photos/photo.jpg" }] });
+      }
+      if (url.includes("/slideshow/render-v2")) {
+        return json({ job_id: "j1" });
+      }
+      if (url.includes("/slideshow/job/")) {
+        pollCount += 1;
+        if (pollCount === 1) {
+          // First tick hangs; the second completes; the stale tick resolves last.
+          return new Promise<Response>((resolve) => { resolveSlow = resolve; });
+        }
+        if (pollCount === 2) return json({ status: "complete", progress: 100 });
+        return json({ status: "running", progress: 30, message: "" });
+      }
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<MemoryRouter><SlideshowPage /></MemoryRouter>);
+    await screen.findAllByAltText("photo.jpg");
+    fireEvent.click(screen.getByRole("button", { name: "Add All" }));
+    fireEvent.click(screen.getByRole("button", { name: "Video" }));
+    await screen.findByRole("option", { name: videoPaths[0] });
+    fireEvent.change(screen.getByRole("combobox", { name: "Block 2 video" }), { target: { value: videoPaths[0] } });
+
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Render Slideshow" }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Tick 1 issues and hangs; tick 2 sees complete and stops the poller.
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(pollCount).toBe(2);
+
+    // The stale first tick now resolves running, after complete already showed.
+    await act(async () => {
+      resolveSlow!(json({ status: "running", progress: 30, message: "" }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    // The UI stays on complete: no progress block came back.
+    expect(screen.getByText("Render complete!")).toBeTruthy();
+    expect(screen.queryByText(/Processing\.\.\./)).toBeNull();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith("success", "Slideshow render complete!");
+
+    // No further polling happens.
+    const pollsAtStop = pollCount;
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(pollCount).toBe(pollsAtStop);
+  });
+
+  // Same stale-tick scenario for the meme batch poller: the late running
+  // response must not bring the batch progress bar back after completion.
+  it("keeps the meme batch complete state when a stale running poll resolves after it", async () => {
+    const notify = vi.fn();
+    useWorkflowStore.setState({ activeProjectName: "project", addNotification: notify, notifications: [] });
+    let pollCount = 0;
+    let resolveSlow: ((res: Response) => void) | null = null;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/slideshow/project-videos")) {
+        return json({ videos: [{ name: "clip.mp4", path: videoPaths[0], full_path: `videos/${videoPaths[0]}` }] });
+      }
+      if (url.includes("/slideshow/images")) {
+        return json({ images: [{ name: "photo.jpg", path: "photos/photo.jpg" }] });
+      }
+      if (url.includes("/slideshow/captions")) {
+        return json({ sources: [{ username: "bank", csv_path: "bank.csv", count: 3, captions: [
+          { text: "one", video_id: "1", video_url: "https://example.com/1" },
+          { text: "two", video_id: "2", video_url: "https://example.com/2" },
+          { text: "three", video_id: "3", video_url: "https://example.com/3" },
+        ] }] });
+      }
+      if (url.includes("/slideshow/render-meme")) {
+        return json({ job_id: "j1" });
+      }
+      if (url.includes("/slideshow/job/")) {
+        pollCount += 1;
+        if (pollCount === 1) {
+          return new Promise<Response>((resolve) => { resolveSlow = resolve; });
+        }
+        if (pollCount === 2) return json({ status: "complete", progress: 100, batch_size: 1, completed: 1, items: [] });
+        return json({ status: "running", progress: 30, message: "" });
+      }
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<MemoryRouter><SlideshowPage /></MemoryRouter>);
+    await screen.findAllByAltText("photo.jpg");
+    fireEvent.click(screen.getByRole("button", { name: "Add All" }));
+    fireEvent.click(screen.getByRole("button", { name: /Meme/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /@bank/ }));
+
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: /^Render \d+ Meme/ }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(pollCount).toBe(2);
+
+    await act(async () => {
+      resolveSlow!(json({ status: "running", progress: 30, message: "" }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    // The progress bar stays gone and the button keeps its idle label.
+    expect(screen.queryByText(/Processing\.\.\./)).toBeNull();
+    expect(screen.getByRole("button", { name: /^Render \d+ Meme/ })).toBeTruthy();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith("success", expect.stringContaining("Batch complete"));
+
+    const pollsAtStop = pollCount;
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(pollCount).toBe(pollsAtStop);
+  });
 });
