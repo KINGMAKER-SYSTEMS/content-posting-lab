@@ -405,20 +405,31 @@ export function SlideshowPage() {
       // this job is not ours to poll any more.
       if (activeProjectRef.current !== renderProject || fanRenderSeqRef.current !== renderSeq) return;
 
+      // Interval ticks overlap: a slow tick can resolve after a newer one has
+      // already seen a terminal state and stopped the poller. Give each tick a
+      // number and let only the newest issued tick apply its response; stopping
+      // the poller bumps the number so older in-flight ticks stay inert.
+      let latestTick = 0;
       pollingRef.current = setInterval(async () => {
+        const tick = ++latestTick;
         try {
           const pollRes = await fetchApiResponse(`/api/slideshow/job/${newJobId}`);
           // The project-change effect clears pollingRef; a tick already in
           // flight (or from a superseded render) must not touch the current state.
           if (activeProjectRef.current !== renderProject || fanRenderSeqRef.current !== renderSeq) return;
+          if (tick !== latestTick) return;
           if (!pollRes.ok) {
+            latestTick += 1;
             stopFanPagePolling();
             addNotification('error', `Render status check failed (${pollRes.status})`);
             return;
           }
           const pollData = (await pollRes.json()) as SlideshowRenderJob;
+          if (activeProjectRef.current !== renderProject || fanRenderSeqRef.current !== renderSeq) return;
+          if (tick !== latestTick) return;
           setJob(pollData);
           if (pollData.status === 'complete' || pollData.status === 'error' || pollData.status === 'not_found') {
+            latestTick += 1;
             stopFanPagePolling();
             if (pollData.status === 'complete') { addNotification('success', 'Slideshow render complete!'); void fetchRenders(); }
             else if (pollData.status === 'error') { addNotification('error', pollData.message || 'Render failed'); }
@@ -472,20 +483,31 @@ export function SlideshowPage() {
       // this job is not ours to poll any more.
       if (activeProjectRef.current !== renderProject || memeRenderSeqRef.current !== renderSeq) return;
 
+      // Interval ticks overlap: a slow tick can resolve after a newer one has
+      // already seen a terminal state and stopped the poller. Give each tick a
+      // number and let only the newest issued tick apply its response; stopping
+      // the poller bumps the number so older in-flight ticks stay inert.
+      let latestTick = 0;
       memePollingRef.current = setInterval(async () => {
+        const tick = ++latestTick;
         try {
           const pollRes = await fetchApiResponse(`/api/slideshow/job/${newJobId}`);
           // The project-change effect clears memePollingRef; a tick already in
           // flight (or from a superseded render) must not touch the current state.
           if (activeProjectRef.current !== renderProject || memeRenderSeqRef.current !== renderSeq) return;
+          if (tick !== latestTick) return;
           if (!pollRes.ok) {
+            latestTick += 1;
             stopMemePolling();
             addNotification('error', `Batch status check failed (${pollRes.status})`);
             return;
           }
           const pollData = (await pollRes.json()) as BatchJobStatus;
+          if (activeProjectRef.current !== renderProject || memeRenderSeqRef.current !== renderSeq) return;
+          if (tick !== latestTick) return;
           setBatchJob(pollData);
           if (pollData.status === 'complete' || pollData.status === 'error' || pollData.status === 'not_found') {
+            latestTick += 1;
             stopMemePolling();
             if (pollData.status === 'complete') {
               const ok = (pollData.items ?? []).filter((it) => it.status === 'complete').length;
