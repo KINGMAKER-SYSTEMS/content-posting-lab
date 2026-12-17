@@ -599,11 +599,38 @@ type InflightIntake = {
   };
 };
 
+function isInflightForm(value: unknown): value is InflightIntake['form'] {
+  if (typeof value !== 'object' || value === null) return false;
+  const fields: (keyof InflightIntake['form'])[] = [
+    'account_username',
+    'label_artist',
+    'pipeline_choice',
+    'page_type',
+    'sounds_reference',
+    'notes',
+    'poster',
+    'go_live_date',
+    'group',
+    'group_label',
+    'account_type',
+  ];
+  return fields.every((field) => typeof (value as Record<string, unknown>)[field] === 'string');
+}
+
+function isInflightIntake(value: unknown): value is InflightIntake {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (record.step === 1 || record.step === 2) && isInflightForm(record.form);
+}
+
 function loadInflight(): InflightIntake | null {
   try {
     const raw = localStorage.getItem(INTAKE_STORAGE_KEY);
     if (!raw) return null;
-    return JSON.parse(raw) as InflightIntake;
+    const parsed: unknown = JSON.parse(raw);
+    // A draft is usable only when its shape matches what IntakeModal reads;
+    // anything else (older/partial write, manual edit) is ignored, not cast.
+    return isInflightIntake(parsed) ? parsed : null;
   } catch {
     return null;
   }
