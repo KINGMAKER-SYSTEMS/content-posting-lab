@@ -1,5 +1,16 @@
 # React + TypeScript + Vite
 
+## Node version
+
+Use Node 20 (the version CI uses in `.github/workflows/tests.yml`). Run
+`nvm use` in `frontend/` to pick up `.nvmrc`.
+
+Node 26, which is the studio Mac's default Homebrew `node`, breaks every jsdom
+test at import: its built-in `localStorage` is not the DOM one, so importing
+`src/stores/workflowStore.ts` throws before any test runs. The backend itself is
+not affected; this only applies to `npm run test` / `npm run build` in
+`frontend/`.
+
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
 
 Currently, two official plugins are available:
