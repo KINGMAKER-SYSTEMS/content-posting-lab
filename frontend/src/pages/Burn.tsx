@@ -861,7 +861,7 @@ export function BurnPage() {
   const handleAlignPreview = useCallback(() => {
     const nv = multiSelectedVideos;
     if (!nv.length) return;
-    let captions = [...selectedCaptionItems];
+    const captions = [...selectedCaptionItems];
     if (randomizeCaptions && captions.length > 1) {
       // Fisher-Yates shuffle
       for (let i = captions.length - 1; i > 0; i--) {
