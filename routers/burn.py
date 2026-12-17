@@ -96,6 +96,28 @@ def _is_safe_batch_id(batch_id: object) -> bool:
     )
 
 
+def _confined_batch_dir(burn_dir: Path, batch_id: object) -> Path | None:
+    """The batch directory under `burn_dir`, or None when it escapes it.
+
+    `_is_safe_batch_id` keeps `batch_id` a single name; this also refuses a
+    symlinked batch directory, whose real path lies outside the burn dir.
+    """
+    if not _is_safe_batch_id(batch_id):
+        return None
+    batch_dir = burn_dir / batch_id
+    return batch_dir if is_within(batch_dir, burn_dir) else None
+
+
+def _is_symlink_leaf(path: Path) -> bool:
+    """True when `path` itself is a symlink (dangling or not).
+
+    Burned files are written and archived through their leaf name, and both
+    ffmpeg and ZipFile.write follow symlinks, so a leaf symlink is refused
+    before any work is done.
+    """
+    return path.is_symlink()
+
+
 def _save_batch_meta(batch_dir: Path, meta: dict) -> None:
     """Write batch metadata sidecar JSON (atomic: tmp + fsync + rename)."""
     meta_path = batch_dir / "batch_meta.json"
@@ -767,10 +789,20 @@ async def burn_overlay(request: Request):
             log.error("burn #%d: video not found: %s", idx, video_abs)
             return JSONResponse({"index": idx, "ok": False, "error": f"Video not found: {video_rel}"}, status_code=404)
 
+        # A symlinked batch directory is followed by mkdir and ffmpeg -y, so
+        # the resolved directory must stay inside this project's burn dir.
+        batch_dir = _confined_batch_dir(burn_dir, batch_id)
+        if batch_dir is None:
+            log.error("burn #%d: batch dir escapes burn dir: %s", idx, batch_id)
+            return JSONResponse({"index": idx, "ok": False, "error": "Invalid batch id"}, status_code=400)
+        mp4_leaf = batch_dir / f"burned_{idx:03d}.mp4"
+        if _is_symlink_leaf(mp4_leaf):
+            log.error("burn #%d: symlinked output refused: %s", idx, mp4_leaf)
+            return JSONResponse({"index": idx, "ok": False, "error": "Invalid output path"}, status_code=400)
+
         burn_dir.mkdir(parents=True, exist_ok=True)
-        batch_dir = burn_dir / batch_id
         batch_dir.mkdir(exist_ok=True)
-        mp4_path = str(batch_dir / f"burned_{idx:03d}.mp4")
+        mp4_path = str(mp4_leaf)
 
         # Track as queued and fire background task
         _burn_jobs.setdefault(batch_id, {})[idx] = {"status": "queued"}
@@ -1014,13 +1046,21 @@ async def download_burn_zip(
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
 
-    batch_dir = burn_dir / batch_id
+    batch_dir = _confined_batch_dir(burn_dir, batch_id)
+    if batch_dir is None:
+        log.error("burn zip: batch dir escapes burn dir: %s", batch_id)
+        return JSONResponse({"error": "Invalid batch id"}, status_code=400)
     if not batch_dir.exists():
         return JSONResponse({"error": "Batch not found"}, status_code=404)
 
     mp4s = sorted(batch_dir.glob("burned_*.mp4"))
     if not mp4s:
         return JSONResponse({"error": "No burned files in batch"}, status_code=404)
+    # ZipFile.write follows a leaf symlink, which would archive bytes outside
+    # the batch; every leaf must be a real file in the batch directory.
+    if any(_is_symlink_leaf(p) for p in mp4s):
+        log.error("burn zip: symlinked burned file in batch: %s", batch_id)
+        return JSONResponse({"error": "Unsafe path in batch"}, status_code=400)
 
     # Use label from metadata for ZIP filename if available. The label is
     # free-form (and can legitimately hold Unicode punctuation or emoji), so it
