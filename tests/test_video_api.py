@@ -90,6 +90,41 @@ def test_generate_rejects_unknown_provider(sync_client):
     assert response.status_code == 400
 
 
+def test_generate_local_engine_needs_no_api_key_or_paid_budget(
+    sync_client, monkeypatch, isolated_projects_root,
+):
+    provider_id = "local-h3-vertical"
+    key_id = video_router.PROVIDERS[provider_id]["key_id"]
+    monkeypatch.setitem(video_router.API_KEYS, key_id, None)
+    started = []
+
+    async def fake_generate_one(*args, **kwargs):
+        started.append(args[2])
+
+    def paid_path_called(*args, **kwargs):
+        raise AssertionError("local generation must not reserve or debit paid budget")
+
+    monkeypatch.setattr(video_router, "generate_one", fake_generate_one)
+    monkeypatch.setattr(video_router.generation_budget, "can_reserve_at", paid_path_called)
+    monkeypatch.setattr(video_router.generation_budget, "debit_generation_spend_at", paid_path_called)
+
+    response = sync_client.post("/api/video/generate", data={
+        "prompt": "local generation",
+        "provider": provider_id,
+        "count": "1",
+        "duration": "5",
+        "aspect_ratio": "9:16",
+        "resolution": "720p",
+        "project": "local-generation",
+    })
+
+    assert response.status_code == 200
+    deadline = time.monotonic() + 1
+    while not started and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert started == [provider_id]
+
+
 def test_generate_budget_refusal_leaves_no_ghost_job_or_prompt(
     sync_client, monkeypatch, isolated_projects_root,
 ):

@@ -14,6 +14,7 @@ import {
   PlusIcon,
 } from '@phosphor-icons/react';
 import { fetchApiResponse } from '../lib/api';
+import { previewIntakeEmail } from '@/lib/aliasPreview';
 import { ROSTER_HIDDEN_LABEL, rosterEmailHidden } from '@/lib/rosterRedaction';
 import { useWorkflowStore } from '../stores/workflowStore';
 import { Badge } from '@/components/ui/badge';
@@ -72,6 +73,33 @@ const TONE_CLASSES: Record<string, string> = {
   success: 'border-success/40 bg-success/5 text-success',
   muted: 'border-border bg-muted/30 text-muted-foreground',
 };
+
+function isSetupResult(value: unknown): value is PipelineSetupResult {
+  if (typeof value !== 'object' || value === null) return false;
+  const steps = (value as { steps?: unknown }).steps;
+  return typeof steps === 'object' && steps !== null && !Array.isArray(steps);
+}
+
+// Short, credential-scrubbed text for an error body (never echo links or tokens).
+function describeSetupError(parsed: unknown, rawBody: string): string {
+  let text = '';
+  if (typeof parsed === 'object' && parsed !== null) {
+    const detail = (parsed as { detail?: unknown; error?: unknown }).detail ?? (parsed as { error?: unknown }).error;
+    if (typeof detail === 'string') text = detail;
+    else if (detail !== undefined && detail !== null) text = JSON.stringify(detail);
+  } else if (typeof parsed === 'string') {
+    text = parsed;
+  }
+  if (!text) text = rawBody;
+  text = text
+    .replace(/https?:\/\/\S+/gi, '[link]')
+    .replace(/\b(Bearer|Basic)\s+\S+/gi, '$1 [redacted]')
+    .replace(/\b([\w-]*(?:token|key|secret|password|signature)[\w-]*)\s*[=:]\s*\S+/gi, '$1=[redacted]')
+    .replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text ? text.slice(0, 200) : 'unknown error';
+}
 
 export function PipelinePage() {
   const navigate = useNavigate();
@@ -138,14 +166,25 @@ export function PipelinePage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
-      const result = (await resp.json()) as PipelineSetupResult;
-      setSetupResult(result);
-      if (resp.ok && result.completed) {
-        addNotification('success', `Setup complete for ${page.name}`);
+      const rawBody = await resp.text();
+      let parsed: unknown = null;
+      try {
+        parsed = rawBody ? JSON.parse(rawBody) : null;
+      } catch {
+        parsed = null;
+      }
+      const result = isSetupResult(parsed) ? parsed : null;
+      if (!result) {
+        addNotification('error', `Setup failed (${resp.status}): ${describeSetupError(parsed, rawBody)}`);
       } else {
-        const failed = Object.entries(result.steps || {}).find(([, v]) => !v.ok);
-        const reason = failed ? `${failed[0]}: ${(failed[1] as { reason?: string }).reason || 'unknown'}` : 'partial';
-        addNotification('error', `Setup ${result.completed ? 'partial' : 'failed'} — ${reason}`);
+        setSetupResult(result);
+        if (resp.ok && result.completed) {
+          addNotification('success', `Setup complete for ${page.name}`);
+        } else {
+          const failed = Object.entries(result.steps).find(([, v]) => !v?.ok);
+          const reason = failed ? `${failed[0]}: ${(failed[1] as { reason?: string })?.reason || 'unknown'}` : 'partial';
+          addNotification('error', `Setup ${result.completed ? 'partial' : 'failed'} — ${reason}`);
+        }
       }
       await fetchStages();
     } catch (err) {
@@ -250,7 +289,7 @@ export function PipelinePage() {
             </button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
-            {Object.entries(setupResult.steps).map(([step, info]) => (
+            {Object.entries(setupResult.steps ?? {}).map(([step, info]) => (
               <div
                 key={step}
                 className={`flex items-center gap-1.5 px-2 py-1 rounded text-xs ${info.ok ? 'bg-success/10' : 'bg-destructive/10'}`}
@@ -560,11 +599,38 @@ type InflightIntake = {
   };
 };
 
+function isInflightForm(value: unknown): value is InflightIntake['form'] {
+  if (typeof value !== 'object' || value === null) return false;
+  const fields: (keyof InflightIntake['form'])[] = [
+    'account_username',
+    'label_artist',
+    'pipeline_choice',
+    'page_type',
+    'sounds_reference',
+    'notes',
+    'poster',
+    'go_live_date',
+    'group',
+    'group_label',
+    'account_type',
+  ];
+  return fields.every((field) => typeof (value as Record<string, unknown>)[field] === 'string');
+}
+
+function isInflightIntake(value: unknown): value is InflightIntake {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (record.step === 1 || record.step === 2) && isInflightForm(record.form);
+}
+
 function loadInflight(): InflightIntake | null {
   try {
     const raw = localStorage.getItem(INTAKE_STORAGE_KEY);
     if (!raw) return null;
-    return JSON.parse(raw) as InflightIntake;
+    const parsed: unknown = JSON.parse(raw);
+    // A draft is usable only when its shape matches what IntakeModal reads;
+    // anything else (older/partial write, manual edit) is ignored, not cast.
+    return isInflightIntake(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -602,6 +668,26 @@ function IntakeModal({
   const [fwdDestination, setFwdDestination] = useState<string | null>(inflight?.fwdDestination ?? null);
   const [notionPageId, setNotionPageId] = useState<string | null>(inflight?.notionPageId ?? null);
   const [emailLocal, setEmailLocal] = useState(inflight?.emailLocal ?? '');
+  const [emailDomain, setEmailDomain] = useState<string | null>(null);
+
+  // The minted alias uses the operator-configured CF_EMAIL_DOMAIN; show the
+  // same domain in the preview (falls back to the default when unconfigured).
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const resp = await fetchApiResponse('/api/email/status');
+        if (!resp.ok) throw new Error('email status unavailable');
+        const data = (await resp.json()) as { configured?: boolean; domain?: string | null };
+        if (!cancelled) setEmailDomain(data.configured ? data.domain ?? null : null);
+      } catch {
+        if (!cancelled) setEmailDomain(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [form, setForm] = useState(inflight?.form ?? {
     account_username: '',
     label_artist: '',
@@ -788,8 +874,8 @@ function IntakeModal({
         )}
 
         {step === 1 && (() => {
-          const sanitized = emailLocal.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '-').replace(/^-+|-+$/g, '');
-          const previewEmail = sanitized ? `${sanitized}@risingtidesviral.com` : 'acct-{random}@risingtidesviral.com';
+          const previewEmail = previewIntakeEmail(emailLocal, emailDomain);
+          const previewSlug = previewEmail.split('@')[0];
           return (
             <div className="p-6 space-y-4">
               <Field label="Which pipeline owns this account?" required>
@@ -819,7 +905,7 @@ function IntakeModal({
                 />
                 <p className="text-[11px] text-muted-foreground mt-1">
                   Will become: <span className="font-mono text-foreground">{previewEmail}</span>
-                  {sanitized && sanitized !== emailLocal.trim().toLowerCase() && (
+                  {previewSlug && previewSlug !== emailLocal.trim().toLowerCase() && (
                     <span className="ml-2 text-warning">(special chars get cleaned)</span>
                   )}
                 </p>

@@ -214,6 +214,228 @@ def test_burn_zip_download_cleans_up_tmp_file(sync_client, monkeypatch):
     assert all(not os.path.exists(p) for p in created_paths)
 
 
+def test_burn_zip_download_unicode_label_keeps_latin1_header(sync_client):
+    """A label with Unicode punctuation/emoji must still download (200).
+
+    Operators rename batches with curly apostrophes, em-dashes and emoji. The
+    raw label is not latin-1 encodable, so it can never be the literal header
+    value: the ASCII `filename=` fallback is what Starlette encodes, and the
+    operator's label rides along percent-encoded in `filename*`.
+    """
+    from urllib.parse import unquote
+
+    sync_client.post("/api/projects", json={"name": "Zip Unicode"})
+    batch_dir = _seed_burn_batch("zip-unicode", "uni-batch", {"burned_000.mp4": b"x"})
+
+    label = "Summer\u2019s Shoot \u2014 \U0001f525"
+    renamed = sync_client.patch(
+        "/api/burn/batches/uni-batch/rename",
+        params={"project": "zip-unicode"},
+        json={"label": label},
+    )
+    assert renamed.status_code == 200
+    assert renamed.json()["label"] == label
+    assert burn_router._load_batch_meta(batch_dir)["label"] == label
+
+    resp = sync_client.get("/api/burn/zip/uni-batch", params={"project": "zip-unicode"})
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/zip"
+
+    disposition = resp.headers["content-disposition"]
+    # The header the client received is plain ASCII, so it is latin-1 legal.
+    assert disposition.encode("latin-1").decode("latin-1") == disposition
+    assert 'filename="Summers Shoot.zip"' in disposition
+    assert 'filename*=UTF-8\'\'' in disposition
+    encoded = disposition.split("filename*=UTF-8''", 1)[1]
+    assert unquote(encoded) == f"{label}.zip"
+    assert resp.content[:4] == b"PK\x03\x04"
+
+
+def test_burn_zip_download_header_breaking_label_is_neutralized(sync_client):
+    """Quotes, semicolons and CR/LF in a stored label never reach the header.
+
+    The label is written straight into batch_meta.json (rename strips trailing
+    whitespace), so the download must neutralize what it reads even when the
+    sidecar holds raw header-breaking bytes.
+    """
+    sync_client.post("/api/projects", json={"name": "Zip Injection"})
+    batch_dir = _seed_burn_batch("zip-injection", "inject-batch", {"burned_000.mp4": b"x"})
+    burn_router._save_batch_meta(batch_dir, {"label": 'bad"name\r\nX-Injected: yes'})
+
+    resp = sync_client.get(
+        "/api/burn/zip/inject-batch", params={"project": "zip-injection"}
+    )
+    assert resp.status_code == 200
+
+    disposition = resp.headers["content-disposition"]
+    assert "\r" not in disposition and "\n" not in disposition
+    assert "X-Injected" not in disposition.split("filename=")[0]
+    assert 'filename="badnameX-Injected: yes.zip"' in disposition
+    # Exactly one quoted-string, closed where the sanitizer put the quote.
+    assert disposition.count('"') == 2
+    assert "x-injected" not in resp.headers
+
+
+def test_burn_zip_download_emoji_only_label_falls_back_to_batch_id(sync_client):
+    """A label with no ASCII left, and an over-long one, still download.
+
+    The fallback is the validated batch id and the header stays within a size
+    servers accept, so neither shape can fail a download on its own.
+    """
+    sync_client.post("/api/projects", json={"name": "Zip Fallback"})
+    batch_dir = _seed_burn_batch("zip-fallback", "fallback-batch", {"burned_000.mp4": b"x"})
+
+    burn_router._save_batch_meta(batch_dir, {"label": "\U0001f525\U0001f525"})
+    resp = sync_client.get("/api/burn/zip/fallback-batch", params={"project": "zip-fallback"})
+    assert resp.status_code == 200
+    assert 'filename="fallback-batch.zip"' in resp.headers["content-disposition"]
+
+    burn_router._save_batch_meta(batch_dir, {"label": "\U0001f525" * 4000})
+    resp = sync_client.get("/api/burn/zip/fallback-batch", params={"project": "zip-fallback"})
+    assert resp.status_code == 200
+    assert len(resp.headers["content-disposition"]) < 4096
+
+
+def test_burn_zip_download_plain_ascii_label_unchanged(sync_client):
+    """A safe ASCII label keeps the exact legacy filename and adds no filename*."""
+    sync_client.post("/api/projects", json={"name": "Zip Plain"})
+    batch_dir = _seed_burn_batch("zip-plain", "plain-batch", {"burned_000.mp4": b"x"})
+    burn_router._save_batch_meta(batch_dir, {"label": "Rooftop Shoot"})
+
+    resp = sync_client.get("/api/burn/zip/plain-batch", params={"project": "zip-plain"})
+    assert resp.status_code == 200
+    assert resp.headers["content-disposition"] == 'attachment; filename="Rooftop Shoot.zip"'
+
+
+def test_burn_zip_download_unlinks_tmp_when_response_construction_fails(
+    sync_client, monkeypatch
+):
+    """A failure while building the StreamingResponse must not leak the temp ZIP.
+
+    Header encoding happens in StreamingResponse.__init__, before the body
+    generator runs, so only this route's own cleanup can remove the archive.
+    """
+    import os
+    import tempfile
+
+    created_paths = []
+    real_mkstemp = tempfile.mkstemp
+
+    def tracking_mkstemp(*args, **kwargs):
+        fd, path = real_mkstemp(*args, **kwargs)
+        created_paths.append(path)
+        return fd, path
+
+    monkeypatch.setattr(burn_router.tempfile, "mkstemp", tracking_mkstemp)
+
+    class ExplodingResponse:
+        def __init__(self, *args, **kwargs):
+            raise UnicodeEncodeError("latin-1", "x", 0, 1, "boom")
+
+    monkeypatch.setattr(burn_router, "StreamingResponse", ExplodingResponse)
+
+    sync_client.post("/api/projects", json={"name": "Zip Failure"})
+    _seed_burn_batch("zip-failure", "fail-batch", {"burned_000.mp4": b"data"})
+
+    with pytest.raises(UnicodeEncodeError):
+        sync_client.get("/api/burn/zip/fail-batch", params={"project": "zip-failure"})
+
+    assert created_paths, "mkstemp was not called"
+    assert all(not os.path.exists(p) for p in created_paths)
+
+
+# ── /batches/{batch_id}/rename ─────────────────────────────────────────────
+#
+# A batch id names one directory under the project's burn dir, the same rule
+# /overlay and /zip use. A dot-segment id used to be joined straight onto the
+# burn dir, so `..` resolved to the project directory itself and its
+# batch_meta.json landed outside any batch dir.
+
+
+def test_burn_rename_rejects_dot_segment_batch_ids(sync_client):
+    """`..` (percent-encoded) and a hidden id are refused with 400 and write no
+    batch_meta.json into the project directory that `..` resolves to."""
+    sync_client.post("/api/projects", json={"name": "Rename Traversal"})
+    project_dir = get_project_burn_dir("rename-traversal").parent
+
+    resp = sync_client.patch(
+        "/api/burn/batches/%2e%2e/rename",
+        params={"project": "rename-traversal"},
+        json={"label": "x"},
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "Invalid batch id"
+    # The project directory is the parent of burned/; nothing may be written there.
+    assert not (project_dir / "batch_meta.json").exists()
+    assert not (get_project_burn_dir("rename-traversal") / "batch_meta.json").exists()
+
+    resp = sync_client.patch(
+        "/api/burn/batches/.hidden/rename",
+        params={"project": "rename-traversal"},
+        json={"label": "x"},
+    )
+    assert resp.status_code == 400
+    assert not (project_dir / "batch_meta.json").exists()
+
+
+def test_burn_rename_persists_label(sync_client):
+    """The happy path stores the label and /batches reports it."""
+    sync_client.post("/api/projects", json={"name": "Rename Happy"})
+    _seed_burn_batch("rename-happy", "batch-r", {"burned_000.mp4": b"x"})
+
+    resp = sync_client.patch(
+        "/api/burn/batches/batch-r/rename",
+        params={"project": "rename-happy"},
+        json={"label": "Rooftop Shoot"},
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "label": "Rooftop Shoot"}
+
+    meta = burn_router._load_batch_meta(
+        get_project_burn_dir("rename-happy") / "batch-r"
+    )
+    assert meta["label"] == "Rooftop Shoot"
+
+    listed = sync_client.get("/api/burn/batches", params={"project": "rename-happy"})
+    assert listed.status_code == 200
+    batch = [b for b in listed.json()["batches"] if b["id"] == "batch-r"][0]
+    assert batch["label"] == "Rooftop Shoot"
+
+
+def test_burn_rename_blank_label_returns_400(sync_client):
+    sync_client.post("/api/projects", json={"name": "Rename Blank"})
+    _seed_burn_batch("rename-blank", "batch-b", {"burned_000.mp4": b"x"})
+
+    resp = sync_client.patch(
+        "/api/burn/batches/batch-b/rename",
+        params={"project": "rename-blank"},
+        json={"label": "   "},
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "Label is required"
+
+
+def test_burn_rename_unknown_batch_returns_404(sync_client):
+    sync_client.post("/api/projects", json={"name": "Rename Missing"})
+    resp = sync_client.patch(
+        "/api/burn/batches/no-such-batch/rename",
+        params={"project": "rename-missing"},
+        json={"label": "x"},
+    )
+    assert resp.status_code == 404
+    assert resp.json()["error"] == "Batch not found"
+
+
+def test_burn_zip_rejects_dot_segment_batch_id(sync_client):
+    """`..` must not make the glob run in the project directory."""
+    sync_client.post("/api/projects", json={"name": "Zip Traversal"})
+    resp = sync_client.get(
+        "/api/burn/zip/%2e%2e", params={"project": "zip-traversal"}
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "Invalid batch id"
+
+
 def test_burn_batch_status_unknown_batch(sync_client):
     """Polling an unknown/not-yet-registered batch returns a safe empty shape,
     never a 500 — the frontend may poll before /overlay registers the batch."""
@@ -339,6 +561,53 @@ def test_burn_folder_rename_collision(sync_client):
     # Both dirs still present — no partial state
     assert (root / "alpha").exists()
     assert (root / "beta").exists()
+
+
+def test_burn_folder_rename_same_name_noop(sync_client):
+    """A rename whose sanitized leaf equals the current leaf is a 200 no-op.
+
+    dst_path resolves to src_path, which exists, so the no-op branch must be
+    checked before the collision (409) branch or it is unreachable.
+    """
+    created = sync_client.post("/api/projects", json={"name": "Rename Noop"})
+    assert created.status_code == 201
+
+    # Videos folder: same name and padded names that sanitize to the same leaf.
+    video_dir = get_project_video_dir("rename-noop") / "alpha"
+    video_dir.mkdir(parents=True, exist_ok=True)
+    (video_dir / "clip.mp4").write_bytes(b"video")
+
+    for new_name in ("alpha", " alpha ", "ALPHA"):
+        resp = sync_client.patch(
+            "/api/burn/folders/rename",
+            params={"project": "rename-noop"},
+            json={"folder": "alpha", "new_name": new_name},
+        )
+        assert resp.status_code == 200, f"rename to {new_name!r}: {resp.text}"
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["old_folder"] == "alpha"
+        assert body["new_folder"] == "alpha"
+        # Disk state untouched.
+        assert (video_dir / "clip.mp4").read_bytes() == b"video"
+
+    # clips/ folder: keeps the clips/ prefix in the response folder.
+    clips_dir = get_project_clips_dir("rename-noop") / "job_xyz"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    (clips_dir / "clip_001.mp4").write_bytes(b"clip")
+
+    for new_name in ("job_xyz", " job_xyz "):
+        resp = sync_client.patch(
+            "/api/burn/folders/rename",
+            params={"project": "rename-noop"},
+            json={"folder": "clips/job_xyz", "new_name": new_name},
+        )
+        assert resp.status_code == 200, f"rename to {new_name!r}: {resp.text}"
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["old_folder"] == "clips/job_xyz"
+        assert body["new_folder"] == "clips/job_xyz"
+        assert (clips_dir / "clip_001.mp4").read_bytes() == b"clip"
 
 
 def test_burn_folder_rename_rejects_virtual_and_root(sync_client):
@@ -486,7 +755,7 @@ def test_burn_background_records_error_when_ffmpeg_missing(monkeypatch, tmp_path
     item = burn_router._burn_jobs[batch_id][0]
     assert item["status"] == "error"
     assert item["ok"] is False
-    assert "ffmpeg not available" in item["error"]
+    assert item["error"] == "Burn failed (RuntimeError)"
     burn_router._burn_jobs.pop(batch_id, None)
 
 
@@ -893,6 +1162,93 @@ def test_caption_ws_disconnect_unregisters_client(monkeypatch, sync_client):
     assert captions_router._ws_clients.get(job_id, []) == []
 
 
+def test_caption_broadcast_double_removal_of_dead_socket():
+    """A dead socket removed twice concurrently must not raise.
+
+    Issue #666: _run_pipeline gathers several _broadcast calls per batch;
+    when two of them both mark the same dead client, the second
+    `clients.remove(ws)` used to raise ValueError (the handler's finally
+    removes it too), aborting the gather. Register a fake dead websocket
+    (send_text raises) and call _broadcast concurrently twice with
+    asyncio.gather: it must not raise and the socket is removed once.
+    """
+
+    class DeadWS:
+        async def send_text(self, _msg):
+            raise RuntimeError("socket gone")
+
+    job_id = "job-ws-dead"
+    dead = DeadWS()
+    captions_router._ws_clients[job_id] = [dead]
+    try:
+        async def both():
+            await asyncio.gather(
+                captions_router._broadcast(job_id, "a", {}),
+                captions_router._broadcast(job_id, "b", {}),
+            )
+
+        asyncio.run(both())
+        assert captions_router._ws_clients[job_id] == []
+    finally:
+        captions_router._ws_clients.pop(job_id, None)
+
+
+def test_caption_pipeline_survives_dying_browser(monkeypatch, sync_client):
+    """One disconnected browser must not kill the whole scrape (issue #666).
+
+    _broadcast fails on the dead socket mid-pipeline (raising for both
+    concurrent batches); the gather and the pipeline run on and the CSV is
+    still written.
+    """
+    import scraper.frame_extractor as fe
+    import scraper.caption_extractor as ce
+    import scraper.sentiment_analyzer as sa
+
+    urls = [f"https://www.tiktok.com/@creator/video/{n}" for n in range(1, 8)]
+
+    async def fake_list(url, max_videos, sort):
+        return urls
+
+    async def fake_thumb(url, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\xff\xd8\xff")
+        return str(path)
+
+    async def fake_caption(frame):
+        return "a caption"
+
+    async def fake_mood(caption):
+        return "chill"
+
+    monkeypatch.setattr(fe, "list_profile_videos", fake_list)
+    monkeypatch.setattr(fe, "get_thumbnail", fake_thumb)
+    monkeypatch.setattr(ce, "extract_caption", fake_caption)
+    monkeypatch.setattr(sa, "analyze_mood", fake_mood)
+
+    job_id = "job-ws-dead-2"
+    broadcasts: list[str] = []
+
+    async def flaky_broadcast(job_id_, event, data):
+        broadcasts.append(event)
+        if len(broadcasts) % 2 == 0:
+            raise RuntimeError("browser disconnected")
+
+    monkeypatch.setattr(captions_router, "_broadcast", flaky_broadcast)
+
+    asyncio.run(
+        captions_router._run_pipeline(
+            job_id, "@creator", 7, "latest", "quick-test"
+        )
+    )
+
+    csv_path = get_project_caption_dir("quick-test") / "creator" / "captions.csv"
+    assert csv_path.exists(), "CSV must be written despite the dead socket"
+    lines = csv_path.read_text().splitlines()
+    assert len(lines) == 1 + len(urls)  # header + one row per video
+    assert "all_complete" in broadcasts
+    assert "error" not in broadcasts
+
+
 # ── /history and /rename-batch endpoints ──────────────────────────────────
 
 
@@ -1016,6 +1372,72 @@ def test_scan_project_captions_missing_project_returns_empty():
     assert captions_svc.scan_project_captions("does-not-exist-xyz") == []
 
 
+def test_load_captions_short_row_defaults_missing_columns_to_empty_strings(tmp_path):
+    from services import captions as captions_svc
+
+    csv_path = tmp_path / "captions.csv"
+    csv_path.write_text(
+        "caption,video_id,video_url,creator,sound_id,song,mood,views\n"
+        "short row\n",
+        encoding="utf-8",
+    )
+
+    caps = captions_svc.load_captions(csv_path)
+    assert caps == [
+        {
+            "text": "short row",
+            "video_id": "",
+            "video_url": "",
+            "creator": "",
+            "sound_id": "",
+            "song": "",
+            "mood": "",
+            "views": 0,
+        }
+    ]
+
+
+def test_burn_captions_skips_unreadable_csvs(sync_client, caplog):
+    import csv as csv_mod
+
+    sync_client.post("/api/projects", json={"name": "Bad Csv Suite"})
+    base = get_project_caption_dir("bad-csv-suite")
+
+    # Good CSV
+    (base / "good-artist").mkdir(parents=True, exist_ok=True)
+    (base / "good-artist" / "captions.csv").write_text(
+        "video_id,video_url,caption,mood\n"
+        "1,https://tiktok.com/@g/video/1,surviving caption,hype\n",
+        encoding="utf-8",
+    )
+    # Non-UTF-8 + NUL bytes (UnicodeDecodeError)
+    (base / "bad-utf8").mkdir(parents=True, exist_ok=True)
+    bad_utf8 = base / "bad-utf8" / "captions.csv"
+    bad_utf8.write_bytes(b"\xff\xfe\x00")
+
+    # Oversized CSV field (csv.Error across Python versions)
+    (base / "bad-csv-err").mkdir(parents=True, exist_ok=True)
+    bad_csv_err = base / "bad-csv-err" / "captions.csv"
+    bad_csv_err.write_text(
+        "video_id,caption\n1," + ("x" * (csv_mod.field_size_limit() + 1)) + "\n",
+        encoding="utf-8",
+    )
+
+    # Directory named captions.csv (OSError / IsADirectoryError)
+    (base / "bad-dir" / "captions.csv").mkdir(parents=True, exist_ok=True)
+
+    with caplog.at_level("WARNING", logger="services.captions"):
+        resp = sync_client.get("/api/burn/captions", params={"project": "bad-csv-suite"})
+
+    assert resp.status_code == 200
+    sources = resp.json()["sources"]
+    assert [s["username"] for s in sources] == ["good-artist"]
+    assert sources[0]["captions"][0]["text"] == "surviving caption"
+    assert str(bad_utf8) in caplog.text
+    assert str(bad_csv_err) in caplog.text
+    assert str(base / "bad-dir" / "captions.csv") in caplog.text
+
+
 def test_caption_rename_batch_validation_and_collisions(sync_client):
     sync_client.post("/api/projects", json={"name": "Ren Guard"})
     base = get_project_caption_dir("ren-guard")
@@ -1078,3 +1500,253 @@ def test_hosted_and_port_8002_burn_graphs_share_the_colour_renderer():
     assert burn_server._build_color_only_filter(cc) == shared
     assert shared in burn_router._build_filter_complex(cc)
     assert shared in burn_server.build_filter_complex(cc)
+
+
+@pytest.mark.parametrize("use_render", [True, False])
+def test_failed_burn_removes_partial_and_zip_refuses(sync_client, monkeypatch, use_render):
+    from pathlib import Path
+
+    sync_client.post("/api/projects", json={"name": "Partial Burn"})
+    batch_id = "partial-batch"
+    batch_dir = _seed_burn_batch("partial-burn", batch_id, {})
+    output = batch_dir / "burned_000.mp4"
+
+    def fail_copy(src, path):
+        Path(path).write_bytes(b"truncated")
+        assert not output.exists()
+        assert not list(batch_dir.glob("burned_*.mp4"))
+        raise OSError("disk full")
+
+    async def fail_render(src, overlay, path, correction):
+        fail_copy(src, path)
+
+    monkeypatch.setattr(burn_router, "_burn_video", fail_render)
+    monkeypatch.setattr(burn_router.shutil, "copy2", fail_copy)
+    asyncio.run(burn_router._burn_background(
+        batch_id, 0, "source.mp4", "overlay" if use_render else None,
+        str(output), None, "source.mp4",
+    ))
+    assert not output.exists()
+    assert list(batch_dir.iterdir()) == []
+    assert burn_router._burn_jobs[batch_id][0]["status"] == "error"
+    response = sync_client.get(
+        f"/api/burn/zip/{batch_id}", params={"project": "partial-burn"}
+    )
+    assert response.status_code == 404
+    assert response.json()["error"] == "No burned files in batch"
+
+
+@pytest.mark.parametrize("use_render", [True, False])
+def test_burn_publishes_only_on_success(monkeypatch, tmp_path, use_render):
+    from pathlib import Path
+    import threading
+
+    tmp_path = tmp_path / "batch"
+    tmp_path.mkdir()
+    output = tmp_path / "burned_000.mp4"
+    loop_thread = threading.get_ident()
+
+    def write_output(path):
+        assert Path(path).parent == tmp_path
+        Path(path).write_bytes(b"complete")
+        assert not output.exists()
+        assert not list(tmp_path.glob("burned_*.mp4"))
+
+    def copy(src, path):
+        assert threading.get_ident() != loop_thread
+        write_output(path)
+
+    async def render(src, overlay, path, correction):
+        write_output(path)
+
+    monkeypatch.setattr(burn_router.shutil, "copy2", copy)
+    monkeypatch.setattr(burn_router, "_burn_video", render)
+    asyncio.run(burn_router._burn_background(
+        "success-batch", 0, "source.mp4", "overlay" if use_render else None,
+        str(output), None, "source.mp4",
+    ))
+    assert output.read_bytes() == b"complete"
+    assert list(tmp_path.iterdir()) == [output]
+    assert burn_router._burn_jobs["success-batch"][0]["status"] == "done"
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_burn_video_kills_and_reaps_on_timeout_or_cancel(monkeypatch, tmp_path, cancel):
+    monkeypatch.setattr(burn_router.shutil, "which", lambda _: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(burn_router, "_BURN_TIMEOUT_SECONDS", 0.01)
+
+    async def scenario():
+        started = asyncio.Event()
+
+        class Process:
+            returncode = None
+            killed = False
+            reaped = False
+
+            async def communicate(self):
+                if self.killed:
+                    self.returncode = -9
+                    self.reaped = True
+                    return b"", b""
+                started.set()
+                await asyncio.Future()
+
+            def kill(self):
+                self.killed = True
+
+        process = Process()
+
+        async def spawn(*args, **kwargs):
+            return process
+
+        monkeypatch.setattr(burn_router.asyncio, "create_subprocess_exec", spawn)
+        task = asyncio.create_task(burn_router._burn_video(
+            "source.mp4", None, str(tmp_path / "output.mp4")
+        ))
+        await started.wait()
+        if cancel:
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError if cancel else asyncio.TimeoutError):
+            await task
+        assert process.killed
+        assert process.reaped
+
+    asyncio.run(scenario())
+
+
+
+def test_cancelled_copy_settles_before_cleanup(monkeypatch, tmp_path):
+    from pathlib import Path
+    import threading
+
+    batch_dir = tmp_path / "batch"
+    batch_dir.mkdir()
+    output = batch_dir / "burned_000.mp4"
+    started = threading.Event()
+    finish = threading.Event()
+
+    def copy(src, path):
+        Path(path).write_bytes(b"partial")
+        started.set()
+        assert finish.wait(5)
+        Path(path).write_bytes(b"finished after cancellation")
+
+    monkeypatch.setattr(burn_router.shutil, "copy2", copy)
+
+    async def scenario():
+        task = asyncio.create_task(burn_router._burn_background(
+            "cancelled-copy", 0, "source.mp4", None, str(output), None, "source.mp4"
+        ))
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert list(batch_dir.iterdir()) == []
+    assert burn_router._burn_jobs["cancelled-copy"][0]["status"] == "error"
+
+
+# ── symlinked batches and burned leaves ────────────────────────────────────
+#
+# `_is_safe_batch_id` keeps batch_id a single name, but mkdir, ffmpeg -y,
+# glob('burned_*.mp4') and ZipFile.write all follow symlinks. A symlinked batch
+# directory or a symlinked burned_000.mp4 leaf must be refused with a 400 and
+# leave the outside target untouched.
+
+
+def _seed_symlink_case(tmp_path, sync_client, name):
+    """A project with a source video, plus an outside burned_000.mp4 target."""
+    assert sync_client.post("/api/projects", json={"name": name}).status_code == 201
+    slug = name.lower().replace(" ", "-")
+
+    outside = tmp_path / "outside"
+    outside.mkdir(parents=True, exist_ok=True)
+    outside_mp4 = outside / "burned_000.mp4"
+    outside_mp4.write_bytes(b"outside bytes")
+
+    video_dir = get_project_video_dir(slug)
+    video_dir.mkdir(parents=True, exist_ok=True)
+    (video_dir / "clip.mp4").write_bytes(b"source clip")
+
+    burn_dir = get_project_burn_dir(slug)
+    burn_dir.mkdir(parents=True, exist_ok=True)
+    return slug, burn_dir, outside, outside_mp4
+
+
+def test_burn_overlay_refuses_symlinked_batch_dir(tmp_path, sync_client):
+    slug, burn_dir, outside, outside_mp4 = _seed_symlink_case(
+        tmp_path, sync_client, "Burn Symlink Batch"
+    )
+    (burn_dir / "linked-batch").symlink_to(outside, target_is_directory=True)
+    before = sorted(p.name for p in outside.iterdir())
+
+    resp = sync_client.post(
+        "/api/burn/overlay",
+        json={
+            "project": slug,
+            "batchId": "linked-batch",
+            "index": 0,
+            "videoPath": "clip.mp4",
+        },
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "Invalid batch id"
+    assert outside_mp4.read_bytes() == b"outside bytes"
+    assert sorted(p.name for p in outside.iterdir()) == before
+
+
+def test_burn_overlay_refuses_symlinked_burned_leaf(tmp_path, sync_client):
+    slug, burn_dir, outside, outside_mp4 = _seed_symlink_case(
+        tmp_path, sync_client, "Burn Symlink Leaf"
+    )
+    batch_dir = burn_dir / "batch-link"
+    batch_dir.mkdir()
+    (batch_dir / "burned_000.mp4").symlink_to(outside_mp4)
+
+    resp = sync_client.post(
+        "/api/burn/overlay",
+        json={
+            "project": slug,
+            "batchId": "batch-link",
+            "index": 0,
+            "videoPath": "clip.mp4",
+        },
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "Invalid output path"
+    assert outside_mp4.read_bytes() == b"outside bytes"
+    assert (batch_dir / "burned_000.mp4").is_symlink()
+
+
+def test_burn_zip_refuses_symlinked_batch_dir(tmp_path, sync_client):
+    slug, burn_dir, outside, outside_mp4 = _seed_symlink_case(
+        tmp_path, sync_client, "Burn Zip Symlink Batch"
+    )
+    (burn_dir / "linked-batch").symlink_to(outside, target_is_directory=True)
+
+    resp = sync_client.get(
+        "/api/burn/zip/linked-batch", params={"project": slug}
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "Invalid batch id"
+    assert outside_mp4.read_bytes() == b"outside bytes"
+
+
+def test_burn_zip_refuses_symlinked_burned_leaf(tmp_path, sync_client):
+    slug, burn_dir, outside, outside_mp4 = _seed_symlink_case(
+        tmp_path, sync_client, "Burn Zip Symlink Leaf"
+    )
+    batch_dir = burn_dir / "batch-link"
+    batch_dir.mkdir()
+    (batch_dir / "burned_000.mp4").symlink_to(outside_mp4)
+
+    resp = sync_client.get("/api/burn/zip/batch-link", params={"project": slug})
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "Unsafe path in batch"
+    assert outside_mp4.read_bytes() == b"outside bytes"

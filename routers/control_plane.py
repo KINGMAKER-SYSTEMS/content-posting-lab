@@ -69,6 +69,9 @@ from services.control_plane_inventory import (
     _capabilities_cache_key,
     _capabilities_cache_lookup,
     _capabilities_cache_store,
+    _capabilities_single_flight,
+    _CAPABILITIES_CACHE_TTL_SECONDS,
+    _SOURCED_CAPABILITIES_CACHE_TTL_SECONDS,
     _capabilities_catalog_signature,
     _capabilities_job_views,
     _contracts_freshness_signature,
@@ -383,8 +386,6 @@ def capabilities(
         return _capabilities_response([])
     master_pages, master_pages_hash = current
 
-    entries = []
-    zero_plan_recipes: list[dict[str, Any]] = []
     try:
         jobs_snapshot = _read_jobs_snapshot_object()
     except _JobsDecodeFailed as error:
@@ -419,22 +420,55 @@ def capabilities(
     # A registered slideshow binding resolves through a LIVE networked
     # fetch with no cheap pre-fetch version signal at all (see the comment
     # above _capabilities_cache_lock) — never cached, never read from
-    # cache. Checked before paying for the contracts/catalog stats below.
+    # cache. The key is still built for it (a few stat calls) so that
+    # callers asking at the same moment share one computation below.
     cacheable = not _capabilities_binding_has_slideshow(registered_bindings)
-    cache_key = None
+    cache_ttl = (
+        None if not cacheable
+        else _SOURCED_CAPABILITIES_CACHE_TTL_SECONDS
+        if any(publication.get("engine") in _SOURCED_ENGINES
+               for _, publication in registered_bindings)
+        else _CAPABILITIES_CACHE_TTL_SECONDS
+    )
+    contracts_signature = _contracts_freshness_signature()
+    catalog_signature = _capabilities_catalog_signature(registered_bindings)
+    binding_engines = _capabilities_binding_engines(registered_bindings)
+    cache_key = _capabilities_cache_key(
+        page_id, jobs_snapshot.generation, master_pages_hash, registry_hash,
+        contracts_signature, registered_bindings, binding_engines,
+        catalog_signature,
+    )
     if cacheable:
-        contracts_signature = _contracts_freshness_signature()
-        catalog_signature = _capabilities_catalog_signature(registered_bindings)
-        binding_engines = _capabilities_binding_engines(registered_bindings)
-        cache_key = _capabilities_cache_key(
-            page_id, jobs_snapshot.generation, master_pages_hash, registry_hash,
-            contracts_signature, registered_bindings, binding_engines,
-            catalog_signature,
-        )
         cached_entries = _capabilities_cache_lookup(cache_key)
         if cached_entries is not None:
             return _capabilities_response(list(cached_entries[0]), cached_entries[1])
 
+    # The Lab is one process (main.py). Every capabilities request runs in a
+    # worker thread and the planning below is pure-Python CPU, so concurrent
+    # identical requests (the Worker retrying after its own client timeout)
+    # each held the GIL and starved the async /api/health. Callers with the
+    # same key now wait on ONE computation; a different page, or any changed
+    # input, is a different key and never shares a result.
+    entries, zero_plan_recipes = _capabilities_single_flight(
+        cache_key,
+        lambda: _capabilities_entries(
+            page_id, master_pages, jobs_snapshot, registered_bindings, profiles,
+        ),
+        ttl=cache_ttl,
+    )
+    return _capabilities_response(list(entries), zero_plan_recipes)
+
+
+def _capabilities_entries(
+    page_id: str,
+    master_pages: dict[str, Any],
+    jobs_snapshot: Any,
+    registered_bindings: list[tuple[str, dict[str, Any]]],
+    profiles: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The uncached capability computation for one page (entries, zero plans)."""
+    entries: list[dict[str, Any]] = []
+    zero_plan_recipes: list[dict[str, Any]] = []
     # capabilities() for one page only ever needs that page's own jobs, plus
     # (for the two async source-recipe kinds below) the jobs of the specific
     # sourceKinds those checks scope by. Slicing through the snapshot's
@@ -519,6 +553,9 @@ def capabilities(
     # A dossier version is executable only when its server-owned base prompt
     # family, exact provider model, runtime credential, and typed treatment are
     # all available. Registration alone never becomes a capability.
+    # One page intent per request. Equal frozen material profiles resolve to
+    # the same library, but each recipe still plans against its own reservations.
+    libraries_by_profile = {}
     for _, publication in registered_bindings:
         publication_engine = publication.get("engine")
         # A listed pool-supplied page with no Lab library id still advertises
@@ -603,7 +640,11 @@ def capabilities(
                 )
                 continue
             try:
-                library = load_syzygy_library(slideshow_recipe_profile, master_pages)
+                if slideshow_recipe_profile not in libraries_by_profile:
+                    libraries_by_profile[slideshow_recipe_profile] = load_syzygy_library(
+                        slideshow_recipe_profile, master_pages,
+                    )
+                library = libraries_by_profile[slideshow_recipe_profile]
             except (SyzygyError, AttributeError):
                 zero_plan_recipes.append(
                     _zero_plan_recipe(publication, LIBRARY_LOAD_FAILED)
@@ -713,9 +754,7 @@ def capabilities(
         if len(entries) >= MAX_CAPABILITIES:
             break
 
-    if cacheable:
-        _capabilities_cache_store(cache_key, entries, zero_plan_recipes)
-    return _capabilities_response(entries, zero_plan_recipes)
+    return entries, zero_plan_recipes
 
 
 # Registry reads must not queue behind network-heavy capability/catalog work
@@ -1396,14 +1435,34 @@ async def _run_dossier_source_inner(job_id: str) -> None:
             # One read of the job store, inside the try that terminalizes the
             # job: the page's latest cut seeds the "never the same look twice"
             # rule across jobs, and the TRIAL similarity gate compares against
-            # the page's recent cuts (logged, never blocking).
-            page_jobs = (await _settle_source_call(_load_jobs))["jobs"]
+            # the page's recent cuts (well-formed entries only: they vary the
+            # look, they never block a cut by themselves). Both seeds also read
+            # the page's compact archived facts from the archive index, so
+            # compaction cannot change them. Corrupt or unknown archive history
+            # (a missing section, a malformed entry) raises
+            # ArchiveIndexUnreadable — a RuntimeError, so the enclosing handler
+            # terminalizes this job as failed (fail closed) instead of reading
+            # the seeds as "nothing archived".
+            jobs_store = await _settle_source_call(_load_jobs)
+            page_jobs = jobs_store["jobs"]
+            archive_index = compaction.read_archive_index(jobs_store)
+            if archive_index:
+                page_archived_cut = compaction.page_seed(
+                    archive_index, "latestSourceCut", job["pageId"])
+                page_archived_fingerprints = compaction.page_seed(
+                    archive_index, "clipFingerprints", job["pageId"])
+            else:
+                # No archiveIndex at all: nothing has ever been archived.
+                page_archived_cut = None
+                page_archived_fingerprints = None
             if vary_look:
-                previous_variant = _latest_page_cut_look(job["pageId"], job_id, page_jobs)
+                previous_variant = _latest_page_cut_look(job["pageId"], job_id, page_jobs, page_archived_cut)
                 recent_cuts = clip_similarity.recent_fingerprints(page_jobs, job["pageId"], job_id,
-                                                                  clip_similarity.now_utc())
+                                                                  clip_similarity.now_utc(),
+                                                                  page_archived_fingerprints)
             if vary_transforms:
-                previous_transforms = _latest_page_cut_transforms(job["pageId"], job_id, page_jobs)
+                previous_transforms = _latest_page_cut_transforms(job["pageId"], job_id, page_jobs,
+                                                                  page_archived_cut)
         masters = {master.sha256: master for master in recipe.masters}
         for index, source_cut in enumerate(source_cuts):
             if not _job_matches_current_master_pages(job):

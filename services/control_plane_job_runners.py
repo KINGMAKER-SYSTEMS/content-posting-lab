@@ -109,6 +109,15 @@ def _prediction_checkpoint_key(call_index: int, attempt: int) -> str:
     return str(call_index) if attempt == 0 else f"{call_index}:{attempt}"
 
 
+def _attempts_copy(attempts: Any) -> Any:
+    """Independent deep copy of the attempts map for `_update_job`.
+
+    `_update_job` publishes its values by reference into the shared read-only
+    job snapshot; the executor keeps mutating `attempts` and its row dicts.
+    """
+    return json.loads(json.dumps(attempts))
+
+
 def _reserve_moderation_retry(
     job_id: str, call_index: int, attempts: dict[str, list[dict[str, Any]]],
     entry: dict[str, Any],
@@ -325,11 +334,14 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
             seen_candidates.add((index, candidate_index))
         for index in range(calls):
             group = [clip for clip in manifests if clip.get("generationIndex") == index]
-            complete = (len(group) == expected_crops
-                        and {clip.get("delivery", {}).get("crop", {}).get("index", 0) for clip in group}
-                        == set(range(expected_crops))
+            # A candidate the QA gate refused is accounted for, not missing: its
+            # paid file stays as evidence and its row is in qaRefusedClips.
+            accounted = ({clip.get("delivery", {}).get("crop", {}).get("index", 0) for clip in group}
+                         | {row.get("candidateIndex") for row in qa_refused_clips
+                            if row.get("generationIndex") == index})
+            complete = (accounted == set(range(expected_crops))
                         and all(prompt_provenance_ok(clip, index) for clip in group))
-            if complete and index not in completed_calls:
+            if complete and group and index not in completed_calls:
                 # The last claim may have been committed immediately before
                 # death, without the subsequent completed-call counter write.
                 completed_calls.append(index)
@@ -353,6 +365,11 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
             prior_failure = next((failure for failure in provider_failures
                                   if failure.get("generationIndex") == call_index), None)
             if prior_failure is not None:
+                if prior_failure.get("class") == "qa_gate":
+                    # The paid call ran and every clip it kept was refused
+                    # (qaRefusedClips is the evidence). Never re-pay it; the
+                    # batch moves on exactly as the uninterrupted run did.
+                    continue
                 if (prior_failure.get("class") == "moderation"
                         and isinstance(prior_failure.get("providerRequestId"), str)
                         and prior_failure["providerRequestId"].strip()
@@ -501,7 +518,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                         # Recovery accepts a variant prompt hash only from a
                         # durable succeeded row, so persist it before claims.
                         await asyncio.to_thread(_update_job, job_id,
-                            generationAttempts=attempts,
+                            generationAttempts=_attempts_copy(attempts),
                             moderationRetryCostUsd=moderation_retry.retry_cost_total(attempts))
                     break
                 provider_error = str(entry.get("error") or "")
@@ -530,7 +547,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                 if terminal is not None:
                     break
                 await asyncio.to_thread(_update_job, job_id,
-                    generationAttempts=attempts,
+                    generationAttempts=_attempts_copy(attempts),
                     moderationRetryCostUsd=moderation_retry.retry_cost_total(attempts))
                 log.info("job=%s generation=%d attempt=%d moderation refusal; considering varied retry",
                          job_id, call_index, attempt)
@@ -582,7 +599,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                     # into the cache (Tides review of PR #185, round 2,
                     # minor finding: SERVED 2 / ON_DISK 1 without this).
                     providerFailures=list(provider_failures),
-                    generationAttempts=attempts,
+                    generationAttempts=_attempts_copy(attempts),
                     moderationRetryCostUsd=moderation_retry.retry_cost_total(attempts),
                 )
                 if last.get("outcome") == "refused":
@@ -776,10 +793,15 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                     manifest["generatedStill"] = _generated_manifest(job_root, provider_image)
                 if not _job_matches_current_master_pages(job):
                     raise RuntimeError("master_pages_strategy_changed")
-                _claim_unique_generated_clip(job_id, manifest)
+                # The claim locks, decodes and fsyncs the job store: keep it
+                # off the event loop like the progress write below it.
+                await asyncio.to_thread(_claim_unique_generated_clip, job_id, manifest)
                 manifests.append(manifest)
-            provider_calls_completed += 1
-            completed_calls.append(call_index)
+            if any(clip.get("generationIndex") == call_index for clip in manifests):
+                # A call that kept no clip (every candidate QA-refused) is not
+                # completed: its failure row stays, and a resume never re-pays it.
+                provider_calls_completed += 1
+                completed_calls.append(call_index)
             # `_update_job` now publishes the saved dict straight to the
             # read cache (_save_jobs). A caller-owned list handed to it is
             # therefore aliased into that cache, not copied — this loop
@@ -792,7 +814,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                 progress=int(((call_index + 1) / calls) * 100),
                 providerCallsCompleted=provider_calls_completed,
                 completedGenerationCalls=list(completed_calls),
-                generationAttempts=attempts,
+                generationAttempts=_attempts_copy(attempts),
                 moderationRetryCostUsd=moderation_retry.retry_cost_total(attempts),
             )
         if provider_failures:
@@ -1381,7 +1403,11 @@ async def _run_owned_syzygy_slideshow(job_id: str, attempt: str, runtime: str) -
             manifest["thumbnail"] = await _thumbnail_manifest(
                 job_root, destination, len(manifests),
             )
-            _claim_unique_slideshow_clip(job_id, manifest, signature, attempt, runtime)
+            # The claim locks, decodes and fsyncs the job store: keep it
+            # off the event loop, like the settled status writes around it.
+            await asyncio.to_thread(
+                _claim_unique_slideshow_clip, job_id, manifest, signature, attempt, runtime,
+            )
             manifests.append(manifest)
             if await _settle_source_call(_update_slideshow_job, job_id, attempt, runtime,
                     progress=int(((index + 1) / len(plans)) * 100)) is None:

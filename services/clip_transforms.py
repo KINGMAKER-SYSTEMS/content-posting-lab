@@ -240,8 +240,13 @@ def _probe_full(path: Path) -> tuple[float, int, int, bool, list[str]]:
         "-of", "json", str(path),
     ], check=True, capture_output=True, text=True, timeout=120)
     data = json.loads(completed.stdout)
-    video = next(stream for stream in data["streams"] if stream.get("codec_type") == "video")
-    has_audio = any(stream.get("codec_type") == "audio" for stream in data["streams"])
+    streams = data.get("streams") or []
+    # next() without a default raises StopIteration, which asyncio cannot set
+    # on a run_in_executor future: the await would hang instead of failing.
+    video = next((stream for stream in streams if stream.get("codec_type") == "video"), None)
+    if video is None:
+        raise RuntimeError(f"clip_has_no_video_stream path={path}")
+    has_audio = any(stream.get("codec_type") == "audio" for stream in streams)
     color = []
     for key, option in (("color_primaries", "-color_primaries"), ("color_transfer", "-color_trc"),
                         ("color_space", "-colorspace")):

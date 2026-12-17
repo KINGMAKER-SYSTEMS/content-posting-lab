@@ -72,6 +72,17 @@ async def get_logs(
     return {"count": len(entries), "entries": entries}
 
 
+def _serialize_sse_entry(entry: dict) -> str:
+    """Serialize a log entry for SSE without letting odd extra_data kill the stream."""
+    try:
+        return json.dumps(entry, default=str)
+    except TypeError:
+        safe = {k: v for k, v in entry.items() if k != "extra"}
+        if "extra" in entry:
+            safe["extra"] = str(entry["extra"])
+        return json.dumps(safe, default=str)
+
+
 @router.get("/stream")
 async def stream_logs(
     request: Request,
@@ -111,7 +122,7 @@ async def stream_logs(
                     if job_id and entry.get("job_id") != job_id:
                         continue
 
-                    yield f"data: {json.dumps(entry)}\n\n"
+                    yield f"data: {_serialize_sse_entry(entry)}\n\n"
 
                 except asyncio.TimeoutError:
                     # Send keepalive ping every 30s
@@ -214,6 +225,6 @@ async def debug_health():
 @router.post("/clear")
 async def clear_logs():
     """Clear the log buffer."""
-    debug_logger._buffer.clear()
+    debug_logger.clear()
     log.info("Log buffer cleared via API")
     return {"ok": True}

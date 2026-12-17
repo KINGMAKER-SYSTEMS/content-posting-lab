@@ -30,6 +30,7 @@ RESERVED_VOLUME_DIRS = frozenset(
         "control_plane_recipes",
         "agenticnews_assets",
         "lost+found",
+        "sounds",
     }
 )
 
@@ -37,6 +38,10 @@ RESERVED_VOLUME_DIRS = frozenset(
 def is_reserved_volume_dir(name: str) -> bool:
     """True if ``name`` (one path segment) is service state, not a project."""
     return name in RESERVED_VOLUME_DIRS or name.startswith("_")
+
+
+class InvalidProjectName(ValueError):
+    """Raised when a project name cannot safely identify a project."""
 
 
 def sanitize_project_name(name: str) -> str:
@@ -60,11 +65,11 @@ def sanitize_project_name(name: str) -> str:
             sanitization, or names a reserved volume dir (is_reserved_volume_dir)
     """
     if not name or not isinstance(name, str):
-        raise ValueError("Project name must be a non-empty string")
+        raise InvalidProjectName("Project name must be a non-empty string")
 
     # Block path traversal attempts
     if ".." in name or "/" in name or "\\" in name:
-        raise ValueError(
+        raise InvalidProjectName(
             "Project name cannot contain path traversal characters (.., /, \\)"
         )
 
@@ -79,12 +84,12 @@ def sanitize_project_name(name: str) -> str:
 
     # Ensure not empty after sanitization
     if not sanitized:
-        raise ValueError(
+        raise InvalidProjectName(
             "Project name must contain at least one alphanumeric character"
         )
 
     if is_reserved_volume_dir(sanitized):
-        raise ValueError(f"'{sanitized}' is reserved for service state, not a project")
+        raise InvalidProjectName(f"'{sanitized}' is reserved for service state, not a project")
 
     return sanitized
 
@@ -134,7 +139,11 @@ def _count_files(root: Path, extensions: set[str] | None = None) -> int:
 
     count = 0
     for f in root.rglob("*"):
-        if not f.is_file():
+        try:
+            if not f.is_file():
+                continue
+        except OSError:
+            # A file removed mid-scan (a render cleaning up) is skipped, not fatal.
             continue
         if extensions is not None and f.suffix.lower() not in extensions:
             continue
@@ -148,9 +157,13 @@ def _latest_mtime(*roots: Path) -> float | None:
         if not root.exists():
             continue
         for f in root.rglob("*"):
-            if not f.is_file():
+            try:
+                if not f.is_file():
+                    continue
+                mtime = f.stat().st_mtime
+            except OSError:
+                # A file removed between is_file() and stat() must not drop the project.
                 continue
-            mtime = f.stat().st_mtime
             if latest is None or mtime > latest:
                 latest = mtime
     return latest
@@ -250,6 +263,19 @@ def delete_project(name: str) -> bool:
     sanitized_name = sanitize_project_name(name)
     project_path = PROJECTS_DIR / sanitized_name
 
+    # Safety check: a symlinked entry is never a project. Symlink refusal comes
+    # first because `Path.exists()` follows the link, and a symlink pointing
+    # outside the volume must stay untouched instead of making `shutil.rmtree`
+    # raise (which would answer 500).
+    is_not_directory = project_path.is_symlink() or (
+        project_path.exists() and not project_path.is_dir()
+    )
+    if is_not_directory:
+        raise ValueError(
+            f"Directory {project_path} is not a directory and does not appear "
+            "to be a valid project"
+        )
+
     if not project_path.exists():
         return False
 
@@ -300,36 +326,46 @@ def get_project_clips_dir(name: str) -> Path:
     return PROJECTS_DIR / sanitized_name / "clips"
 
 
+class ProjectNotFound(FileNotFoundError):
+    """Raised when a project root does not exist; slideshow reads must not create one."""
+
+
+def _existing_project_subdir(name: str, *parts: str) -> Path:
+    """Return ``projects/<name>/<parts...>``, creating only the last directory.
+
+    The project root must already exist. A read of a name that was never created
+    raises ProjectNotFound instead of making a ghost project that list_projects
+    would show and delete_project would refuse.
+    """
+    sanitized_name = sanitize_project_name(name)
+    root = PROJECTS_DIR / sanitized_name
+    if not root.is_dir():
+        raise ProjectNotFound(f"Project '{sanitized_name}' does not exist")
+    path = root.joinpath(*parts)
+    if len(parts) > 1:
+        path.parent.mkdir(exist_ok=True)
+    path.mkdir(exist_ok=True)
+    return path
+
+
 def get_project_slideshow_dir(name: str) -> Path:
     """Get the slideshow subdirectory for a project (rendered videos)."""
-    sanitized_name = sanitize_project_name(name)
-    path = PROJECTS_DIR / sanitized_name / "videos" / "slideshow"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return _existing_project_subdir(name, "videos", "slideshow")
 
 
 def get_project_slideshow_images_dir(name: str) -> Path:
     """Get the slideshow images subdirectory for a project (uploaded/cropped images)."""
-    sanitized_name = sanitize_project_name(name)
-    path = PROJECTS_DIR / sanitized_name / "slideshow-images"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return _existing_project_subdir(name, "slideshow-images")
 
 
 def get_project_slideshow_audio_dir(name: str) -> Path:
     """Get the slideshow audio subdirectory for a project (uploaded audio tracks)."""
-    sanitized_name = sanitize_project_name(name)
-    path = PROJECTS_DIR / sanitized_name / "slideshow-audio"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return _existing_project_subdir(name, "slideshow-audio")
 
 
 def get_project_slideshow_formats_dir(name: str) -> Path:
     """Get the slideshow formats subdirectory for a project (saved format presets)."""
-    sanitized_name = sanitize_project_name(name)
-    path = PROJECTS_DIR / sanitized_name / "slideshow-formats"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return _existing_project_subdir(name, "slideshow-formats")
 
 
 def get_global_sounds_dir() -> Path:

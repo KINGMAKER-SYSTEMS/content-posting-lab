@@ -363,18 +363,36 @@ class _FakeLabAndComfy:
         self.calls: list[tuple[str, str]] = []
         self.uploaded: bytes | None = None
         self.failure: str | None = None
+        # What GET /queue on ComfyUI answers; the worker's busy check reads it.
+        self.queue: dict = {"queue_running": [], "queue_pending": []}
+        # Every call to the lab: (method, path, query params, X-Worker-Key header).
+        self.lab_requests: list[tuple[str, str, dict, str | None]] = []
+        # Abort the worker loop (as a cancelled task would) when it long-polls /claim.
+        self.cancel_on_claim = False
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         host, path = request.url.host, request.url.path
         self.calls.append((host, path))
         if host == "lab.test":
+            self.lab_requests.append((request.method, path, dict(request.url.params),
+                                      request.headers.get("x-worker-key")))
             assert request.headers["x-worker-key"] == KEY
+            if path.endswith("/claim"):
+                assert request.method == "POST"
+                if self.cancel_on_claim and "busy" not in request.url.params:
+                    raise asyncio.CancelledError
+                return httpx.Response(200, json={"job": None})
             if path.endswith("/result"):
                 assert request.headers["x-claim-token"] == "tok"
                 self.uploaded = request.content
             elif path.endswith("/fail"):
                 self.failure = json.loads(request.content)["error"]
             return httpx.Response(200, json={"ok": True})
+        if path == "/queue":
+            # ComfyUI answers 405 to anything but GET here.
+            if request.method != "GET":
+                return httpx.Response(405)
+            return httpx.Response(200, json=self.queue)
         if path == "/prompt":
             return httpx.Response(200, json={"prompt_id": "p-1"})
         if path == "/history/p-1":
@@ -412,3 +430,56 @@ async def test_worker_reports_a_failed_render(monkeypatch):
         assert await worker.run_job(dict(_JOB)) is False
     assert fake.uploaded is None
     assert "UNETLoader: file missing" in fake.failure
+
+
+async def test_run_forever_checks_in_busy_and_takes_no_job_while_comfyui_is_busy(monkeypatch):
+    module = _load_worker_module()
+    monkeypatch.delenv("LOCAL_WORKER_MAX_LOAD", raising=False)
+    fake = _FakeLabAndComfy({})
+    fake.queue = {"queue_running": [[0, "someone-else"]], "queue_pending": []}
+    slept: list[float] = []
+
+    async def stop_after_check_in(seconds):
+        slept.append(seconds)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(module.asyncio, "sleep", stop_after_check_in)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fake)) as client:
+        worker = module.Worker("http://lab.test", KEY, "http://comfy.test:8188", client)
+        with pytest.raises(asyncio.CancelledError):
+            await worker.run_forever()
+    assert worker.last_busy == "comfyui_busy"
+    assert slept == [module._RETRY_SECONDS]
+    assert fake.lab_requests == [("POST", "/api/local-worker/claim", {"busy": "true"}, KEY)]
+    assert ("comfy.test", "/queue") in fake.calls
+    assert ("comfy.test", "/prompt") not in fake.calls
+
+
+async def test_run_forever_long_polls_for_a_job_when_comfyui_is_free(monkeypatch):
+    module = _load_worker_module()
+    monkeypatch.delenv("LOCAL_WORKER_MAX_LOAD", raising=False)
+    fake = _FakeLabAndComfy({})
+    fake.cancel_on_claim = True
+
+    async def no_sleep(seconds):
+        raise AssertionError("a free worker must not back off")
+
+    monkeypatch.setattr(module.asyncio, "sleep", no_sleep)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fake)) as client:
+        worker = module.Worker("http://lab.test", KEY, "http://comfy.test:8188", client)
+        with pytest.raises(asyncio.CancelledError):
+            await worker.run_forever()
+    assert worker.last_busy is None
+    assert fake.lab_requests == [
+        ("POST", "/api/local-worker/claim", {"wait": str(module._CLAIM_WAIT_SECONDS)}, KEY)]
+    assert not any("busy" in params for _, _, params, _ in fake.lab_requests)
+
+
+async def test_worker_busy_check_reads_the_comfyui_queue_with_get():
+    module = _load_worker_module()
+    fake = _FakeLabAndComfy({})
+    fake.queue = {"queue_running": [], "queue_pending": [[1, "x"]]}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fake)) as client:
+        worker = module.Worker("http://lab.test", KEY, "http://comfy.test:8188", client)
+        # A POST to /queue is a 405, which would read as comfyui_unreachable.
+        assert await worker.busy() == "comfyui_busy"

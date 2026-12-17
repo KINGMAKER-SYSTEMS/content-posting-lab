@@ -41,6 +41,7 @@ function AppShell() {
   } = useWorkflowStore();
 
   const [projects, setProjects] = useState<Project[]>([]);
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [healthItems, setHealthItems] = useState<HealthBannerItem[]>([]);
   const [dismissedHealth, setDismissedHealth] = useState<string[]>([]);
   const [highlightedProject, setHighlightedProject] = useState<string | null>(null);
@@ -78,10 +79,13 @@ function AppShell() {
       const list = payload.projects ?? [];
       setProjects(list);
       updateProjectStats(list);
+      // Only a completed fetch reconciles the selection. A failed refresh
+      // keeps the last successful list and the active project: a network
+      // error is not evidence that projects were deleted.
+      setProjectsLoaded(true);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to load projects';
       addNotification('error', message);
-      setProjects([]);
     }
   }, [addNotification, updateProjectStats]);
 
@@ -123,6 +127,7 @@ function AppShell() {
     setVisitedStages((prev) => {
       let key: string;
       if (location.pathname.startsWith('/create')) key = '/create';
+      else if (location.pathname.startsWith('/pages')) key = '/pages';
       else if (location.pathname.startsWith('/captions')) key = '/captions';
       else if (location.pathname.startsWith('/distribute')) key = '/distribute';
       else if (location.pathname.startsWith('/pipeline')) key = '/pipeline';
@@ -159,6 +164,7 @@ function AppShell() {
   }, [fetchProjects]);
 
   useEffect(() => {
+    if (!projectsLoaded) return;
     if (projects.length === 0) {
       if (activeProjectName) setActiveProjectName(null);
       return;
@@ -169,7 +175,7 @@ function AppShell() {
     }
     const stillExists = projects.some((p) => p.name === activeProjectName);
     if (!stillExists) setActiveProjectName(projects[0].name);
-  }, [activeProjectName, projects, setActiveProjectName]);
+  }, [activeProjectName, projects, projectsLoaded, setActiveProjectName]);
 
   // ── Active tab detection ────────────────────────────────────────
 

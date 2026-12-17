@@ -6,18 +6,24 @@ All endpoints are project-scoped via `project` query param.
 
 import asyncio
 import base64
+import csv
 import logging
 import math
 import os
+import re
 import shutil
 import tempfile
+import unicodedata
 import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from project_manager import (
     BASE_DIR,
@@ -51,6 +57,7 @@ FONT_DIR = BASE_DIR / "fonts"
 
 # Limit concurrent ffmpeg burn processes to avoid resource exhaustion
 _burn_semaphore = asyncio.Semaphore(4)
+_BURN_TIMEOUT_SECONDS = 600
 
 
 def _make_batch_id(project: str, burn_dir: Path, label: str | None = None) -> str:
@@ -74,6 +81,43 @@ def _make_batch_id(project: str, burn_dir: Path, label: str | None = None) -> st
     return f"{prefix}-{ts}-{run}"
 
 
+def _is_safe_batch_id(batch_id: object) -> bool:
+    """True when `batch_id` names one directory under the project's burn dir.
+
+    Every route that joins a caller-supplied batch id onto the burn dir uses
+    this check: '.'-prefixed ids (so no '..' or hidden dirs) and any '/', '\\'
+    or NUL are refused, which keeps the target a direct child.
+    """
+    return (
+        isinstance(batch_id, str)
+        and bool(batch_id)
+        and not batch_id.startswith(".")
+        and not any(ch in batch_id for ch in ("/", "\\", "\x00"))
+    )
+
+
+def _confined_batch_dir(burn_dir: Path, batch_id: object) -> Path | None:
+    """The batch directory under `burn_dir`, or None when it escapes it.
+
+    `_is_safe_batch_id` keeps `batch_id` a single name; this also refuses a
+    symlinked batch directory, whose real path lies outside the burn dir.
+    """
+    if not _is_safe_batch_id(batch_id):
+        return None
+    batch_dir = burn_dir / batch_id
+    return batch_dir if is_within(batch_dir, burn_dir) else None
+
+
+def _is_symlink_leaf(path: Path) -> bool:
+    """True when `path` itself is a symlink (dangling or not).
+
+    Burned files are written and archived through their leaf name, and both
+    ffmpeg and ZipFile.write follow symlinks, so a leaf symlink is refused
+    before any work is done.
+    """
+    return path.is_symlink()
+
+
 def _save_batch_meta(batch_dir: Path, meta: dict) -> None:
     """Write batch metadata sidecar JSON (atomic: tmp + fsync + rename)."""
     meta_path = batch_dir / "batch_meta.json"
@@ -83,6 +127,61 @@ def _save_batch_meta(batch_dir: Path, meta: dict) -> None:
 def _load_batch_meta(batch_dir: Path) -> dict | None:
     """Load batch metadata if it exists."""
     return atomic_load(batch_dir / "batch_meta.json", default=None)
+
+
+# Characters that would end the quoted-string, start a new header parameter or
+# split the header (CR/LF), plus every other C0/DEL control character.
+_DISPOSITION_UNSAFE_CHARS = re.compile(r'["\\;\x00-\x1f\x7f]')
+
+# A batch label is free-form, so bound what one Content-Disposition may carry:
+# servers cap header size (h11 defaults to 16 KiB) and `filename*` percent-encodes
+# up to three bytes per character.
+_DISPOSITION_MAX_STEM_CHARS = 120
+
+
+def _fold_ascii(text: str) -> str:
+    """Fold `text` to printable ASCII with no header-breaking characters.
+
+    Quotes, backslashes, semicolons and control characters are dropped, every
+    non-ASCII character is decomposed away where it can be (`é` becomes `e`) and
+    otherwise dropped, whitespace is collapsed, and leading/trailing dots and
+    spaces go so the result can neither grow a path segment nor break out of the
+    quoted string.
+    """
+    folded = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    folded = _DISPOSITION_UNSAFE_CHARS.sub("", folded)
+    folded = " ".join(folded.split())
+    return folded.strip(". ")
+
+
+def _ascii_attachment_name(name: str, fallback_stem: str) -> str:
+    """Fold a batch label into a plain ASCII filename usable in a quoted string.
+
+    Starlette encodes header values as latin-1 when it builds a response, so a
+    label carrying a curly apostrophe, em-dash or emoji would raise
+    UnicodeEncodeError and fail the download. The ASCII form is the always-safe
+    `filename=` parameter; a label with nothing left to keep falls back to the
+    (already validated) batch id.
+    """
+    folded = _fold_ascii(name) or _fold_ascii(fallback_stem) or "batch"
+    return f"{folded}.zip"
+
+
+def _attachment_content_disposition(stem: str, fallback_stem: str) -> str:
+    """Build an attachment Content-Disposition for `{stem}.zip`, latin-1 safe.
+
+    A plain ASCII stem keeps its exact `filename="{stem}.zip"` form. Anything
+    else also carries the RFC 5987 `filename*` value, percent-encoded UTF-8, so
+    the browser still shows the operator's label (quotes and newlines arrive
+    encoded, never as raw header bytes).
+    """
+    stem = stem[:_DISPOSITION_MAX_STEM_CHARS]
+    filename = f"{stem}.zip"
+    ascii_name = _ascii_attachment_name(stem, fallback_stem)
+    header = f'attachment; filename="{ascii_name}"'
+    if ascii_name != filename:
+        header += "; filename*=UTF-8''" + quote(filename, safe="")
+    return header
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
@@ -281,7 +380,19 @@ async def _burn_video(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        _, stderr = await proc.communicate()
+        try:
+            _, stderr = await asyncio.wait_for(
+                proc.communicate(), timeout=_BURN_TIMEOUT_SECONDS
+            )
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            # Reap this child before releasing the burn permit or removing files.
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            await proc.communicate()
+            raise
 
         if proc.returncode != 0:
             raise RuntimeError(stderr.decode()[-2000:])
@@ -315,6 +426,151 @@ async def list_captions(project: str = Query(..., description="Project name")):
         return JSONResponse({"error": str(e)}, status_code=400)
 
 
+_TOS_CSV_FIELDS = (
+    "video_id",
+    "video_url",
+    "caption",
+    "creator",
+    "sound_id",
+    "song",
+    "views",
+)
+
+
+class _TosFetchError(Exception):
+    """Raised when fetching or decoding TOS captions from Supabase fails."""
+
+
+def _coerce_views(raw) -> int:
+    """Coerce a raw Supabase views value to an integer without raising."""
+    if raw is None or isinstance(raw, bool):
+        return 0
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        return int(raw) if math.isfinite(raw) else 0
+    if isinstance(raw, str):
+        text = raw.strip().replace(",", "")
+        if not text:
+            return 0
+        try:
+            return int(text)
+        except ValueError:
+            try:
+                value = float(text)
+            except ValueError:
+                return 0
+            return int(value) if math.isfinite(value) else 0
+    return 0
+
+
+def _sanitize_remote_error(err: Exception, secret: str = "") -> str:
+    """Strip credentials, tokens, and URL queries/fragments from remote error text."""
+    text = str(err)
+    if secret:
+        text = text.replace(secret, "[redacted]")
+    text = re.sub(r"(https?://)[^/\s@]+@", r"\1[redacted]@", text, flags=re.IGNORECASE)
+    text = re.sub(r"(https?://[^\s?#]+)[?#][^\s\"'<>]*", r"\1", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b(Bearer|Basic)\s+\S+", r"\1 [redacted]", text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"(?i)\b([a-z0-9_]*_?key|token|secret|password|signature|cookie)\s*([=:])\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;&]+)",
+        r"\1\2[redacted]",
+        text,
+    )
+    text = re.sub(r"[A-Za-z0-9_+/=-]{32,}", "[redacted]", text)
+    if len(text) > 240:
+        text = text[:240] + "..."
+    return text
+
+
+def _write_csv_atomic(dest: Path, fieldnames: tuple[str, ...], rows: list[dict]) -> None:
+    """Write a CSV file atomically via a same-directory temp file + os.replace."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=f".{dest.stem}-",
+        suffix=".csv.tmp",
+        dir=dest.parent,
+    )
+    try:
+        with os.fdopen(fd, "w", newline="", encoding="utf-8") as f:
+            fd = -1
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, dest)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        safe_unlink(tmp_path)
+        raise
+
+
+def _fetch_and_write_tos_captions(url: str, key: str, caption_dir: Path) -> dict:
+    """Blocking fetch from Supabase and atomic CSV writes (run off event loop)."""
+    import requests as _requests
+
+    try:
+        r = _requests.get(
+            f"{url}/rest/v1/tos_captions",
+            headers={"apikey": key, "Authorization": f"Bearer {key}"},
+            params={
+                "select": "text_raw,username,video_url,views,sound_id,song_title,campaign_slug",
+                "order": "views.desc",
+            },
+            timeout=60,
+        )
+        r.raise_for_status()
+        payload = r.json()
+        if not isinstance(payload, list):
+            raise ValueError("unexpected Supabase response payload")
+        rows = [
+            x
+            for x in payload
+            if isinstance(x, dict) and str(x.get("text_raw") or "").strip()
+        ]
+    except Exception as e:
+        raise _TosFetchError(_sanitize_remote_error(e, secret=key)) from e
+
+    def _slug(s: object) -> str:
+        return re.sub(r"[^a-z0-9]+", "-", str(s or "").lower()).strip("-") or "tos"
+
+    def _vid(u: object) -> str:
+        m = re.search(r"/video/(\d+)", str(u or ""))
+        return m.group(1) if m else ""
+
+    groups: dict[str, list[dict]] = {}
+    for row in rows:
+        label = str(row.get("campaign_slug") or row.get("sound_id") or "tos")
+        groups.setdefault(label, []).append(row)
+
+    prepared: list[tuple[Path, str, str, list[dict]]] = []
+    for label, grp in groups.items():
+        grp.sort(key=lambda x: _coerce_views(x.get("views")), reverse=True)
+        source_name = f"tos-{_slug(label)}"
+        csv_rows = [
+            {
+                "video_id": _vid(row.get("video_url")),
+                "video_url": str(row.get("video_url") or ""),
+                "caption": str(row.get("text_raw") or "").strip(),
+                "creator": str(row.get("username") or "").lstrip("@"),
+                "sound_id": str(row.get("sound_id") or ""),
+                "song": str(row.get("song_title") or ""),
+                "views": _coerce_views(row.get("views")),
+            }
+            for row in grp
+        ]
+        song = str(grp[0].get("song_title") or label)
+        prepared.append((caption_dir / source_name / "captions.csv", source_name, song, csv_rows))
+
+    written = []
+    for dest, source_name, song, csv_rows in prepared:
+        _write_csv_atomic(dest, _TOS_CSV_FIELDS, csv_rows)
+        written.append({"source": source_name, "song": song, "count": len(csv_rows)})
+    return {"imported": len(written), "total_captions": len(rows), "sources": written}
+
+
 @router.post("/import-tos")
 async def import_tos_captions(
     project: str = Query(..., description="Project name"),
@@ -330,10 +586,10 @@ async def import_tos_captions(
         raise HTTPException(503, "Content Lab control-plane credential is not configured")
     require_control_plane_bearer(authorization)
 
-    import csv as _csv
-    import re as _re
-    import requests as _requests
-    from project_manager import get_project_caption_dir
+    try:
+        sanitize_project_name(project)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
 
     url = (os.getenv("SUPABASE_URL") or "").rstrip("/")
     key = (os.getenv("SUPABASE_SERVICE_KEY") or "").strip()
@@ -343,53 +599,17 @@ async def import_tos_captions(
             status_code=503,
         )
 
+    from project_manager import get_project_caption_dir
+
     try:
-        r = _requests.get(
-            f"{url}/rest/v1/tos_captions",
-            headers={"apikey": key, "Authorization": f"Bearer {key}"},
-            params={
-                "select": "text_raw,username,video_url,views,sound_id,song_title,campaign_slug",
-                "order": "views.desc",
-            },
-            timeout=60,
-        )
-        r.raise_for_status()
-        rows = [x for x in r.json() if (x.get("text_raw") or "").strip()]
-    except Exception as e:
+        caption_dir = get_project_caption_dir(project)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+    try:
+        return await run_in_threadpool(_fetch_and_write_tos_captions, url, key, caption_dir)
+    except _TosFetchError as e:
         return JSONResponse({"error": f"supabase fetch failed: {e}"}, status_code=502)
-
-    def _slug(s: str) -> str:
-        return _re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-") or "tos"
-
-    def _vid(u: str) -> str:
-        m = _re.search(r"/video/(\d+)", u or "")
-        return m.group(1) if m else ""
-
-    groups: dict[str, list[dict]] = {}
-    for row in rows:
-        groups.setdefault(row.get("campaign_slug") or row.get("sound_id") or "tos", []).append(row)
-
-    caption_dir = get_project_caption_dir(project)
-    written = []
-    for label, grp in groups.items():
-        grp.sort(key=lambda x: int(x.get("views") or 0), reverse=True)
-        src_dir = caption_dir / f"tos-{_slug(label)}"
-        src_dir.mkdir(parents=True, exist_ok=True)
-        with open(src_dir / "captions.csv", "w", newline="", encoding="utf-8") as f:
-            w = _csv.DictWriter(f, fieldnames=["video_id", "video_url", "caption", "creator", "sound_id", "song", "views"])
-            w.writeheader()
-            for row in grp:
-                w.writerow({
-                    "video_id": _vid(row.get("video_url")),
-                    "video_url": row.get("video_url") or "",
-                    "caption": (row.get("text_raw") or "").strip(),
-                    "creator": (row.get("username") or "").lstrip("@"),
-                    "sound_id": row.get("sound_id") or "",
-                    "song": row.get("song_title") or "",
-                    "views": int(row.get("views") or 0),
-                })
-        written.append({"source": f"tos-{_slug(label)}", "song": grp[0].get("song_title") or label, "count": len(grp)})
-    return {"imported": len(written), "total_captions": len(rows), "sources": written}
 
 
 @router.get("/fonts")
@@ -471,12 +691,30 @@ async def _burn_background(
 ) -> None:
     """Run a single burn in the background, updating _burn_jobs status."""
     _burn_jobs.setdefault(batch_id, {})[idx] = {"status": "burning"}
+    tmp_path = None
     try:
+        # Staging files never match the batch/ZIP burned_*.mp4 glob.
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=".burn-", suffix=".mp4", dir=Path(mp4_path).parent
+        )
+        os.close(fd)
         if overlay_b64 or color_correction:
             async with _burn_semaphore:
-                await _burn_video(video_abs, overlay_b64, mp4_path, color_correction)
+                await _burn_video(video_abs, overlay_b64, tmp_path, color_correction)
         else:
-            shutil.copy2(video_abs, mp4_path)
+            copy_task = asyncio.create_task(
+                asyncio.to_thread(shutil.copy2, video_abs, tmp_path)
+            )
+            try:
+                await asyncio.shield(copy_task)
+            except asyncio.CancelledError:
+                # A thread cannot be cancelled: settle it before unlinking staging.
+                try:
+                    await copy_task
+                except Exception:
+                    pass
+                raise
+        os.replace(tmp_path, mp4_path)
 
         out_file = f"{batch_id}/burned_{idx:03d}.mp4"
         log.info("burn OK #%d -> %s", idx, out_file)
@@ -486,14 +724,22 @@ async def _burn_background(
             "ok": True,
             "file": out_file,
         }
-    except Exception as e:
-        log.error("burn FAIL #%d: %s", idx, e, exc_info=True)
+    except (Exception, asyncio.CancelledError) as e:
+        safe_unlink(mp4_path)
+        # Do not expose provider stderr or filesystem paths/credentials.
+        error = f"Burn failed ({type(e).__name__})"
+        log.error("burn FAIL #%d: %s", idx, error)
         _burn_jobs[batch_id][idx] = {
             "status": "error",
             "index": idx,
             "ok": False,
-            "error": str(e)[:2000],
+            "error": error,
         }
+        if isinstance(e, asyncio.CancelledError):
+            raise
+    finally:
+        if tmp_path:
+            safe_unlink(tmp_path)
 
 
 @router.post("/overlay")
@@ -519,12 +765,7 @@ async def burn_overlay(request: Request):
     log.info("overlay #%d project=%s batch=%s video=%s overlay=%s cc=%s", idx, project, batch_id, video_rel, 'yes' if overlay_b64 else 'no', 'yes' if color_correction else 'no')
 
     # batch_id names one directory under the burn dir; the output is written there.
-    if (
-        not isinstance(batch_id, str)
-        or not batch_id
-        or batch_id.startswith(".")
-        or any(ch in batch_id for ch in ("/", "\\", "\x00"))
-    ):
+    if not _is_safe_batch_id(batch_id):
         return JSONResponse({"index": idx, "ok": False, "error": "Invalid batch id"}, status_code=400)
 
     try:
@@ -548,10 +789,20 @@ async def burn_overlay(request: Request):
             log.error("burn #%d: video not found: %s", idx, video_abs)
             return JSONResponse({"index": idx, "ok": False, "error": f"Video not found: {video_rel}"}, status_code=404)
 
+        # A symlinked batch directory is followed by mkdir and ffmpeg -y, so
+        # the resolved directory must stay inside this project's burn dir.
+        batch_dir = _confined_batch_dir(burn_dir, batch_id)
+        if batch_dir is None:
+            log.error("burn #%d: batch dir escapes burn dir: %s", idx, batch_id)
+            return JSONResponse({"index": idx, "ok": False, "error": "Invalid batch id"}, status_code=400)
+        mp4_leaf = batch_dir / f"burned_{idx:03d}.mp4"
+        if _is_symlink_leaf(mp4_leaf):
+            log.error("burn #%d: symlinked output refused: %s", idx, mp4_leaf)
+            return JSONResponse({"index": idx, "ok": False, "error": "Invalid output path"}, status_code=400)
+
         burn_dir.mkdir(parents=True, exist_ok=True)
-        batch_dir = burn_dir / batch_id
         batch_dir.mkdir(exist_ok=True)
-        mp4_path = str(batch_dir / f"burned_{idx:03d}.mp4")
+        mp4_path = str(mp4_leaf)
 
         # Track as queued and fire background task
         _burn_jobs.setdefault(batch_id, {})[idx] = {"status": "queued"}
@@ -629,6 +880,8 @@ async def rename_batch(
     project: str = Query(..., description="Project name"),
 ):
     """Rename a burn batch by updating its metadata label."""
+    if not _is_safe_batch_id(batch_id):
+        return JSONResponse({"error": "Invalid batch id"}, status_code=400)
     new_label = (body.get("label") or "").strip()
     if not new_label:
         return JSONResponse({"error": "Label is required"}, status_code=400)
@@ -753,15 +1006,16 @@ async def rename_folder(
     except ValueError:
         return JSONResponse({"error": "Destination path escapes project root"}, status_code=400)
 
+    if src_path == dst_path:
+        # No-op: sanitized new leaf matches current leaf. Checked before the
+        # exists check: dst_path is src_path here, so it always exists.
+        return {"ok": True, "old_folder": folder, "new_folder": folder}
+
     if dst_path.exists():
         return JSONResponse(
             {"error": f"A folder named '{new_leaf}' already exists here"},
             status_code=409,
         )
-
-    if src_path == dst_path:
-        # No-op: sanitized new leaf matches current leaf.
-        return {"ok": True, "old_folder": folder, "new_folder": folder}
 
     try:
         src_path.rename(dst_path)
@@ -785,38 +1039,44 @@ async def download_burn_zip(
     so the first bytes reach the client immediately. This prevents Railway's
     ~30s proxy timeout from killing large batch downloads.
     """
+    if not _is_safe_batch_id(batch_id):
+        return JSONResponse({"error": "Invalid batch id"}, status_code=400)
     try:
         burn_dir = get_project_burn_dir(project)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
 
-    batch_dir = burn_dir / batch_id
+    batch_dir = _confined_batch_dir(burn_dir, batch_id)
+    if batch_dir is None:
+        log.error("burn zip: batch dir escapes burn dir: %s", batch_id)
+        return JSONResponse({"error": "Invalid batch id"}, status_code=400)
     if not batch_dir.exists():
         return JSONResponse({"error": "Batch not found"}, status_code=404)
 
     mp4s = sorted(batch_dir.glob("burned_*.mp4"))
     if not mp4s:
         return JSONResponse({"error": "No burned files in batch"}, status_code=404)
+    # ZipFile.write follows a leaf symlink, which would archive bytes outside
+    # the batch; every leaf must be a real file in the batch directory.
+    if any(_is_symlink_leaf(p) for p in mp4s):
+        log.error("burn zip: symlinked burned file in batch: %s", batch_id)
+        return JSONResponse({"error": "Unsafe path in batch"}, status_code=400)
 
-    # Use label from metadata for ZIP filename if available
+    # Use label from metadata for ZIP filename if available. The label is
+    # free-form (and can legitimately hold Unicode punctuation or emoji), so it
+    # only ever reaches the header through the sanitizer below.
     meta = _load_batch_meta(batch_dir)
     zip_label = meta.get("label") if meta else None
-    zip_name = f"{zip_label or batch_id}.zip"
+    zip_stem = batch_id
+    if isinstance(zip_label, str) and zip_label.strip():
+        zip_stem = zip_label.strip()
+    disposition = _attachment_content_disposition(zip_stem, batch_id)
 
     # Build ZIP to temp file with ZIP_STORED (no compression = near-instant).
     # Then stream it in chunks so Railway's proxy sees continuous data and
     # doesn't kill the connection on large batches.
     tmp_fd, tmp_path = tempfile.mkstemp(suffix=".zip")
     os.close(tmp_fd)
-    try:
-        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_STORED) as zf:
-            for mp4 in mp4s:
-                zf.write(mp4, mp4.name)
-    except Exception:
-        safe_unlink(tmp_path)
-        raise
-
-    zip_size = os.path.getsize(tmp_path)
 
     async def _stream_chunks():
         """Stream the ZIP file in 1 MB chunks, then clean up."""
@@ -831,11 +1091,26 @@ async def download_burn_zip(
         finally:
             safe_unlink(tmp_path)
 
-    return StreamingResponse(
-        _stream_chunks(),
-        media_type="application/zip",
-        headers={
-            "Content-Disposition": f'attachment; filename="{zip_name}"',
-            "Content-Length": str(zip_size),
-        },
-    )
+    # The temp archive must not outlive a failed build or a failed response.
+    # Response construction encodes the headers (latin-1) before the body is
+    # streamed, so an error there never reaches _stream_chunks's finally-block:
+    # one except covers both the build and the construction, and the background
+    # task is a net for a stream that never starts (safe_unlink is idempotent
+    # on an already-removed file).
+    try:
+        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_STORED) as zf:
+            for mp4 in mp4s:
+                zf.write(mp4, mp4.name)
+        zip_size = os.path.getsize(tmp_path)
+        return StreamingResponse(
+            _stream_chunks(),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": disposition,
+                "Content-Length": str(zip_size),
+            },
+            background=BackgroundTask(safe_unlink, tmp_path),
+        )
+    except Exception:
+        safe_unlink(tmp_path)
+        raise

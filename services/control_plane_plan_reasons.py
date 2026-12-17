@@ -18,6 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from services.control_plane_sources import (
+    SOURCE_MASTER_HELD,
     SOURCE_MASTER_RETIRED,
     SOURCE_MASTER_TOO_SHORT,
     SOURCE_WINDOWS_EXHAUSTED,
@@ -154,7 +155,11 @@ REASONS: dict[str, tuple[str, bool, str]] = {
     ),
     SOURCE_MASTER_RETIRED: (
         "source-dna", True,
-        "Use an active source library that does not contain a retired master.",
+        "Every master in this source library is retired or held, and at least one is retired; bind a library with a clean master.",
+    ),
+    SOURCE_MASTER_HELD: (
+        "source-dna", True,
+        "Every master in this source library is held until the owner decides; bind a clean master or lift the hold.",
     ),
     SOURCE_MASTER_TOO_SHORT: (
         "source-dna", True,

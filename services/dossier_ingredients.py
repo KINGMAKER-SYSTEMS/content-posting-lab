@@ -21,6 +21,7 @@ from services.content_engine_registry import MaterialProfile, engine_family, loa
 from services.control_plane_image_video import IMAGE_VIDEO_FORMATS, image_video_plan_for_format
 from services.content_format_contracts import FormatContract, format_page_admits, load_format_contracts
 from services.control_plane_generation import (
+    TRUCK_SCENIC_FORMAT,
     load_prompt_catalog,
     render_treatment_capability,
 )
@@ -40,6 +41,7 @@ from services.dossier_catalog_version import dossier_catalog_version
 from services.master_pages_contract import exact_intent
 from services.pool_supplied_pages import is_pool_supplied
 from services.source_dna_registry import (
+    HELD_MASTER_SHAS,
     MANIFEST_DIR as SOURCE_DNA_MANIFEST_DIR,
     RETIRED_MASTER_SHAS,
     SourceDnaLibrary,
@@ -811,18 +813,20 @@ def _sourced_ingredients(
         )
         options.append(projected_cuts)
     master_options = _master_source_options(format_slug, page_id, shipstream_library)
-    # Retired masters (Rule #1) are never offered as a Dossier option, even
-    # though the low-level _master_source_options still enumerates their
-    # registered library for history/provenance tests. A library that still
-    # holds a retired master (primary or backup) is dropped here so the editor
-    # can never Save & apply it again.
-    master_options = [
-        option for option in master_options
-        if not any(
-            master["sha256"] in RETIRED_MASTER_SHAS
-            for master in [*option.get("masters", []), *option.get("backupMasters", [])]
+    # Retired masters (Rule #1) and held masters are never cut. A library
+    # with NO clean master left is never offered as a Dossier option, even
+    # though the low-level _master_source_options still enumerates it for
+    # history/provenance tests, so the editor can never Save & apply it again.
+    # A library that still has a clean master stays offered: the planner skips
+    # its retired and held masters (resolve_source_recipe) and cuts the rest.
+    def _no_clean_master(option: dict[str, Any]) -> bool:
+        rows = [*option.get("masters", []), *option.get("backupMasters", [])]
+        return bool(rows) and all(
+            row["sha256"] in RETIRED_MASTER_SHAS or row["sha256"] in HELD_MASTER_SHAS
+            for row in rows
         )
-    ]
+
+    master_options = [option for option in master_options if not _no_clean_master(option)]
     # A valid page manifest is ShipStream's current source authority. When it
     # supersedes a legacy source-dna registration, keep both choices visible but
     # bind the ShipStream library so replacement can proceed without an
@@ -956,6 +960,11 @@ def _format_entry(
             catalog, _ = load_prompt_catalog(contract.format_slug)
             # The selected H3 portrait preset defines this route's provider settings.
             model_options = [dict(option, controls={}) for option in _model_options(catalog)]
+        elif contract.format_slug == TRUCK_SCENIC_FORMAT:
+            # truck-scenic reads its own catalog on top of the shared one, so
+            # only this format is offered its opt-in local engine.
+            catalog, _ = load_prompt_catalog(contract.format_slug)
+            model_options = _model_options(catalog)
         ingredients = _generated_ingredients(contract.format_slug, catalog, model_options)
     elif profile.family == "sourced":
         ingredients = _sourced_ingredients(

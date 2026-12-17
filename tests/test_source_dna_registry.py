@@ -105,6 +105,47 @@ def test_a_retired_master_is_refused_when_re_added_as_backup_or_extra_primary():
             parse_source_dna_manifest(add_retired(role), "pov-night-core-between-the-lines66-automation-v2")
 
 
+@pytest.mark.parametrize("sha", [
+    "4f4c6c588965b813d622b8c2f9ea0ce6ecef72f79ba73b7d9b85d17afa6b6e41",  # her-midnight-run
+    "4e2a4757bc3999ece85072a1af189308e34c9e6f56679e9618e124a09ee4cb30",  # city.pines
+    "d198468ab411b440d8a5592df20425a66f266a2dfb715a46f8d154749549c9da",  # her-midnight-run, earlier master
+    "26b306099ba92ec54bcd12a2bb1b40422e45906a8df6acdd51507ed67bcdff02",  # her-midnight-run, earlier master
+    "bfdcf82097ec560827c5527256475fdcb283b9b63bb03875ca5d0b6300e2fe2a",  # city.pines, earlier master
+])
+def test_masters_with_a_burned_in_location_title_are_refused_as_a_backup(sha):
+    """These masters come from source videos that burn place names into the
+    picture at every stop. They are retired whole, so no committed library may
+    add them back."""
+    import services.source_dna_registry as registry
+
+    value = json.loads((registry.MANIFEST_DIR / "pov-night-core-between-the-lines66-automation-v2.json").read_bytes())
+    value["masters"].append({**value["masters"][0], "sourceId": "zz-retired-backup", "role": "backup",
+                             "sha256": sha, "storageKey": f"source-dna/pov-night-core/retired/{sha}.mp4"})
+    raw = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    with pytest.raises(SourceDnaError, match="retired"):
+        parse_source_dna_manifest(raw, "pov-night-core-between-the-lines66-automation-v2")
+
+
+@pytest.mark.parametrize("sha", [
+    "400919d4a86fd2b6631a09268934cd08b739693f298c790a095b72eac407dcba",  # izzyfliessolo, 339 s
+    "8dfafbc2385ca61b7a9b35958a3179530ab4159fc0eed720ac411e5e3940f651",  # izzyfliessolo, 600 s
+    "fa5a8c630535623d522064721220469f5f7a47038918fbfd2b9d28d431cf94d7",  # izzyfliessolo, 73 s
+    "b471c36ef6258e71f7ab7b961dbfd1505f3f55b3b531dfb4646c92f2e155fe20",  # izzyfliessolo, 600 s
+])
+def test_izzy_masters_with_a_channel_mark_are_refused_as_a_backup(sha):
+    """These izzyfliessolo masters keep the "Beautiful World 4K & Film Music"
+    channel mark in frame for their whole length. They are retired whole, so no
+    committed library may add them back."""
+    import services.source_dna_registry as registry
+
+    value = json.loads((registry.MANIFEST_DIR / "pov-night-core-between-the-lines66-automation-v2.json").read_bytes())
+    value["masters"].append({**value["masters"][0], "sourceId": "zz-retired-backup", "role": "backup",
+                             "sha256": sha, "storageKey": f"source-dna/pov-night-core/retired/{sha}.mp4"})
+    raw = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    with pytest.raises(SourceDnaError, match="retired"):
+        parse_source_dna_manifest(raw, "pov-night-core-between-the-lines66-automation-v2")
+
+
 def test_a_retired_master_may_remain_as_a_librarys_single_original_primary():
     """The retired old-tt library still parses: its 3816ff5c primary is history,
     never cuttable, because nothing offers or resolves that library any more."""
@@ -114,6 +155,20 @@ def test_a_retired_master_may_remain_as_a_librarys_single_original_primary():
     assert [m.sha256 for m in library.masters] == [
         "3816ff5c4c79d73eff1694cc21f3644aff18bb68c3a97ca5b8306316feda1314"
     ]
+
+
+def test_izzy_master_with_a_channel_credit_is_refused_as_a_backup():
+    """1db4dbc0 (izzyfliessolo) keeps a "Beautiful World" channel credit in
+    frame (burned text). It is retired, so no library may add it back."""
+    import services.source_dna_registry as registry
+
+    sha = "1db4dbc05f840be50ccc155f76a3964717b3d826e2229a66cd296e03099221b9"
+    value = json.loads((registry.MANIFEST_DIR / "pov-night-core-between-the-lines66-automation-v2.json").read_bytes())
+    value["masters"].append({**value["masters"][0], "sourceId": "zz-retired-backup", "role": "backup",
+                             "sha256": sha, "storageKey": f"source-dna/pov-night-core/retired/{sha}.mp4"})
+    raw = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    with pytest.raises(SourceDnaError, match="retired"):
+        parse_source_dna_manifest(raw, "pov-night-core-between-the-lines66-automation-v2")
 
 
 def test_master_origin_round_trips_when_window_matches_duration_and_offset():

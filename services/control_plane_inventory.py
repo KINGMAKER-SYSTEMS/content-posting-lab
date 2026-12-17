@@ -11,8 +11,8 @@ import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Lock
-from typing import Any
+from threading import Event, Lock
+from typing import Any, Callable
 
 from fastapi import HTTPException
 
@@ -24,6 +24,7 @@ from services.control_plane_generation import (
     CATALOG_PATH,
     CROP_MODE_CLIPS,
     MAX_CAPABILITY_QUANTITY,
+    TRUCK_SCENIC_CATALOG,
     plan_prompt_combinations,
 )
 from services.control_plane_image_video import IMAGE_VIDEO_FORMATS, image_video_plan_signature
@@ -203,15 +204,24 @@ def _registered_recipes() -> list[dict[str, Any]]:
 # supportedConstraints flag is read when each response is built, outside the
 # cached entries.
 #
-# The remaining short TTL is a defensive backstop only, not the mechanism
-# this relies on for the inputs actually in the key above — those make a
-# write, an intent change, a registry edit, a contract edit, or a catalog
-# edit for a bound format ALL hard, immediate misses.
+# The TTL is a backstop, not the mechanism this relies on for the inputs
+# actually in the key above — those make a write, an intent change, a
+# registry edit, a contract edit, or a catalog edit for a bound format ALL
+# hard, immediate misses. It bounds how long a repeat call with every keyed
+# input unchanged reuses one computation: the planning is pure-Python CPU in
+# a one-process Lab, and recomputing it every 2 s per page starved the async
+# /api/health of the GIL under load.
+#
+# A page with a sourced binding keeps the short TTL: its source manifests and
+# page-library files are read by the planner but are NOT in the key, so a
+# long TTL could advertise windows that job creation then refuses.
 _capabilities_cache_lock = Lock()
+# key -> (expires_at monotonic, entries, zero_plan_recipes)
 _capabilities_cache: dict[
     tuple[Any, ...], tuple[float, list[dict[str, Any]], list[dict[str, Any]]],
 ] = {}
-_CAPABILITIES_CACHE_TTL_SECONDS = 2.0
+_CAPABILITIES_CACHE_TTL_SECONDS = 30.0
+_SOURCED_CAPABILITIES_CACHE_TTL_SECONDS = 2.0
 _CAPABILITIES_CACHE_MAX_ENTRIES = 4096
 
 # Engine families from recipes/content-engines.v1.json (B9): which engines
@@ -298,17 +308,27 @@ def _contracts_freshness_signature() -> tuple[str, int, int, int, int]:
 def _prompt_catalog_freshness_signature() -> tuple[tuple[str, int, int, int, int], ...]:
     """Collision-safe stat signature for EVERY file load_prompt_catalog can
     read for ANY format_slug: the base catalog, plus (when using the
-    default catalog path) the silhouette and boat overlays and the separate
-    Christmas catalog. The signature includes all of them for any AI-video
-    binding so a catalog change cannot leave stale capabilities in the cache.
+    default catalog path) the silhouette and boat overlays, the separate
+    Christmas catalog and truck-scenic's own catalog. The signature includes
+    all of them for any AI-video binding so a catalog change cannot leave
+    stale capabilities in the cache.
     """
     configured = os.environ.get("CONTENT_LAB_PROMPT_CATALOG", "").strip()
-    base = Path(configured).resolve() if configured else CATALOG_PATH
+    # stat() follows links and observes every bundled file on each request.
+    # Resolve a custom path only to decide whether it aliases the bundle and
+    # therefore also reads the overlays. The default always tracks the bundle.
+    if configured:
+        base = Path(configured).resolve()
+        include_overlays = base == CATALOG_PATH.resolve()
+    else:
+        base = CATALOG_PATH
+        include_overlays = True
     paths = [base]
-    if base == CATALOG_PATH.resolve():
-        paths.append(base.with_name("silhouette_stills.v1.json"))
-        paths.append(base.with_name("boat_minimax.v1.json"))
-        paths.append(base.with_name("christmas_pov.v1.json"))
+    if include_overlays:
+        paths.append(CATALOG_PATH.with_name("silhouette_stills.v1.json"))
+        paths.append(CATALOG_PATH.with_name("boat_minimax.v1.json"))
+        paths.append(CATALOG_PATH.with_name("christmas_pov.v1.json"))
+        paths.append(CATALOG_PATH.with_name(TRUCK_SCENIC_CATALOG))
     return tuple(_file_stat_signature(path) for path in paths)
 
 
@@ -334,8 +354,8 @@ def _capabilities_cache_lookup(
         hit = _capabilities_cache.get(key)
     if hit is None:
         return None
-    stored_at, entries, zero_plan_recipes = hit
-    if time.monotonic() - stored_at > _CAPABILITIES_CACHE_TTL_SECONDS:
+    expires_at, entries, zero_plan_recipes = hit
+    if time.monotonic() > expires_at:
         return None
     return entries, zero_plan_recipes
 
@@ -343,6 +363,7 @@ def _capabilities_cache_lookup(
 def _capabilities_cache_store(
     key: tuple[Any, ...], entries: list[dict[str, Any]],
     zero_plan_recipes: list[dict[str, Any]],
+    ttl: float = _CAPABILITIES_CACHE_TTL_SECONDS,
 ) -> None:
     with _capabilities_cache_lock:
         if len(_capabilities_cache) >= _CAPABILITIES_CACHE_MAX_ENTRIES:
@@ -352,7 +373,66 @@ def _capabilities_cache_store(
             # clear is cheap and keeps this O(1)-to-reason-about rather
             # than needing real LRU bookkeeping on the hot path.
             _capabilities_cache.clear()
-        _capabilities_cache[key] = (time.monotonic(), entries, zero_plan_recipes)
+        _capabilities_cache[key] = (time.monotonic() + ttl, entries, zero_plan_recipes)
+
+
+class _CapabilitiesFlight:
+    __slots__ = ("done", "result", "error")
+
+    def __init__(self) -> None:
+        self.done = Event()
+        self.result: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
+        self.error: BaseException | None = None
+
+
+# One in-flight computation per cache key (guarded by _capabilities_cache_lock).
+# An entry lives only while its computation runs, so this never outgrows the
+# number of distinct keys being computed at once.
+_capabilities_flights: dict[tuple[Any, ...], _CapabilitiesFlight] = {}
+
+
+def _capabilities_single_flight(
+    key: tuple[Any, ...],
+    compute: Callable[[], tuple[list[dict[str, Any]], list[dict[str, Any]]]],
+    *,
+    ttl: float | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Run ``compute`` once for every caller that asks for ``key`` meanwhile.
+
+    The first caller computes; later callers with the SAME key block (without
+    holding the GIL) until it finishes and get its result. A different key
+    never waits. With a ``ttl`` (None = never cache) the result enters the
+    cache for that long before the flight is released, so a caller that missed the cache just before can
+    never start a second computation. A failure is raised to the callers that
+    were already waiting on that one computation and is never stored: the
+    next request after it computes again.
+    """
+    with _capabilities_cache_lock:
+        flight = _capabilities_flights.get(key)
+        leader = flight is None
+        if leader:
+            hit = _capabilities_cache.get(key) if ttl is not None else None
+            if hit is not None and time.monotonic() <= hit[0]:
+                return hit[1], hit[2]
+            flight = _capabilities_flights[key] = _CapabilitiesFlight()
+    if not leader:
+        flight.done.wait()
+        if flight.error is not None:
+            raise flight.error
+        return flight.result
+    try:
+        result = compute()
+        if ttl is not None:
+            _capabilities_cache_store(key, *result, ttl=ttl)
+        flight.result = result
+        return result
+    except BaseException as error:
+        flight.error = error
+        raise
+    finally:
+        with _capabilities_cache_lock:
+            _capabilities_flights.pop(key, None)
+        flight.done.set()
 
 
 def _generation_related_jobs_view(
@@ -999,6 +1079,16 @@ def _dossier_source_recipe(publication: dict[str, Any] | None, refusal_reasons: 
         base_recipe_lookup=_registered_recipe,
         refusal_reasons=refusal_reasons,
     )
+
+
+def _dossier_source_refusal_reasons(publication: dict[str, Any] | None) -> list[str]:
+    """The named reasons a publication's source recipe is refused (may be [])."""
+    reasons: list[str] = []
+    if publication is not None:
+        resolve_source_recipe(
+            publication, base_recipe_lookup=_registered_recipe, refusal_reasons=reasons,
+        )
+    return reasons
 
 
 def _claim_unique_generated_clip(

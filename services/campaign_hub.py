@@ -388,23 +388,7 @@ async def sync_sound_status(notion_campaigns: list[dict[str, Any]] | None = None
             except Exception as exc:
                 errors.append(f"add {m['label']}: {exc}")
 
-    # Deactivate sounds for completed campaigns
-    # Build completed URL set from deterministic + AI matching
-    completed_urls: set[str] = set()
-    for c in completed_hub:
-        hub_keys = _match_keys(c.get("artist", ""), c.get("song", ""))
-        notion_entry = None
-        for key in hub_keys:
-            if key in notion_by_key:
-                notion_entry = notion_by_key[key]
-                break
-        if not (notion_entry and notion_entry.get("url")):
-            notion_entry = _fuzzy_match_notion(
-                c.get("artist", ""), c.get("song", ""), notion_entries_for_ai
-            )
-        if notion_entry and notion_entry.get("url"):
-            completed_urls.add(notion_entry["url"].rstrip("/").lower())
-
+    # Deactivate every existing sound outside the matched active set.
     for sound in existing_sounds:
         url_key = sound.get("url", "").rstrip("/").lower()
         if url_key not in active_urls and sound.get("active", True):

@@ -5,7 +5,7 @@ import { UploadsTab, type UploadsTabProps } from './UploadsTab';
 
 const reason = 'Duplicate stored job ID; reconciliation required before execution or resubmission';
 
-function job(status: UploadJob['status'], id = status): UploadJob {
+function job(status: UploadJob['status'], id: string = status): UploadJob {
   return {
     job_id: id, status, video_path: `/tmp/${id}.mp4`, account_name: 'linked',
     description: '', hashtags: [], sound_name: null, sound_aud_vol: 'mix',
@@ -13,6 +13,16 @@ function job(status: UploadJob['status'], id = status): UploadJob {
     stealth: true, proxy: null, created_at: '2026-10-16T00:00:00',
     started_at: null, completed_at: null, error: status === 'held' ? reason : null,
   };
+}
+
+// Oldest-first finished rows, the order services/upload.py appends to the queue file.
+function oldestFirstFinished(last: UploadJob['status']): UploadJob[] {
+  const rows = Array.from({ length: 12 }, (_, i) => ({
+    ...job('completed', `done-${String(i).padStart(2, '0')}`),
+    created_at: `2026-10-16T00:${String(i).padStart(2, '0')}:00`,
+  }));
+  rows.push({ ...job(last, 'newest'), created_at: '2026-10-17T12:00:00' });
+  return rows;
 }
 
 function renderJobs(uploadJobs: UploadJob[]) {
@@ -68,5 +78,30 @@ describe('held upload visibility', () => {
     renderJobs([]);
     expect(screen.queryByRole('region', { name: 'Held uploads' })).toBeNull();
     expect(screen.getByText(/No uploads in progress/)).toBeTruthy();
+  });
+});
+
+describe('recent upload list', () => {
+  it.each(['failed', 'cancelled'] as const)(
+    'shows the newest %s row from an oldest-first list instead of the oldest ten',
+    (status) => {
+      renderJobs(oldestFirstFinished(status));
+      const badge = screen.getByText(status);
+      expect(badge).toBeTruthy();
+      expect(screen.getByText('newest.mp4')).toBeTruthy();
+      expect(screen.queryByText('done-00.mp4')).toBeNull();
+      expect(screen.queryByText('done-01.mp4')).toBeNull();
+      expect(screen.queryByText('done-02.mp4')).toBeNull();
+      expect(screen.getByText('done-03.mp4')).toBeTruthy();
+      // Ten finished rows at most, newest first.
+      expect(screen.getAllByText(/done-\d\d\.mp4/)).toHaveLength(9);
+      expect(screen.queryByText(/No uploads in progress/)).toBeNull();
+    },
+  );
+
+  it('does not return the empty-state invitation once the only job was cancelled', () => {
+    renderJobs([job('cancelled')]);
+    expect(screen.getByText('cancelled')).toBeTruthy();
+    expect(screen.queryByText(/No uploads in progress/)).toBeNull();
   });
 });

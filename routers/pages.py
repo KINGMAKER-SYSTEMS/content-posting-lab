@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import csv
 import logging
-import shutil
+import os
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +28,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from project_manager import PROJECTS_DIR, get_project, sanitize_project_name
+from services.fsutil import is_within
 from services.roster import get_page, list_all_pages, set_page
 
 log = logging.getLogger("pages")
@@ -176,7 +177,10 @@ def assign_project(page_id: str, req: AssignProjectRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="page not found")
     project = (req.project or "").strip() or None
     if project is not None:
-        project = sanitize_project_name(project)
+        try:
+            project = sanitize_project_name(project)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if get_project(project) is None:
             raise HTTPException(status_code=404, detail=f"project not found: {project}")
     set_page(page_id, {"project": project})
@@ -205,8 +209,12 @@ def move_clip(page_id: str, req: MoveClipRequest) -> dict[str, Any]:
     source_project = page.get("project")
     if not source_project:
         raise HTTPException(status_code=409, detail="page has no project assigned")
-    target_project = sanitize_project_name((req.toProject or "").strip())
-    if not target_project or target_project == source_project:
+    try:
+        sanitized_source = sanitize_project_name(source_project)
+        target_project = sanitize_project_name((req.toProject or "").strip())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if target_project == sanitized_source:
         raise HTTPException(status_code=400, detail="toProject must be a different project")
     if get_project(target_project) is None:
         raise HTTPException(status_code=404, detail=f"project not found: {target_project}")
@@ -215,9 +223,15 @@ def move_clip(page_id: str, req: MoveClipRequest) -> dict[str, Any]:
     if rel.is_absolute() or ".." in rel.parts or rel.suffix.lower() not in MOVEABLE_EXTENSIONS:
         raise HTTPException(status_code=400, detail="invalid clip path")
 
-    source_root = (PROJECTS_DIR / sanitize_project_name(source_project) / "videos").resolve()
+    # Page content prefixes clipper outputs with clips/; other paths are
+    # relative to videos/. Confine each kind to its own source root.
+    source_dir = "videos"
+    if req.path.startswith("clips/"):
+        source_dir = "clips"
+        rel = rel.relative_to("clips")
+    source_root = (PROJECTS_DIR / sanitized_source / source_dir).resolve()
     source = (source_root / rel).resolve()
-    if source_root not in source.parents or not source.is_file():
+    if not is_within(source, source_root) or not source.is_file():
         raise HTTPException(status_code=404, detail="clip not found in this page's library")
 
     target_root = PROJECTS_DIR / target_project / "videos"
@@ -226,13 +240,22 @@ def move_clip(page_id: str, req: MoveClipRequest) -> dict[str, Any]:
     if target.exists():
         raise HTTPException(status_code=409, detail="a clip with this name already exists in the target library")
 
-    shutil.move(str(source), str(target))
+    # Libraries share the projects volume. Acquire the destination atomically:
+    # unlike rename/shutil.move, link never replaces another request's clip.
+    try:
+        os.link(source, target)
+    except FileExistsError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="a clip with this name already exists in the target library",
+        ) from exc
+    source.unlink()
     return {
         "moved": source.name,
-        "from": source_project,
+        "from": sanitized_source,
         "to": target_project,
         "counts": {
-            source_project: _project_counts(source_project),
+            sanitized_source: _project_counts(sanitized_source),
             target_project: _project_counts(target_project),
         },
     }

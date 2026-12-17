@@ -11,7 +11,7 @@ beside every output.
 from __future__ import annotations
 
 from bisect import bisect_left
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -34,6 +34,7 @@ from services.control_plane_generation import (
 )
 from services import originality_shadow
 from services.source_dna_registry import (
+    HELD_MASTER_SHAS,
     RETIRED_MASTER_SHAS,
     MasterSource,
     SourceDnaError,
@@ -130,9 +131,13 @@ SOURCE_MASTER_TOO_SHORT = "source_master_too_short"
 SOURCE_WINDOWS_EXHAUSTED = "source_windows_exhausted"
 SOURCE_WINDOWS_RESERVED_ELSEWHERE = "source_windows_reserved_by_other_pages"
 SOURCE_SPEED_DURATION_UNSUPPORTED = "source_speed_duration_unsupported"
-# A publication names a registered library that still holds a retired master
-# (Rule #1): resolve fails with this named reason instead of silently.
+# A publication names a library whose masters are ALL retired (Rule #1):
+# resolve fails with this named reason instead of silently. A library with at
+# least one clean master resolves to its clean masters only.
 SOURCE_MASTER_RETIRED = "source_master_retired"
+# Same, when no master is retired but every remaining one is held
+# (source_dna_registry.HELD_MASTER_SHAS: paused until the owner decides).
+SOURCE_MASTER_HELD = "source_master_held"
 # Retired 2026-09-30 (replaced by SOURCE_WINDOWS_EXHAUSTED, which is reached
 # only after every sub-second start is cut too). The name stays importable for
 # tests/test_capability_job_snapshot_base_import.py, which loads a historical
@@ -342,14 +347,33 @@ def resolve_source_recipe(
             )
         except ShipStreamSourceError:
             return None
-    if any(master.sha256 in RETIRED_MASTER_SHAS for master in library.masters):
+    # Retired and held masters are skipped, never cut; the page keeps cutting
+    # from its library's other masters. Only a library with no clean master
+    # left refuses, with a named reason. The library id and hash stay those of
+    # the published library, so pinned publications keep resolving.
+    clean_masters = tuple(
+        master for master in library.masters
+        if master.sha256 not in RETIRED_MASTER_SHAS and master.sha256 not in HELD_MASTER_SHAS
+    )
+    if not clean_masters:
+        reason = (
+            SOURCE_MASTER_RETIRED
+            if any(master.sha256 in RETIRED_MASTER_SHAS for master in library.masters)
+            else SOURCE_MASTER_HELD
+        )
         if refusal_reasons is not None:
-            refusal_reasons.append(SOURCE_MASTER_RETIRED)
+            refusal_reasons.append(reason)
         log.warning(
-            "%s library=%s page=%s format=%s: a publication named a library that still holds a retired master",
-            SOURCE_MASTER_RETIRED, library.library_id, library.page_id, library.format_slug,
+            "%s library=%s page=%s format=%s: every master of the publication's library is retired or held",
+            reason, library.library_id, library.page_id, library.format_slug,
         )
         return None
+    if len(clean_masters) != len(library.masters):
+        log.info(
+            "source_master_skipped library=%s page=%s format=%s skipped=%d kept=%d: retired or held masters are not cut",
+            library.library_id, library.page_id, library.format_slug,
+            len(library.masters) - len(clean_masters), len(clean_masters),
+        )
     try:
         contracts, _ = load_format_contracts()
     except (OSError, ValueError, json.JSONDecodeError):
@@ -410,7 +434,7 @@ def resolve_source_recipe(
         executor_version=profile.executor_version,
         source_library_id=library.library_id,
         source_library_hash=library.sha256,
-        masters=library.masters,
+        masters=clean_masters,
         cut_duration_ms=cut_duration_ms,
         minimum_source_start_ms=minimum_source_start_ms,
         output_width=executor["output"]["width"],
@@ -667,7 +691,13 @@ def _merged_reservations(
     master: MasterSource, identity: str | None,
     exclusions: list[tuple[str, str | None, int, int]] | None,
 ) -> list[tuple[int, int]]:
-    """Other pages' reservations of this master on its library timeline, merged."""
+    """Every reserved window the Worker sends for this master, merged, on its library timeline.
+
+    The Worker's list (constraints.sourceWindowExclusions) holds other pages'
+    cuts and this page's own vault-pool clips (cut outside the Lab, so this
+    job store never saw them). A window applies when its identity matches and
+    it names this master or no master; it carries no page, so none is filtered.
+    """
     merged: list[list[int]] = []
     for begin, end in sorted(
         (start - master.source_offset_ms, end - master.source_offset_ms)
@@ -1217,8 +1247,9 @@ def plan_source_cuts(
     they were cut at). No window within MIN_START_GAP_MS of one of those (same
     length) is ever planned: a cut never renders the same bytes twice.
     ``history`` maps ``sha:start:duration`` to when it was cut (CutUse); a
-    window without one counts as the oldest. Windows overlapping another
-    page's reservation (``exclusions``) are never candidates.
+    window without one counts as the oldest. Windows overlapping a reserved
+    window the Worker sent (``exclusions``: other pages' cuts and this page's
+    own vault-pool clips) are never candidates.
 
     The plan is empty or short only when no further never-cut window fits:
     explain_empty_source_plan names why an empty plan is empty
@@ -1265,6 +1296,10 @@ def plan_source_cuts(
             )
         ):
             raise ValueError("scrambler plan must carry one positive span per cut")
+    recipe = _without_blocked_masters(recipe)
+    if not recipe.masters:
+        return []
+    if scrambler is not None:
         return _plan_source_cuts_scrambled(
             recipe, quantity, served_slots, exclusions,
             seed=seed, history=history, scrambler=scrambler,
@@ -1281,6 +1316,25 @@ def plan_source_cuts(
         recipe, chosen, page_id=shadow_page_id, job_id=shadow_job_id,
     )
     return chosen
+
+
+def _without_blocked_masters(recipe: SourceRecipe) -> SourceRecipe:
+    """The recipe without retired or held masters: a planner never cuts one.
+
+    resolve_source_recipe and the page library already leave them out; this
+    is the planner's own guard, so no recipe built any other way can cut one.
+    """
+    kept = tuple(
+        master for master in recipe.masters
+        if master.sha256 not in RETIRED_MASTER_SHAS and master.sha256 not in HELD_MASTER_SHAS
+    )
+    if len(kept) == len(recipe.masters):
+        return recipe
+    log.warning(
+        "source_master_skipped library=%s: the planner dropped %d retired or held master(s)",
+        recipe.source_library_id, len(recipe.masters) - len(kept),
+    )
+    return replace(recipe, masters=kept)
 
 
 def _plan_source_cuts_base(
@@ -1435,10 +1489,10 @@ def _plan_source_cuts_base(
         # Whole-second starts first; a finer start only once every window at
         # the coarser level is cut. A coarser window that is uncut but does
         # not fit beside this plan's other cuts ends the plan; the next plan
-        # cuts it. The one exception: a window repeating the master's last
-        # length is taken only when no finer level offers another length,
-        # and only as a plan's first cut (unless the recipe has one legal
-        # length: then no window counts as a repeat).
+        # cuts it. A window repeating the master's last length is taken only
+        # when no usable start level offers another length (unless the recipe
+        # has one legal length: then no window counts as a repeat). Repeating
+        # length never relaxes the separate unused-interval check.
         # The flag says the pool still holds a fresh window that only this
         # plan's own cuts block: the pool is not out of footage.
         pick = fallback = None
@@ -1452,7 +1506,7 @@ def _plan_source_cuts_base(
             if candidate is None and has_uncut(level):
                 blocked = True
                 break
-        return pick or (fallback if not chosen else None), blocked
+        return pick or (fallback if not blocked else None), blocked
 
     chosen: list[SourceCut] = []
     for _ in range(quantity):
@@ -1846,7 +1900,16 @@ def explain_empty_source_plan(
     length window of every master is already cut; the page needs new footage.
     SOURCE_WINDOWS_RESERVED_ELSEWHERE: never-cut windows remain, but other
     pages' reservations cover all of them.
+    SOURCE_MASTER_RETIRED / SOURCE_MASTER_HELD: every master of the recipe is
+    retired or held, so the planner skipped them all.
     """
+    if recipe.masters and not _without_blocked_masters(recipe).masters:
+        return (
+            SOURCE_MASTER_RETIRED
+            if any(master.sha256 in RETIRED_MASTER_SHAS for master in recipe.masters)
+            else SOURCE_MASTER_HELD
+        )
+    recipe = _without_blocked_masters(recipe)
     durations = source_cut_durations(recipe)
     fits = any(
         _start_runs(master, _first_start_ms(recipe, master), duration_ms, [])

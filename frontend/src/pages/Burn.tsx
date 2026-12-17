@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FolderOpenIcon, FlameIcon } from '@phosphor-icons/react';
-import { apiUrl, staticUrl, fetchApiResponse } from '../lib/api';
+import { staticUrl, fetchApiResponse, downloadApiFile } from '../lib/api';
 import { EmptyState, LazyVideo, ProgressBar } from '../components';
 import { useWorkflowStore } from '../stores/workflowStore';
 import { captureTextOverlay as captureTextOverlayShared, fontFamilyName } from '../lib/textOverlay';
@@ -29,6 +29,9 @@ import { Textarea } from '@/components/ui/textarea';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 
+
+const NO_BATCHES: BurnBatch[] = [];
+const NO_PAIRS: BurnPairState[] = [];
 const DEFAULT_LINE_HEIGHT = 1.08;
 const DEFAULT_STROKE_WIDTH = 4;
 const SNAP_THRESHOLD = 3;
@@ -547,9 +550,13 @@ export function BurnPage() {
   const [batchLabel, setBatchLabel] = useState('');
   const [showExportBar, setShowExportBar] = useState(false);
   const [exportCount, setExportCount] = useState(0);
+  // The project the retained export bar belongs to. It is cleared when the
+  // workspace switches project so an old batch's download action can never
+  // run under the new project; a completion from a project the operator has
+  // left sets it for that project only, so it never shows under another.
+  const [exportProject, setExportProject] = useState<string | null>(null);
   const [renamingBatchId, setRenamingBatchId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
-
   const wrapRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const gridRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
@@ -643,18 +650,78 @@ export function BurnPage() {
     setPairs((prev) => prev.map((p) => p.styleOverridden ? p : ({ ...p, colorCorrection: getColorCorrectionOrNull(cc) })));
   }, []);
 
+  // Each load is tagged with the project it was issued for and a monotonically
+  // increasing generation. A project switch re-runs loadData; when an older
+  // request settles late (success or failure) it must not publish its data,
+  // clear the newer project's workspace, or flip loading/error state. Full
+  // workspace loads and batch-only refreshes keep separate generations, so a
+  // batch rename landing mid-refresh cannot cancel the refresh or its loading
+  // cleanup.
+  const loadGenRef = useRef(0);
+  const batchGenRef = useRef(0);
+
+  /** The project the workspace shows right now, read at call time. */
+  const currentProject = () => useWorkflowStore.getState().activeProjectName;
+
+  // Each of these lists keeps the project it was loaded for. A project switch
+  // drops it at once, so one project's rows never show under another, and a
+  // request issued for a project the operator has left neither publishes nor
+  // clears the current one.
+  const [batchesProject, setBatchesProject] = useState<string | null>(null);
+  // The same owner as a ref: a load or refresh still in flight reads the
+  // current owner, not the one captured when its callback was created.
+  const batchesProjectRef = useRef<string | null>(null);
+  const setBatchesOwner = useCallback((owner: string | null) => {
+    batchesProjectRef.current = owner; setBatchesProject(owner);
+  }, []);
+  const [pairsProject, setPairsProject] = useState<string | null>(null);
+  // A finished burn keeps its results with the project and batch they came
+  // from. A project switch invalidates the editable previews those clips were
+  // aligned from (pairsProject), but the results stay readable when the
+  // operator returns, without offering Burn All on them again.
+  const [burnResults, setBurnResults] = useState<{ project: string; batchId: string; okCount: number; pairs: BurnPairState[] } | null>(null);
+  const shownBatches = batchesProject === projectName ? batches : NO_BATCHES;
+  // Aligned previews carry paths relative to their project's videos folder;
+  // they are only usable while the workspace shows that same project.
+  const usablePairs = pairsProject === projectName ? pairs : NO_PAIRS;
+
+  useEffect(() => {
+    // The owning project of the rendered lists changed: nothing retained
+    // belongs to the workspace being shown now. The export bar and its
+    // counter belong to the old project's batch, and a retained rename
+    // editor would rename that project's batch under the new project.
+    setBatchesOwner(null); setPairsProject(null);
+    setRenamingBatchId(null);
+    setExportProject(null);
+  }, [activeProjectName, setBatchesOwner]);
+
   const loadBatches = useCallback(async () => {
     if (!projectName) { setBatches([]); return; }
+    // A batch refresh belongs to the project it was issued for: once the
+    // operator has switched away it neither publishes nor clears.
+    if (currentProject() !== projectName) return;
+    const gen = ++batchGenRef.current;
     try {
       const r = await fetchApiResponse(`/api/burn/batches?project=${encodeURIComponent(projectName)}`);
       if (!r.ok) throw new Error('Failed');
       const d = (await r.json()) as BatchesResponse;
-      setBatches(d.batches ?? []);
-    } catch { setBatches([]); }
-  }, [projectName]);
+      if (gen !== batchGenRef.current || currentProject() !== projectName) return;
+      setBatches(d.batches ?? []); setBatchesOwner(projectName);
+    } catch {
+      // A failed batch-only refresh never clears the list. A project that
+      // already shows its own keeps it; one that shows none (the operator
+      // switched away and back) keeps whatever fallback the full reload
+      // published while this refresh was in flight.
+    }
+  }, [projectName, setBatchesOwner]);
 
   const loadData = useCallback(async () => {
     if (!activeProjectName) return;
+    // A reload captured under a project the operator has since left (for
+    // example a folder rename's refresh) must not supersede the current one.
+    if (currentProject() !== activeProjectName) return;
+    const gen = ++loadGenRef.current;
+    const bGen = batchGenRef.current;
     setIsLoading(true);
     setError(null);
     try {
@@ -670,7 +737,19 @@ export function BurnPage() {
       const nf = ((await fR.json()) as FontsResponse).fonts ?? [];
       const nb = ((await bR.json()) as BatchesResponse).batches ?? [];
 
-      setVideos(nv); setCaptionSources(ns); setAvailableFonts(nf); setBatches(nb);
+      // A newer load (project switch or refresh) superseded this one: discard.
+      if (gen !== loadGenRef.current) return;
+
+      setVideos(nv); setCaptionSources(ns); setAvailableFonts(nf);
+      // No batch-only refresh was issued since this load started: publish and
+      // supersede any older one.
+      if (bGen === batchGenRef.current) { setBatches(nb); setBatchesOwner(activeProjectName); ++batchGenRef.current; }
+      // A batch-only refresh (a rename) was issued while this load was in
+      // flight and owns the list. When the project shows none of its own yet
+      // (the operator switched away and back), keep this read as the
+      // fallback: the refresh replaces it when it lands, and a failed refresh
+      // leaves a real list instead of a false "No batches yet".
+      else if (batchesProjectRef.current !== activeProjectName) { setBatches(nb); setBatchesOwner(activeProjectName); }
 
       if (nf.length > 0) {
         setSelectedFontFile((c) => {
@@ -700,11 +779,17 @@ export function BurnPage() {
         return '__paste';
       });
     } catch (e) {
+      // A superseded load failing must not erase the newer project's data.
+      if (gen !== loadGenRef.current) return;
       const msg = e instanceof Error ? e.message : 'Failed to load burn data';
       setError(msg); addNotification('error', msg);
-      setVideos([]); setCaptionSources([]); setAvailableFonts([]); setBatches([]);
-    } finally { setIsLoading(false); }
-  }, [activeProjectName, addNotification, burnSelection.captionSource, burnSelection.videoPaths]);
+      setVideos([]); setCaptionSources([]); setAvailableFonts([]); setBatches([]); setBatchesOwner(null);
+    } finally {
+      // Only the current load owns the loading flag; a stale one must not
+      // clear it while the newer project is still in flight.
+      if (gen === loadGenRef.current) setIsLoading(false);
+    }
+  }, [activeProjectName, addNotification, burnSelection.captionSource, burnSelection.videoPaths, setBatchesOwner]);
 
   const selectCard = useCallback((i: number) => { setInlineEditIndex(null); setSelectedIndex((p) => p === i ? -1 : i); }, []);
   const handleInlineEdit = useCallback((i: number) => { if (i < 0) setInlineEditIndex(null); else { setInlineEditIndex(i); setSelectedIndex(i); } }, []);
@@ -794,15 +879,20 @@ export function BurnPage() {
       colorCorrection: cc, result: null,
     }));
     wrapRefs.current = {};
-    setPairs(np); setSelectedIndex(-1); setInlineEditIndex(null);
+    setPairs(np); setPairsProject(projectName); setSelectedIndex(-1); setInlineEditIndex(null);
+    // A new alignment supersedes every earlier burn result, in this project
+    // or another: the export bar and its batch download belong to the batch
+    // that preview produced, not to this new one.
+    setBurnResults(null);
     setShowExportBar(false); setExportCount(0); setBurnBatchId(null);
+    setExportProject(null);
     setProgressVisible(false); setProgressLabel(''); setProgressValue(0);
     if (burnSelection.videoPaths.length > 0 || burnSelection.captionSource) {
       consumeBurnSelection();
       setCarryoverHint(null);
     }
     requestAnimationFrame(() => refreshPairScales());
-  }, [burnSelection.captionSource, burnSelection.videoPaths, colorCorrection, consumeBurnSelection, defaultFontSize, defaultMaxWidth, fontColor, multiSelectedVideos, quickPosition, randomizeCaptions, refreshPairScales, selectedCaptionItems, selectedFontFile, strokeColor]);
+  }, [burnSelection.captionSource, burnSelection.videoPaths, colorCorrection, consumeBurnSelection, defaultFontSize, defaultMaxWidth, fontColor, multiSelectedVideos, projectName, quickPosition, randomizeCaptions, refreshPairScales, selectedCaptionItems, selectedFontFile, strokeColor]);
 
   const handleQuickPosition = useCallback((pos: QuickPosition) => {
     setQuickPosition(pos);
@@ -953,7 +1043,9 @@ export function BurnPage() {
   }, [projectName]);
 
   const handleBurnAll = useCallback(async () => {
-    if (burning || pairs.length === 0 || !projectName) return;
+    // Previews aligned under another project's paths are never submitted.
+    if (burning || usablePairs.length === 0 || !projectName) return;
+    const pairs = usablePairs;
     setBurning(true); setError(null); setProgressVisible(true); setProgressValue(0);
     setProgressLabel(`Rendering ${pairs.length} text overlays...`);
     const batchId = makeBatchId(projectName, batchLabel || undefined); setBurnBatchId(batchId);
@@ -965,33 +1057,38 @@ export function BurnPage() {
       // Phase 2: Submit all burn requests (server returns immediately, processes in background)
       // Send in chunks of 8 to avoid overwhelming the browser connection pool
       const SUBMIT_CHUNK = 8;
-      const submitErrors: string[] = [];
+      const submitErrors = new Map<number, string>();
       for (let start = 0; start < pairs.length; start += SUBMIT_CHUNK) {
         const chunk = pairs.slice(start, start + SUBMIT_CHUNK).map((p, ci) => {
           const i = start + ci;
           return submitBurnItem(p, i, batchId, overlays[i]).catch((err: unknown) => {
-            submitErrors.push(`#${i}: ${err instanceof Error ? err.message : String(err)}`);
+            submitErrors.set(i, err instanceof Error ? err.message : String(err));
           });
         });
         await Promise.all(chunk);
       }
 
-      if (submitErrors.length === pairs.length) {
+      const submitErrorList = Array.from(submitErrors.entries()).map(([i, m]) => `#${i}: ${m}`);
+      if (submitErrors.size === pairs.length) {
         // All submissions failed — no point polling
-        setError(`All ${pairs.length} submissions failed: ${submitErrors.slice(0, 3).join(' | ')}`);
+        setError(`All ${pairs.length} submissions failed: ${submitErrorList.slice(0, 3).join(' | ')}`);
         addNotification('error', `All burns failed to submit`);
         return;
       }
-      if (submitErrors.length > 0) {
-        console.warn(`[burn] ${submitErrors.length} submit errors:`, submitErrors);
+      if (submitErrors.size > 0) {
+        console.warn(`[burn] ${submitErrors.size} submit errors:`, submitErrorList);
       }
 
-      setProgressValue(20); setProgressLabel(`Burning 0/${pairs.length}...`);
+      // A failed submission never registers a server-side item, so it can never finish.
+      const expected = pairs.length - submitErrors.size;
+      setProgressValue(20); setProgressLabel(`Burning 0/${expected}...`);
 
       // Phase 3: Poll batch-status until all items are done/error
       const pollInterval = 2000; // 2 seconds
       const maxPolls = 600; // 20 minutes max
+      const maxBadPolls = 10; // consecutive non-OK, failed or empty status responses
       let polls = 0;
+      let badPolls = 0;
       let finalResults: Record<string, { index: number; ok: boolean; file?: string; error?: string; status: string }> = {};
 
       while (polls < maxPolls) {
@@ -999,23 +1096,36 @@ export function BurnPage() {
         polls++;
         try {
           const statusRes = await fetchApiResponse(`/api/burn/batch-status/${encodeURIComponent(batchId)}`);
-          if (!statusRes.ok) continue;
+          if (!statusRes.ok) {
+            if (++badPolls >= maxBadPolls) break;
+            continue;
+          }
           const status = await statusRes.json();
-          finalResults = status.items || {};
+          const items = status.items || {};
+          if (Object.keys(items).length === 0) {
+            // Empty batch (e.g. server restarted and lost its in-memory jobs)
+            if (++badPolls >= maxBadPolls) break;
+            continue;
+          }
+          badPolls = 0;
+          finalResults = items;
           const doneCount = status.done || 0;
           const okCount = status.ok || 0;
-          setProgressValue(20 + Math.round((doneCount / pairs.length) * 80));
-          setProgressLabel(`Burned ${doneCount}/${pairs.length} (${okCount} OK)...`);
+          setProgressValue(20 + Math.round((Math.min(doneCount, expected) / expected) * 80));
+          setProgressLabel(`Burned ${doneCount}/${expected} (${okCount} OK)...`);
 
-          if (doneCount >= pairs.length) break;
+          if (doneCount >= expected) break;
         } catch {
-          // Poll failed, retry
+          // Poll failed, retry a bounded number of times
+          if (++badPolls >= maxBadPolls) break;
         }
       }
 
       // Phase 4: Collect results
       const results: BurnResponse[] = pairs.map((_, i) => {
         const item = finalResults[String(i)];
+        const submitError = submitErrors.get(i);
+        if (submitError !== undefined) return { index: i, ok: false, error: submitError };
         if (!item) return { index: i, ok: false, error: 'No status returned' };
         return { index: item.index ?? i, ok: !!item.ok, file: item.file, error: item.error };
       });
@@ -1024,10 +1134,16 @@ export function BurnPage() {
       const failCount = results.filter((r) => !r.ok).length;
       const errMsgs = results.filter((r) => !r.ok && r.error).map((r) => r.error!).slice(0, 3);
 
-      setPairs(pairs.map((p, i) => {
+      const completed = pairs.map((p, i) => {
         const r = results[i];
         return r?.ok && r.file ? { ...p, result: r, burnedFile: r.file } : { ...p, result: r };
-      }));
+      });
+      setPairs(completed);
+      // The results outlive the previews they came from: a project switch
+      // while the batch polled cleared pairsProject, so an operator who came
+      // back would otherwise see "No Pairs Yet" beside "Done! 1/2 burned.".
+      setBurnResults({ project: projectName, batchId, okCount, pairs: completed });
+      setExportProject(projectName);
       setExportCount(okCount); setProgressValue(100);
       setProgressLabel(`Done! ${okCount}/${pairs.length} burned.`);
 
@@ -1048,10 +1164,15 @@ export function BurnPage() {
       setError(`OUTER CATCH: ${msg}`);
       addNotification('error', `Burn crashed: ${msg}`);
     } finally { setBurning(false); }
-  }, [addNotification, batchLabel, submitBurnItem, burning, loadBatches, pairs, projectName]);
+  }, [addNotification, batchLabel, submitBurnItem, burning, loadBatches, usablePairs, projectName]);
 
   const handleRenameBatch = useCallback(async (batchId: string, label: string) => {
     if (!projectName || !label.trim()) return;
+    // The editor opens on a batch of the workspace's own project. If it is no
+    // longer in the shown list (a refresh replaced the list, or the workspace
+    // switched project and shows nothing yet) the PATCH must not run: it would
+    // rename a batch under the wrong project.
+    if (!shownBatches.some((b) => b.id === batchId)) { setRenamingBatchId(null); return; }
     try {
       const r = await fetchApiResponse(`/api/burn/batches/${encodeURIComponent(batchId)}/rename?project=${encodeURIComponent(projectName)}`, {
         method: 'PATCH',
@@ -1062,9 +1183,10 @@ export function BurnPage() {
       setRenamingBatchId(null);
       await loadBatches();
     } catch (e) {
+      setRenamingBatchId(null);
       addNotification('error', e instanceof Error ? e.message : 'Rename failed');
     }
-  }, [projectName, loadBatches, addNotification]);
+  }, [projectName, loadBatches, addNotification, shownBatches]);
 
   const handleRenameSourceFolder = useCallback(async (oldFolder: string, newName: string) => {
     const trimmed = newName.trim();
@@ -1091,6 +1213,15 @@ export function BurnPage() {
       const data = await r.json() as { ok: boolean; old_folder: string; new_folder: string };
       const newFolder = data.new_folder;
 
+      setRenamingFolder(null);
+      setRenameFolderValue('');
+      addNotification('success', `Renamed to "${trimmed}"`);
+      // The operator switched projects while the rename was in flight. The
+      // previews aligned under the old folder name point at files that have
+      // moved; the project switch already invalidated them, so the operator
+      // aligns again on return rather than submit paths the backend will 404.
+      if (currentProject() !== projectName) return;
+
       // 1. Optimistically update selection so reload doesn't drop it
       setSelectedFolders((prev) => prev.map((f) => f === oldFolder ? newFolder : f));
 
@@ -1108,9 +1239,6 @@ export function BurnPage() {
         return { ...p, videoPath: `${newPrefix}${rest}` };
       }));
 
-      setRenamingFolder(null);
-      setRenameFolderValue('');
-      addNotification('success', `Renamed to "${trimmed}"`);
       await loadData();
     } catch (e) {
       addNotification('error', e instanceof Error ? e.message : 'Rename failed');
@@ -1118,14 +1246,22 @@ export function BurnPage() {
     }
   }, [projectName, loadData, addNotification]);
 
-  const downloadBatchZip = useCallback((bId: string) => {
+  const downloadBatchZip = useCallback(async (bId: string) => {
     if (!projectName) return;
-    const a = document.createElement('a');
-    a.href = apiUrl(`/api/burn/zip/${encodeURIComponent(bId)}?project=${encodeURIComponent(projectName)}`);
-    a.download = `burned_${bId}.zip`; a.click();
-  }, [projectName]);
+    try {
+      await downloadApiFile(
+        `/api/burn/zip/${encodeURIComponent(bId)}?project=${encodeURIComponent(projectName)}`,
+        `burned_${bId}.zip`,
+      );
+    } catch (e) {
+      addNotification('error', e instanceof Error ? e.message : 'Failed to download ZIP');
+    }
+  }, [projectName, addNotification]);
 
-  const hasPairs = pairs.length > 0;
+  const hasPairs = usablePairs.length > 0;
+  // Finished results show only while this project shows none of its own
+  // previews: they are read-only evidence, never a submission source.
+  const shownBurnResults = !hasPairs && burnResults?.project === projectName ? burnResults : null;
 
   if (!activeProjectName) {
     return (
@@ -1549,11 +1685,11 @@ export function BurnPage() {
         <Separator className="my-3" />
         <span className="mb-2 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Past Batches</span>
         <ScrollArea className="mb-4 max-h-40 flex-shrink-0">
-          {batches.length === 0 ? (
+          {shownBatches.length === 0 ? (
             <div className="text-xs text-muted-foreground italic">No batches yet</div>
           ) : (
             <div className="space-y-1.5 pr-1">
-              {batches.map((b) => (
+              {shownBatches.map((b) => (
                 <Card key={b.id} className="py-0">
                   <CardContent className="space-y-1 py-2">
                     <div className="flex items-center justify-between">
@@ -1576,7 +1712,7 @@ export function BurnPage() {
                           <strong className="text-foreground">{b.label || b.id}</strong> · {b.count} clips
                         </button>
                       )}
-                      <Button size="xs" onClick={() => downloadBatchZip(b.id)}>ZIP</Button>
+                      <Button size="xs" onClick={() => void downloadBatchZip(b.id)}>ZIP</Button>
                     </div>
                     <div className="flex items-center gap-1">
                       <span className="text-[10px] text-muted-foreground">{formatBatchTime(b.created)}</span>
@@ -1624,9 +1760,9 @@ export function BurnPage() {
           </>
         ) : null}
 
-        {burnBatchId && exportCount > 0 ? (
+        {exportProject === projectName && showExportBar && burnBatchId && exportCount > 0 ? (
           <div className="mt-3 flex flex-col gap-2">
-            <Button variant="outline" onClick={() => downloadBatchZip(burnBatchId)} className="w-full">
+            <Button variant="outline" onClick={() => void downloadBatchZip(burnBatchId)} className="w-full">
               Download All Burned
             </Button>
           </div>
@@ -1665,9 +1801,35 @@ export function BurnPage() {
           </Card>
         ) : null}
         {!hasPairs ? (
-          <div className="flex h-[60vh] items-center justify-center">
-            <EmptyState icon={<FlameIcon size={48} weight="duotone" />} title="No Pairs Yet" description="Pick a video folder and caption source, then hit Align & Preview." />
-          </div>
+          shownBurnResults ? (
+            <Card>
+              <CardContent className="space-y-3 py-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-bold text-foreground">{`Last burn: ${shownBurnResults.okCount}/${shownBurnResults.pairs.length} burned`}</span>
+                  <Badge variant="secondary">{shownBurnResults.batchId}</Badge>
+                </div>
+                <div className="space-y-1.5">
+                  {shownBurnResults.pairs.map((p, i) => (
+                    <div key={`${p.videoPath}-${i}`} className="flex items-center justify-between gap-3 text-xs">
+                      <span className="truncate text-foreground">{p.name}</span>
+                      {p.result?.ok ? (
+                        <Badge variant="success">Burned</Badge>
+                      ) : (
+                        <Badge variant="error" title={p.result?.error || ''} className="max-w-[16rem] truncate">{p.result?.error || 'Failed'}</Badge>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  This batch finished after a project switch, which cleared the previews it was aligned from. Align again to burn more.
+                </p>
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="flex h-[60vh] items-center justify-center">
+              <EmptyState icon={<FlameIcon size={48} weight="duotone" />} title="No Pairs Yet" description="Pick a video folder and caption source, then hit Align & Preview." />
+            </div>
+          )
         ) : (
           <div className="flex flex-col gap-4">
             <div className="flex items-center justify-between">
@@ -1701,12 +1863,12 @@ export function BurnPage() {
               </CardContent>
             </Card>
 
-            {showExportBar && burnBatchId ? (
+            {exportProject === projectName && showExportBar && burnBatchId ? (
               <Card>
                 <CardContent className="flex items-center justify-between py-3">
                   <span className="text-sm text-muted-foreground">{exportCount} burned</span>
                   <div className="flex items-center gap-2">
-                    <Button size="sm" variant="outline" onClick={() => downloadBatchZip(burnBatchId)}>Download</Button>
+                    <Button size="sm" variant="outline" onClick={() => void downloadBatchZip(burnBatchId)}>Download</Button>
                   </div>
                 </CardContent>
               </Card>

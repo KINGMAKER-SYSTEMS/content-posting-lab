@@ -13,8 +13,10 @@ from tests import qa_gate_clips as clips
 
 
 @pytest.fixture(autouse=True)
-def _ffmpeg():
-    clips.require_ffmpeg()
+def _ffmpeg(request):
+    # Tests marked ``no_ffmpeg`` are pure (stub probe/scan, no subprocess).
+    if request.node.get_closest_marker("no_ffmpeg") is None:
+        clips.require_ffmpeg()
 
 
 VIDEO_6S = qa_gate.QaPolicy(expected_frames=180)
@@ -421,3 +423,249 @@ def test_a_stream_duration_of_na_reads_the_format_duration(monkeypatch, tmp_path
     assert probe.duration_s == pytest.approx(9.416667) and probe.nb_frames is None
     assert qa_gate._first_duration("N/A", None, "x", "0", "-1", "2.5") == 2.5
     assert qa_gate._first_duration("N/A", "N/A") is None
+
+
+# ── pure unit tests: no ffmpeg (stub ClipProbe / ClipScan / frames) ──────────
+
+pure = pytest.mark.no_ffmpeg
+
+FPS, TOTAL = 30.0, 180
+HOLD_LIMIT = int(qa_gate.EDGE_HOLD_MAX_S * FPS)   # 12 frames at 30 fps
+
+
+def _verdict(*finding_codes, black_runs=(), tail_cuts=(), fps=FPS, frames=TOTAL, probe=True, scan=True):
+    stub_probe = qa_gate.ClipProbe(
+        width=1080, height=1920, video_codec="h264", pixel_format="yuv420p", sample_aspect_ratio="1:1",
+        fps=fps, nb_frames=frames, duration_s=(frames / fps if fps > 0 else 0.0), has_audio=False, rotation=0)
+    stub_scan = qa_gate.ClipScan(frames=frames, last_pts_s=0.0, cuts=(), black_runs=tuple(black_runs),
+                                 freeze_runs=())
+    return qa_gate.QaVerdict(
+        findings=tuple(qa_gate.QaFinding(code, "stub") for code in finding_codes),
+        probe=stub_probe if probe else None, scan=stub_scan if scan else None,
+        extra={"tail_cuts": tuple(tail_cuts)})
+
+
+def _cut(frame):
+    return (frame, frame / FPS, 20.0)
+
+
+POLICY = qa_gate.QaPolicy()
+
+
+@pure
+def test_edge_plan_hold_limit_is_twelve_frames_at_30fps():
+    assert HOLD_LIMIT == 12
+
+
+@pure
+def test_edge_plan_tail_cut_hold_at_limit_is_planned_and_one_over_is_refused():
+    at_limit = _verdict("qa_tail_cut", tail_cuts=[_cut(TOTAL - HOLD_LIMIT)])
+    assert qa_gate.edge_plan(at_limit, POLICY) == (0, TOTAL - HOLD_LIMIT, TOTAL)
+    over = _verdict("qa_tail_cut", tail_cuts=[_cut(TOTAL - HOLD_LIMIT - 1)])
+    assert qa_gate.edge_plan(over, POLICY) is None
+
+
+@pure
+def test_edge_plan_tail_cut_uses_the_earliest_cut():
+    verdict = _verdict("qa_tail_cut", tail_cuts=[_cut(175), _cut(172), _cut(177)])
+    assert qa_gate.edge_plan(verdict, POLICY) == (0, 172, TOTAL)
+
+
+@pure
+def test_edge_plan_tail_cut_needs_the_finding_code_and_a_cut():
+    assert qa_gate.edge_plan(_verdict(tail_cuts=[_cut(172)]), POLICY) is None
+    assert qa_gate.edge_plan(_verdict("qa_tail_cut"), POLICY) is None
+
+
+@pure
+def test_edge_plan_tail_cut_is_still_healed_when_policy_fade_is_set():
+    verdict = _verdict("qa_tail_cut", tail_cuts=[_cut(172)])
+    assert qa_gate.edge_plan(verdict, qa_gate.QaPolicy(fade=True)) == (0, 172, TOTAL)
+
+
+@pure
+def test_edge_plan_fade_ignores_black_runs():
+    verdict = _verdict("qa_black_run", black_runs=[(0.0, 0.2), (5.8, 6.0)])
+    assert qa_gate.edge_plan(verdict, qa_gate.QaPolicy(fade=True)) is None
+    assert qa_gate.edge_plan(verdict, POLICY) == (6, 174, TOTAL)
+
+
+@pure
+def test_edge_plan_head_only_black_run_holds_the_first_good_frame():
+    verdict = _verdict("qa_black_run", black_runs=[(0.0, 0.2)])
+    assert qa_gate.edge_plan(verdict, POLICY) == (6, TOTAL, TOTAL)
+
+
+@pure
+def test_edge_plan_tail_only_black_run_holds_the_last_good_frame():
+    verdict = _verdict("qa_black_run", black_runs=[(5.8, 6.0)])
+    assert qa_gate.edge_plan(verdict, POLICY) == (0, 174, TOTAL)
+
+
+@pure
+def test_edge_plan_head_black_run_hold_boundary():
+    at_limit = _verdict("qa_black_run", black_runs=[(0.0, 0.4)])
+    assert qa_gate.edge_plan(at_limit, POLICY) == (HOLD_LIMIT, TOTAL, TOTAL)
+    over = _verdict("qa_black_run", black_runs=[(0.0, (HOLD_LIMIT + 1) / FPS)])   # frame-aligned: exactly 13 held frames
+    assert qa_gate.edge_plan(over, POLICY) is None
+
+
+@pure
+def test_edge_plan_tail_black_run_hold_boundary():
+    at_limit = _verdict("qa_black_run", black_runs=[(5.6, 6.0)])
+    assert qa_gate.edge_plan(at_limit, POLICY) == (0, TOTAL - HOLD_LIMIT, TOTAL)
+    over = _verdict("qa_black_run", black_runs=[((TOTAL - HOLD_LIMIT - 1) / FPS, TOTAL / FPS)])   # frame-aligned: exactly 13 held frames
+    assert qa_gate.edge_plan(over, POLICY) is None
+
+
+@pure
+def test_edge_plan_the_longer_side_decides_the_hold_limit():
+    long_tail = _verdict("qa_black_run", black_runs=[(0.0, 0.1334), (5.5, 6.0)])
+    assert qa_gate.edge_plan(long_tail, POLICY) is None
+    long_head = _verdict("qa_black_run", black_runs=[(0.0, 0.5), (5.9, 6.0)])
+    assert qa_gate.edge_plan(long_head, POLICY) is None
+    both_short = _verdict("qa_black_run", black_runs=[(0.0, 0.2), (5.7, 6.0)])
+    assert qa_gate.edge_plan(both_short, POLICY) == (6, 171, TOTAL)
+
+
+@pure
+def test_edge_plan_black_run_in_the_middle_is_not_an_edge():
+    assert qa_gate.edge_plan(_verdict("qa_black_run", black_runs=[(2.0, 3.0)]), POLICY) is None
+
+
+@pure
+def test_edge_plan_black_run_needs_its_finding_code():
+    assert qa_gate.edge_plan(_verdict(black_runs=[(0.0, 0.2)]), POLICY) is None
+
+
+@pure
+def test_edge_plan_black_min_s_filters_short_runs():
+    runs = [(0.0, 0.2)]
+    strict = qa_gate.QaPolicy(black_min_s=0.2)     # a 0.2 s run is not longer than the minimum
+    assert qa_gate.edge_plan(_verdict("qa_black_run", black_runs=runs), strict) is None
+    default = qa_gate.QaPolicy(black_min_s=0.1)
+    assert qa_gate.edge_plan(_verdict("qa_black_run", black_runs=runs), default) == (6, TOTAL, TOTAL)
+    exactly = _verdict("qa_black_run", black_runs=[(5.9, 6.0)])   # exactly black_min_s long
+    assert qa_gate.edge_plan(exactly, default) is None
+
+
+@pure
+def test_edge_plan_tail_cut_and_head_black_run_combine():
+    verdict = _verdict("qa_tail_cut", "qa_black_run", tail_cuts=[_cut(172)], black_runs=[(0.0, 0.2)])
+    assert qa_gate.edge_plan(verdict, POLICY) == (6, 172, TOTAL)
+
+
+@pure
+def test_edge_plan_returns_none_when_no_frames_would_be_kept():
+    whole = _verdict("qa_black_run", black_runs=[(0.0, 6.0)])
+    assert qa_gate.edge_plan(whole, POLICY) is None
+    tiny = _verdict("qa_tail_cut", tail_cuts=[_cut(0)], frames=2)
+    assert qa_gate.edge_plan(tiny, POLICY) is None
+
+
+@pure
+def test_edge_plan_returns_none_without_probe_scan_fps_or_frames():
+    cut = dict(tail_cuts=[_cut(172)])
+    assert qa_gate.edge_plan(_verdict("qa_tail_cut", **cut), POLICY) == (0, 172, TOTAL)
+    assert qa_gate.edge_plan(_verdict("qa_tail_cut", probe=False, **cut), POLICY) is None
+    assert qa_gate.edge_plan(_verdict("qa_tail_cut", scan=False, **cut), POLICY) is None
+    assert qa_gate.edge_plan(_verdict("qa_tail_cut", fps=0.0, **cut), POLICY) is None
+    assert qa_gate.edge_plan(_verdict("qa_tail_cut", fps=-30.0, **cut), POLICY) is None
+    assert qa_gate.edge_plan(_verdict("qa_tail_cut", frames=1, tail_cuts=[_cut(0)]), POLICY) is None
+
+
+@pure
+def test_edge_plan_limit_scales_with_fps():
+    # 25 fps: int(0.4 * 25) = 10 frames.
+    at_limit = _verdict("qa_tail_cut", fps=25.0, frames=150, tail_cuts=[(140, 5.6, 20.0)])
+    assert qa_gate.edge_plan(at_limit, POLICY) == (0, 140, 150)
+    over = _verdict("qa_tail_cut", fps=25.0, frames=150, tail_cuts=[(139, 5.56, 20.0)])
+    assert qa_gate.edge_plan(over, POLICY) is None
+
+
+WINDOWS = ((5.0, 6.0), (8.0, 9.0))
+
+
+@pure
+def test_ending_fits_is_inclusive_at_both_window_edges():
+    for at in (5.0, 5.5, 6.0, 8.0, 9.0):
+        assert qa_gate.ending_fits(at, WINDOWS)
+
+
+@pure
+def test_ending_fits_refuses_just_outside_and_between_windows():
+    for at in (4.99, 6.01, 7.0, 9.01):
+        assert not qa_gate.ending_fits(at, WINDOWS)
+
+
+@pure
+def test_ending_fits_slack_widens_both_sides():
+    assert qa_gate.ending_fits(6.04, WINDOWS, slack_s=0.05)
+    assert qa_gate.ending_fits(4.96, WINDOWS, slack_s=0.05)
+    assert not qa_gate.ending_fits(6.06, WINDOWS, slack_s=0.05)
+    assert not qa_gate.ending_fits(4.94, WINDOWS, slack_s=0.05)
+    assert qa_gate.ending_fits(7.0, WINDOWS, slack_s=1.0)
+
+
+@pure
+def test_ending_fits_with_no_windows_is_false():
+    assert not qa_gate.ending_fits(5.5, ())
+    assert not qa_gate.ending_fits(5.5, (), slack_s=10.0)
+
+
+_W, _H = qa_gate._ORIENT_W, qa_gate._ORIENT_H
+# Left half bright, right half dark: brightness axis left-right, edges in columns.
+_SIDEWAYS = bytes((200 if x < _W // 2 else 0) for _ in range(_H) for x in range(_W))
+# Top half bright, bottom half dark: an upright scene.
+_UPRIGHT = bytes((200 if y < _H // 2 else 0) for y in range(_H) for _ in range(_W))
+
+
+def _fake_frames(monkeypatch, frames):
+    calls = []
+    queue = list(frames)
+
+    def fake(path, at_s):
+        calls.append(at_s)
+        return queue.pop(0)
+
+    monkeypatch.setattr(qa_gate, "_gray_frame", fake)
+    return calls
+
+
+@pure
+def test_scan_orientation_reports_sideways_when_all_three_frames_are(monkeypatch):
+    calls = _fake_frames(monkeypatch, [_SIDEWAYS] * 3)
+    result = qa_gate.scan_orientation("x.mp4", 10.0, POLICY)
+    assert result["sideways"] is True
+    assert calls == pytest.approx([1.0, 5.0, 9.0])
+    assert [frame["sideways"] for frame in result["frames"]] == [True, True, True]
+
+
+@pure
+def test_scan_orientation_upright_frames_are_not_sideways(monkeypatch):
+    _fake_frames(monkeypatch, [_UPRIGHT] * 3)
+    assert qa_gate.scan_orientation("x.mp4", 10.0, POLICY)["sideways"] is False
+
+
+@pure
+def test_scan_orientation_one_upright_frame_vetoes_sideways(monkeypatch):
+    _fake_frames(monkeypatch, [_SIDEWAYS, _UPRIGHT, _SIDEWAYS])
+    assert qa_gate.scan_orientation("x.mp4", 10.0, POLICY)["sideways"] is False
+
+
+@pure
+@pytest.mark.parametrize("missing", [0, 1, 2])
+def test_scan_orientation_one_unreadable_frame_is_never_sideways(monkeypatch, missing):
+    pixels = [_SIDEWAYS] * 3
+    pixels[missing] = None
+    _fake_frames(monkeypatch, pixels)
+    result = qa_gate.scan_orientation("x.mp4", 10.0, POLICY)
+    assert result["sideways"] is False
+    assert [bool(frame.get("unreadable")) for frame in result["frames"]] == [i == missing for i in range(3)]
+
+
+@pure
+def test_scan_orientation_all_unreadable_is_not_sideways(monkeypatch):
+    _fake_frames(monkeypatch, [None, None, None])
+    result = qa_gate.scan_orientation("x.mp4", 10.0, POLICY)
+    assert result["sideways"] is False and all(frame["unreadable"] for frame in result["frames"])

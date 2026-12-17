@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { RecreatePage } from './Recreate';
 import { useWorkflowStore } from '../stores/workflowStore';
 import type { WebSocketStatus } from '../hooks/useWebSocket';
@@ -196,5 +196,129 @@ describe('RecreatePage saved job integrity', () => {
       expect.objectContaining({ method: 'DELETE' }),
     ));
     expect(screen.getByRole('button', { name: /partial-/i })).toBeTruthy();
+  });
+
+  it.each(['my job', '100%'])('encodes a past job id %r on the delete path', async (jobId) => {
+    useWorkflowStore.setState({ activeProjectName: 'quick-test' });
+    global.fetch = vi.fn().mockImplementation((_url: string, options?: RequestInit) => {
+      if (options?.method === 'DELETE') {
+        return Promise.resolve({ ok: true });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ jobs: [{
+          job_id: jobId, status: 'complete',
+          first_original: 'data:image/png;base64,dGVzdA==',
+          last_original: 'data:image/png;base64,dGVzdA==',
+          first_clean: 'data:image/png;base64,dGVzdA==', last_clean: 'data:image/png;base64,dGVzdA==',
+        }] }),
+      });
+    });
+    render(<MemoryRouter><RecreatePage /></MemoryRouter>);
+    await screen.findByRole('button', { name: `${jobId.slice(0, 8)}...` });
+    fireEvent.click(screen.getByRole('button', { name: 'x' }));
+    await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(
+      `/api/recreate/jobs/${encodeURIComponent(jobId)}?project=quick-test`,
+      expect.objectContaining({ method: 'DELETE' }),
+    ));
+    expect(screen.queryByRole('button', { name: `${jobId.slice(0, 8)}...` })).toBeNull();
+  });
+
+  it('Send to Generate primes the prefill and navigates to /create', async () => {
+    useWorkflowStore.setState({ activeProjectName: 'quick-test', generatePrefill: null });
+    wsState.status = 'connected';
+    global.fetch = vi.fn().mockImplementation((url: string) => {
+      if (String(url).includes('/api/recreate/generate-prompt')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ prompt: 'A recreated prompt' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ jobs: [] }) });
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/create/recreate']}>
+        <Routes>
+          <Route path="/create" element={<div>create landing</div>} />
+          <Route path="/generate" element={<div>generate landing</div>} />
+          <Route path="/create/recreate" element={<RecreatePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.change(screen.getByPlaceholderText('https://www.tiktok.com/@user/video/...'), {
+      target: { value: 'https://www.tiktok.com/@artist/video/123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Extract & Clean/i }));
+    await waitFor(() => expect(latestOptions).toBeTruthy());
+
+    const frame = 'data:image/png;base64,dGVzdA==';
+    act(() => {
+      latestOptions?.onMessage?.({
+        data: JSON.stringify({ event: 'frames_ready', text: 'ok', first_frame: frame, last_frame: frame }),
+      } as MessageEvent);
+    });
+    act(() => {
+      latestOptions?.onMessage?.({
+        data: JSON.stringify({ event: 'complete', text: 'done', first_clean: frame, last_clean: frame }),
+      } as MessageEvent);
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: /Generate Prompt/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Send to Generate/i }));
+
+    expect(await screen.findByText('create landing')).toBeTruthy();
+    expect(screen.queryByText('generate landing')).toBeNull();
+    expect(useWorkflowStore.getState().generatePrefill?.provider).toBe('wan-i2v-fast');
+  });
+
+  it('keeps the edited prompt when Regenerate returns a 500', async () => {
+    useWorkflowStore.setState({ activeProjectName: 'quick-test' });
+    wsState.status = 'connected';
+    let promptCalls = 0;
+    global.fetch = vi.fn().mockImplementation((url: string) => {
+      if (String(url).includes('/api/recreate/generate-prompt')) {
+        promptCalls += 1;
+        if (promptCalls === 1) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ prompt: 'first prompt' }) });
+        }
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          text: () => Promise.resolve('{"detail":"boom"}'),
+        });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ jobs: [] }) });
+    });
+
+    render(<MemoryRouter><RecreatePage /></MemoryRouter>);
+
+    fireEvent.change(screen.getByPlaceholderText('https://www.tiktok.com/@user/video/...'), {
+      target: { value: 'https://www.tiktok.com/@artist/video/123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Extract & Clean/i }));
+    await waitFor(() => expect(latestOptions).toBeTruthy());
+
+    const frame = 'data:image/png;base64,dGVzdA==';
+    act(() => {
+      latestOptions?.onMessage?.({
+        data: JSON.stringify({ event: 'frames_ready', text: 'ok', first_frame: frame, last_frame: frame }),
+      } as MessageEvent);
+    });
+    act(() => {
+      latestOptions?.onMessage?.({
+        data: JSON.stringify({ event: 'complete', text: 'done', first_clean: frame, last_clean: frame }),
+      } as MessageEvent);
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: /Generate Prompt/i }));
+    const textarea = (await screen.findByPlaceholderText('Video generation prompt...')) as HTMLTextAreaElement;
+    await waitFor(() => expect(textarea.value).toBe('first prompt'));
+
+    fireEvent.change(textarea, { target: { value: 'edited prompt' } });
+    fireEvent.click(screen.getByRole('button', { name: /Regenerate/i }));
+
+    await waitFor(() => expect(promptCalls).toBe(2));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Regenerate/i })).toHaveProperty('disabled', false));
+    expect((screen.getByPlaceholderText('Video generation prompt...') as HTMLTextAreaElement).value).toBe('edited prompt');
+    expect(screen.queryByRole('button', { name: /Generate Prompt from Frames/i })).toBeNull();
   });
 });

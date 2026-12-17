@@ -15,10 +15,15 @@ never hit — sync_into_roster is stubbed.
 
 import pytest
 
+import project_manager
 import services.roster as roster
 import services.telegram as tg
 from services import json_store
 from routers import roster as roster_router
+
+
+DEDUP_TOKEN = "cp-test-token-not-a-secret"
+DEDUP_HEADERS = {"Authorization": f"Bearer {DEDUP_TOKEN}"}
 
 
 @pytest.fixture(autouse=True)
@@ -26,8 +31,10 @@ def isolate_service_files(monkeypatch, tmp_path):
     """Point the roster + telegram data files at a fresh tmp dir, fresh locks."""
     monkeypatch.setattr(roster, "ROSTER_PATH", tmp_path / "page_roster.json")
     monkeypatch.setattr(tg, "CONFIG_PATH", tmp_path / "telegram_config.json")
+    monkeypatch.setattr(project_manager, "PROJECTS_DIR", tmp_path / "projects")
     monkeypatch.setattr(json_store, "_LOCKS", {})
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.setenv("CONTROL_PLANE_TOKEN", DEDUP_TOKEN)
     yield
 
 
@@ -105,7 +112,7 @@ def test_dedup_prefers_project_and_leaves_legacy_telegram_data(sync_client):
     tg.save_config(cfg)
     before = tg.CONFIG_PATH.read_bytes()
 
-    response = sync_client.post("/api/roster/dedup")
+    response = sync_client.post("/api/roster/dedup", headers=DEDUP_HEADERS)
     assert response.status_code == 200
     assert response.json()["removed"] == 1
     assert {page["integration_id"] for page in roster.list_all_pages()} == {"project"}
@@ -115,7 +122,7 @@ def test_dedup_prefers_project_and_leaves_legacy_telegram_data(sync_client):
 def test_dedup_noop_when_no_duplicates(sync_client):
     _add_page("a", "Alpha")
     _add_page("b", "Beta")
-    r = sync_client.post("/api/roster/dedup")
+    r = sync_client.post("/api/roster/dedup", headers=DEDUP_HEADERS)
     body = r.json()
     assert body["removed"] == 0
     assert body["remaining"] == 2
@@ -233,8 +240,55 @@ def test_dedup_preserves_external_owner_and_never_merges_its_inventory(sync_clie
     tg.save_config(config)
     before_roster = roster.ROSTER_PATH.read_bytes()
     before_inventory = tg.CONFIG_PATH.read_bytes()
-    response = sync_client.post('/api/roster/dedup')
+    response = sync_client.post('/api/roster/dedup', headers=DEDUP_HEADERS)
     assert response.status_code == 200
     assert response.json()['removed'] == 0
     assert roster.ROSTER_PATH.read_bytes() == before_roster
     assert tg.CONFIG_PATH.read_bytes() == before_inventory
+
+
+# ── update_page project validation ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "bad_project",
+    ["../x", "!!!", "_post_render", "control_plane_generated"],
+)
+def test_update_page_rejects_invalid_project_name_with_400(sync_client, bad_project):
+    _add_page("acct1", "Alpha", project="existing")
+    before = roster.ROSTER_PATH.read_bytes()
+    r = sync_client.put("/api/roster/acct1", json={"project": bad_project})
+    assert r.status_code == 400
+    assert roster.ROSTER_PATH.read_bytes() == before
+
+
+def test_update_page_rejects_missing_project_with_404(sync_client):
+    _add_page("acct1", "Alpha", project="existing")
+    before = roster.ROSTER_PATH.read_bytes()
+    r = sync_client.put("/api/roster/acct1", json={"project": "does-not-exist"})
+    assert r.status_code == 404
+    assert roster.ROSTER_PATH.read_bytes() == before
+
+
+def test_update_page_sanitizes_existing_project_and_allows_unassign(sync_client):
+    (project_manager.PROJECTS_DIR / "my-project").mkdir(parents=True)
+    _add_page("acct1", "Alpha")
+
+    r = sync_client.put("/api/roster/acct1", json={"project": "My Project"})
+    assert r.status_code == 200
+    assert r.json()["page"]["project"] == "my-project"
+    assert roster.get_page("acct1")["project"] == "my-project"
+
+    # Omitting project preserves the current assignment.
+    r_drive = sync_client.put(
+        "/api/roster/acct1",
+        json={"drive_folder_url": "https://drive.google.com/drive/folders/abc123"},
+    )
+    assert r_drive.status_code == 200
+    assert roster.get_page("acct1")["project"] == "my-project"
+
+    # Explicit null unassigns the project.
+    r_clear = sync_client.put("/api/roster/acct1", json={"project": None})
+    assert r_clear.status_code == 200
+    assert r_clear.json()["page"]["project"] is None
+    assert roster.get_page("acct1")["project"] is None

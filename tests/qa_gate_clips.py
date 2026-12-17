@@ -126,7 +126,7 @@ def _scene_graph(width: int, height: int, seconds: float, fps: int = FPS, seed: 
         for frac in (0.55, 0.68, 0.8)
     )
     return (f"gradients=size={width}x{height}:rate={fps}:duration={seconds:.4f}"
-            f":c0=white:c1=0x303030:x0={width // 2}:y0=0:x1={width // 2}:y1={height - 1}:speed=0.0,"
+            f":c0=white:c1=0x303030:x0={width // 2}:y0=0:x1={width // 2}:y1={height - 1}:speed=0.00001,"
             f"{bands},noise=alls=6:allf=t:all_seed={1000 + seed}")
 
 

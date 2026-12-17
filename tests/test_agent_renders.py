@@ -6,6 +6,8 @@ import asyncio
 import base64
 import json
 import os
+import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -125,6 +127,421 @@ async def test_paid_engine_is_refused(client):
     assert line["engine"] == "wan-t2v"
     assert line["requester"] == "rt-ops"
     assert line["id"] is None
+
+
+async def _assert_refused(
+    client,
+    response: httpx.Response,
+    expected_detail: str,
+    *,
+    expected_engine: str | None = "local-wan-t2v",
+    expected_reason: str | None = "hq queue",
+    forbidden_in_log: tuple[str, ...] = (),
+) -> None:
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == expected_detail
+    lines = _log_lines()
+    assert len(lines) == 1
+    line = lines[0]
+    assert set(line) == {"ts", "requester", "engine", "reason", "id", "result"}
+    assert line["result"] == "bad_request"
+    assert line["requester"] == "rt-ops"
+    assert line["engine"] == expected_engine
+    assert line["reason"] == expected_reason
+    assert line["id"] is None
+    log_text = renders.log_path().read_text(encoding="utf-8")
+    assert TOKEN not in log_text
+    for secret in forbidden_in_log:
+        assert secret not in log_text
+    assert renders._jobs == {}
+    assert renders._active("rt-ops") == 0
+    assert renders._accepted_today("rt-ops") == 0
+    listed = await client.get("/api/agent/renders", headers=AUTH, params={"requester": "rt-ops"})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["jobs"] == []
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_detail", "expected_engine", "expected_reason"),
+    [
+        pytest.param([], "body must be a JSON object", None, None, id="body-list"),
+        pytest.param("not-an-object", "body must be a JSON object", None, None, id="body-str"),
+        pytest.param(_shot(bogus=1), "unknown field: bogus", "local-wan-t2v", "hq queue", id="unknown-field"),
+        pytest.param(
+            _shot(z_extra=1, a_extra=2),
+            "unknown field: a_extra",
+            "local-wan-t2v",
+            "hq queue",
+            id="unknown-field-sorted",
+        ),
+        pytest.param(
+            {"prompt": "a quiet harbor at dawn", "reason": "hq queue"},
+            "engine is required",
+            None,
+            "hq queue",
+            id="missing-engine",
+        ),
+        pytest.param(_shot(engine=""), "engine is required", None, "hq queue", id="empty-engine"),
+        pytest.param(_shot(engine="   "), "engine is required", None, "hq queue", id="blank-engine"),
+        pytest.param(_shot(engine=123), "engine is required", None, "hq queue", id="non-str-engine"),
+        pytest.param(
+            {"engine": "local-wan-t2v", "reason": "hq queue"},
+            "prompt is required",
+            "local-wan-t2v",
+            "hq queue",
+            id="missing-prompt",
+        ),
+        pytest.param(_shot(prompt=""), "prompt is required", "local-wan-t2v", "hq queue", id="empty-prompt"),
+        pytest.param(_shot(prompt="   "), "prompt is required", "local-wan-t2v", "hq queue", id="blank-prompt"),
+        pytest.param(_shot(prompt=123), "prompt is required", "local-wan-t2v", "hq queue", id="non-str-prompt"),
+        pytest.param(
+            {"engine": "local-wan-t2v", "prompt": "a quiet harbor at dawn"},
+            "reason is required",
+            "local-wan-t2v",
+            None,
+            id="missing-reason",
+        ),
+        pytest.param(_shot(reason=""), "reason is required", "local-wan-t2v", None, id="empty-reason"),
+        pytest.param(_shot(reason="   "), "reason is required", "local-wan-t2v", None, id="blank-reason"),
+        pytest.param(_shot(reason=123), "reason is required", "local-wan-t2v", None, id="non-str-reason"),
+        pytest.param(
+            _shot(prompt="p" * (renders._MAX_PROMPT + 1)),
+            "prompt is too long",
+            "local-wan-t2v",
+            "hq queue",
+            id="overlong-prompt",
+        ),
+        pytest.param(
+            _shot(reason="r" * (renders._MAX_REASON + 1)),
+            "reason is too long",
+            "local-wan-t2v",
+            "r" * renders._MAX_REASON,
+            id="overlong-reason",
+        ),
+        pytest.param(
+            _shot(name="n" * (renders._MAX_NAME + 1)),
+            "name must be a short string",
+            "local-wan-t2v",
+            "hq queue",
+            id="overlong-name",
+        ),
+        pytest.param(_shot(name=""), "name must be a short string", "local-wan-t2v", "hq queue", id="empty-name"),
+        pytest.param(_shot(name="   "), "name must be a short string", "local-wan-t2v", "hq queue", id="blank-name"),
+        pytest.param(_shot(name=42), "name must be a short string", "local-wan-t2v", "hq queue", id="non-str-name"),
+        pytest.param(
+            _shot(name="shot\n1"),
+            "name must be a short string",
+            "local-wan-t2v",
+            "hq queue",
+            id="name-newline",
+        ),
+        pytest.param(
+            _shot(name="shot\x001"),
+            "name must be a short string",
+            "local-wan-t2v",
+            "hq queue",
+            id="name-nul",
+        ),
+        pytest.param(
+            _shot(name="shot\t1"),
+            "name must be a short string",
+            "local-wan-t2v",
+            "hq queue",
+            id="name-tab",
+        ),
+        pytest.param(
+            _shot(params=["fast"]),
+            "params must be an object",
+            "local-wan-t2v",
+            "hq queue",
+            id="params-list",
+        ),
+        pytest.param(
+            _shot(params="fast"),
+            "params must be an object",
+            "local-wan-t2v",
+            "hq queue",
+            id="params-str",
+        ),
+        pytest.param(
+            _shot(params={"bogus": 1}),
+            "unknown param: bogus",
+            "local-wan-t2v",
+            "hq queue",
+            id="unknown-param",
+        ),
+        pytest.param(
+            _shot(params={"aspect_ratio": 16}),
+            "aspect_ratio must be a string",
+            "local-wan-t2v",
+            "hq queue",
+            id="aspect-ratio-int",
+        ),
+        pytest.param(
+            _shot(params={"aspect_ratio": ["16:9"]}),
+            "aspect_ratio must be a string",
+            "local-wan-t2v",
+            "hq queue",
+            id="aspect-ratio-list",
+        ),
+        pytest.param(
+            _shot(params={"resolution": 480}),
+            "resolution must be a string",
+            "local-wan-t2v",
+            "hq queue",
+            id="resolution-int",
+        ),
+        pytest.param(
+            _shot(params={"resolution": None}),
+            "resolution must be a string",
+            "local-wan-t2v",
+            "hq queue",
+            id="resolution-null",
+        ),
+        pytest.param(
+            _shot(params={"duration": True}),
+            "duration must be a whole number",
+            "local-wan-t2v",
+            "hq queue",
+            id="duration-true",
+        ),
+        pytest.param(
+            _shot(params={"duration": False}),
+            "duration must be a whole number",
+            "local-wan-t2v",
+            "hq queue",
+            id="duration-false",
+        ),
+        pytest.param(
+            _shot(params={"duration": 5.5}),
+            "duration must be a whole number",
+            "local-wan-t2v",
+            "hq queue",
+            id="duration-fractional",
+        ),
+        pytest.param(
+            _shot(params={"duration": "5"}),
+            "duration must be a whole number",
+            "local-wan-t2v",
+            "hq queue",
+            id="duration-string",
+        ),
+        pytest.param(
+            _shot(params={"duration": None}),
+            "duration must be a whole number",
+            "local-wan-t2v",
+            "hq queue",
+            id="duration-null",
+        ),
+    ],
+)
+async def test_shot_and_param_validation_refuses_bad_requests(
+    client, body, expected_detail, expected_engine, expected_reason,
+):
+    sentinel = "SENTINEL_SHOT_IMAGE_BYTES"
+    sentinel_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n" + sentinel.encode()).decode("ascii")
+    payload = (
+        {**body, "start_image": f"data:image/png;base64,{sentinel_b64}"}
+        if isinstance(body, dict)
+        else body
+    )
+    response = await client.post("/api/agent/renders", headers=AUTH, json=payload)
+    await _assert_refused(
+        client,
+        response,
+        expected_detail,
+        expected_engine=expected_engine,
+        expected_reason=expected_reason,
+        forbidden_in_log=(sentinel, sentinel_b64),
+    )
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_detail"),
+    [
+        ("non-string", "start_image must be an image data URI or an absolute file path"),
+        ("blank-string", "start_image must be an image data URI or an absolute file path"),
+        ("relative-path", "start_image path must be absolute"),
+        ("directory", "start_image path is not a file"),
+        ("missing-file", "start_image path is not a file"),
+        ("empty-file", "start_image is empty or too large"),
+        ("oversized-file", "start_image is empty or too large"),
+        ("text-renamed-png", "image must be png, jpeg or webp"),
+        ("riff-not-webp", "image must be png, jpeg or webp"),
+        ("non-image-data-uri", "start_image must be an image data URI or an absolute file path"),
+        ("data-uri-without-comma", "start_image must be an image data URI or an absolute file path"),
+        ("data-uri-over-limit", "start_image is too large"),
+        ("end-image-relative-path", "end_image path must be absolute"),
+        ("end-image-bad-bytes", "image must be png, jpeg or webp"),
+    ],
+)
+async def test_image_validation_refuses_bad_paths_bytes_and_data_uris(
+    client, tmp_path, monkeypatch, case, expected_detail,
+):
+    sentinel = "SENTINEL_BAD_IMAGE_BYTES"
+    sentinel_b64 = base64.b64encode(sentinel.encode()).decode("ascii")
+    field = "start_image"
+    value: object
+    if case == "non-string":
+        value = 123
+    elif case == "blank-string":
+        value = "   "
+    elif case == "relative-path":
+        value = "relative/start.png"
+    elif case == "directory":
+        value = str(tmp_path)
+    elif case == "missing-file":
+        value = str(tmp_path / "does-not-exist.png")
+    elif case == "empty-file":
+        empty = tmp_path / "empty.png"
+        empty.write_bytes(b"")
+        value = str(empty.resolve())
+    elif case == "oversized-file":
+        monkeypatch.setattr(renders, "_MAX_IMAGE_BYTES", 32)
+        huge = tmp_path / "huge.png"
+        huge.write_bytes(b"\x89PNG\r\n\x1a\n" + (sentinel.encode() * 3))
+        value = str(huge.resolve())
+    elif case == "text-renamed-png":
+        fake = tmp_path / "notes.png"
+        fake.write_bytes(f"plain text {sentinel}".encode())
+        value = str(fake.resolve())
+    elif case == "riff-not-webp":
+        fake = tmp_path / "clip.webp"
+        fake.write_bytes(b"RIFF\x20\x00\x00\x00AVI " + sentinel.encode())
+        value = str(fake.resolve())
+    elif case == "non-image-data-uri":
+        value = f"data:text/plain;base64,{sentinel_b64}"
+    elif case == "data-uri-without-comma":
+        value = f"data:image/png;base64{sentinel}"
+    elif case == "data-uri-over-limit":
+        monkeypatch.setattr(renders, "_MAX_DATA_URI", 32)
+        raw = b"\x89PNG\r\n\x1a\n" + sentinel.encode()
+        value = f"data:image/png;base64,{base64.b64encode(raw).decode('ascii')}"
+    elif case == "end-image-relative-path":
+        field = "end_image"
+        value = "relative/end.png"
+    elif case == "end-image-bad-bytes":
+        field = "end_image"
+        fake = tmp_path / "end.png"
+        fake.write_bytes(f"not an image {sentinel}".encode())
+        value = str(fake.resolve())
+    else:
+        raise AssertionError(f"unhandled case: {case}")
+
+    response = await client.post(
+        "/api/agent/renders",
+        headers=AUTH,
+        json=_shot(reason="image check", **{field: value}),
+    )
+    await _assert_refused(
+        client,
+        response,
+        expected_detail,
+        expected_engine="local-wan-t2v",
+        expected_reason="image check",
+        forbidden_in_log=(sentinel, sentinel_b64),
+    )
+
+
+@pytest.mark.parametrize(
+    ("filename", "raw", "expected_mime"),
+    [
+        pytest.param("misnamed.jpg", b"\x89PNG\r\n\x1a\nSENTINEL_PNG_FILE", "image/png", id="png-as-jpg"),
+        pytest.param("misnamed.png", b"\xff\xd8\xff\xe0SENTINEL_JPEG_FILE", "image/jpeg", id="jpeg-as-png"),
+        pytest.param(
+            "misnamed.png",
+            b"RIFF\x24\x00\x00\x00WEBPSENTINEL_WEBP_FILE",
+            "image/webp",
+            id="webp-as-png",
+        ),
+    ],
+)
+async def test_valid_image_file_path_sniffs_mime_from_bytes_not_extension(
+    client, tmp_path, monkeypatch, filename, raw, expected_mime,
+):
+    calls = _stub_file(tmp_path, monkeypatch)
+    image = tmp_path / filename
+    image.write_bytes(raw)
+    response = await client.post(
+        "/api/agent/renders",
+        headers=AUTH,
+        json=_shot(reason="mime sniff", start_image=str(image.resolve())),
+    )
+    assert response.status_code == 202, response.text
+    done = await _until(client, response.json()["id"])
+    assert done["state"] == "done"
+    encoded = base64.b64encode(raw).decode("ascii")
+    assert calls and calls[0]["image"] == f"data:{expected_mime};base64,{encoded}"
+    log_text = renders.log_path().read_text(encoding="utf-8")
+    assert "SENTINEL_" not in log_text
+    assert encoded not in log_text
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_engine", "expected_detail"),
+    [
+        pytest.param(
+            _shot(reason="workflow check", params={"resolution": "1080p"}),
+            "local-wan-t2v",
+            "resolution must be 480p or 720p",
+            id="invalid-resolution",
+        ),
+        pytest.param(
+            _shot(reason="workflow check", params={"aspect_ratio": "4:3"}),
+            "local-wan-t2v",
+            "aspect ratio must be 16:9, 9:16 or 1:1",
+            id="invalid-aspect-ratio",
+        ),
+        pytest.param(
+            _shot(reason="workflow check", params={"go_fast": "yes"}),
+            "local-wan-t2v",
+            "go_fast must be a boolean",
+            id="invalid-bool-param",
+        ),
+        pytest.param(
+            _shot(engine="local-wan-i2v", reason="workflow check"),
+            "local-wan-i2v",
+            "Wan I2V requires an image — upload one before generating.",
+            id="i2v-missing-image",
+        ),
+    ],
+)
+async def test_build_workflow_value_error_becomes_400(
+    client, body, expected_engine, expected_detail,
+):
+    sentinel = "SENTINEL_WORKFLOW_IMAGE"
+    sentinel_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n" + sentinel.encode()).decode("ascii")
+    payload = dict(body)
+    if expected_engine == "local-wan-t2v":
+        payload["start_image"] = f"data:image/png;base64,{sentinel_b64}"
+    response = await client.post("/api/agent/renders", headers=AUTH, json=payload)
+    await _assert_refused(
+        client,
+        response,
+        expected_detail,
+        expected_engine=expected_engine,
+        expected_reason="workflow check",
+        forbidden_in_log=(sentinel, sentinel_b64),
+    )
+
+
+async def test_refusals_do_not_consume_active_or_daily_caps(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_RENDER_MAX_ACTIVE", "1")
+    monkeypatch.setenv("AGENT_RENDER_DAILY", "1")
+    _stub_file(tmp_path, monkeypatch)
+    for bad in (
+        _shot(extra="nope"),
+        _shot(start_image="relative/start.png"),
+        _shot(params={"resolution": "1080p"}),
+    ):
+        refused = await client.post("/api/agent/renders", headers=AUTH, json=bad)
+        assert refused.status_code == 400, refused.text
+    assert renders._active("rt-ops") == 0
+    assert renders._accepted_today("rt-ops") == 0
+    accepted = await client.post("/api/agent/renders", headers=AUTH, json=_shot())
+    assert accepted.status_code == 202, accepted.text
+    done = await _until(client, accepted.json()["id"])
+    assert done["state"] == "done"
 
 
 async def test_active_cap_rejects_the_next_job(client, tmp_path, monkeypatch):
@@ -510,52 +927,162 @@ def test_cli_submit_and_status_round_trip(tmp_path, monkeypatch):
         thread.join(timeout=5)
 
 
-def _gate(command: str, **extra_env: str) -> subprocess.CompletedProcess:
-    env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", ""), "SSH_ORIGINAL_COMMAND": command}
+def _gate_tree(root: Path) -> tuple[Path, Path, Path]:
+    scripts_dir = root / "scripts"
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    gate_script = scripts_dir / "ocean_gate.sh"
+    shutil.copy2(ROOT / "scripts" / "ocean_gate.sh", gate_script)
+    stub = scripts_dir / "agent_render.py"
+    stub.write_text(
+        "import json, sys\nprint(json.dumps(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+    return gate_script, stub, root / "logs" / "ocean_gate.jsonl"
+
+
+def _gate(gate_script: Path, command: str | None, **extra_env: str) -> subprocess.CompletedProcess:
+    env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "")}
+    if command is not None:
+        env["SSH_ORIGINAL_COMMAND"] = command
     env.update(extra_env)
     return subprocess.run(
-        ["bash", str(ROOT / "scripts" / "ocean_gate.sh")],
+        ["bash", str(gate_script)],
         env=env, capture_output=True, text=True, timeout=20, check=False,
     )
 
 
-def test_ocean_gate_refuses_a_command_that_is_not_allowlisted():
-    log_path = ROOT / "logs" / "ocean_gate.jsonl"
-    if log_path.exists():
-        log_path.unlink()
-    refused = _gate("rm -rf /")
+def test_ocean_gate_refuses_a_command_that_is_not_allowlisted(tmp_path):
+    gate_script, script, log_path = _gate_tree(tmp_path)
+    refused = _gate(gate_script, "rm -rf /")
     assert refused.returncode == 126
     assert refused.stderr.startswith("refused:")
-    sneaky = _gate("python3 /tmp/agent_render.py submit --reason hi")
+    sneaky = _gate(gate_script, "python3 /tmp/agent_render.py submit --reason hi")
     assert sneaky.returncode == 126
     assert "refused:" in sneaky.stderr
-    other_uid = _gate("launchctl kickstart -k gui/999999/com.risingtides.comfyui")
+    other_uid = _gate(gate_script, "launchctl kickstart -k gui/999999/com.risingtides.comfyui")
     assert other_uid.returncode == 126
     assert "refused:" in other_uid.stderr
     injected = _gate(
+        gate_script,
         "python3 -c 'import os; os.system(\"id\")' gate-token-not-logged",
         AGENT_RENDER_TOKEN="gate-token-not-logged",
     )
     assert injected.returncode == 126
     assert injected.stderr.startswith("refused:")
-    image_cmd = _gate("echo data:image/png;base64,SENTINELGATEIMAGE")
+    image_cmd = _gate(gate_script, "echo data:image/png;base64,SENTINELGATEIMAGE")
     assert image_cmd.returncode == 126
-    lines = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    log_text = log_path.read_text(encoding="utf-8")
+    lines = [json.loads(line) for line in log_text.splitlines()]
     assert [line["result"] for line in lines] == ["refused", "refused", "refused", "refused", "refused"]
-    assert "SENTINELGATEIMAGE" not in log_path.read_text(encoding="utf-8")
+    assert "SENTINELGATEIMAGE" not in log_text
     assert "data:[redacted]" in lines[-1]["command"]
-    assert "gate-token-not-logged" not in log_path.read_text(encoding="utf-8")
-    assert "[redacted]" in lines[-1]["command"]
+    assert "gate-token-not-logged" not in log_text
+    assert "[redacted]" in lines[3]["command"]
 
-    script = ROOT / "scripts" / "agent_render.py"
     allowed = _gate(
-        f"python3 {script} status ar_doesnotexist --json",
+        gate_script,
+        f"python3 {shlex.quote(str(script))} status ar_doesnotexist --json",
         AGENT_RENDER_TOKEN="gate-token-not-logged",
         AGENT_RENDER_URL="http://127.0.0.1:1",
     )
-    assert allowed.returncode != 126
+    assert allowed.returncode == 0, allowed.stderr
     assert "refused:" not in allowed.stderr
-    assert "gate-token-not-logged" not in log_path.read_text(encoding="utf-8")
-    last = json.loads(log_path.read_text(encoding="utf-8").splitlines()[-1])
+    assert json.loads(allowed.stdout) == ["status", "ar_doesnotexist", "--json"]
+    final_log = log_path.read_text(encoding="utf-8")
+    assert "gate-token-not-logged" not in final_log
+    last = json.loads(final_log.splitlines()[-1])
     assert last["result"] == "allowed" and last["reason"] == "status"
-    log_path.unlink()
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_reason"),
+    [
+        pytest.param("unset", "empty command", id="unset-command"),
+        pytest.param("empty", "empty command", id="empty-command"),
+        pytest.param("whitespace", "empty command", id="whitespace-command"),
+        pytest.param("newline", "command contains a newline", id="newline"),
+        pytest.param("carriage-return", "command contains a newline", id="carriage-return"),
+        pytest.param("unparsable-quote", "could not parse the command", id="unparsable-quote"),
+        pytest.param("bogus-subcommand", "command is not allowlisted", id="bogus-subcommand"),
+        pytest.param("python-flag", "command is not allowlisted", id="python-flag"),
+        pytest.param("symlink-with-python", "command is not allowlisted", id="symlink-with-python"),
+        pytest.param("symlink-direct", "command is not allowlisted", id="symlink-direct"),
+    ],
+)
+def test_ocean_gate_refuses_malformed_and_disallowed_commands(tmp_path, case, expected_reason):
+    gate_script, script, log_path = _gate_tree(tmp_path)
+    quoted_script = shlex.quote(str(script))
+
+    decoy = tmp_path / "decoy.py"
+    decoy.write_text("print('DECOY_EXECUTED')\n", encoding="utf-8")
+    fake_dir = tmp_path / "elsewhere"
+    fake_dir.mkdir()
+    fake_link = fake_dir / "agent_render.py"
+    fake_link.symlink_to(decoy)
+    quoted_link = shlex.quote(str(fake_link))
+
+    commands: dict[str, str | None] = {
+        "unset": None,
+        "empty": "",
+        "whitespace": "   \t  ",
+        "newline": f"python3 {quoted_script} list\nid",
+        "carriage-return": f"python3 {quoted_script} list\rid",
+        "unparsable-quote": f"python3 {quoted_script} submit --reason 'unterminated",
+        "bogus-subcommand": f"python3 {quoted_script} bogus-subcommand",
+        "python-flag": f"python3 -I {quoted_script} submit --reason hi",
+        "symlink-with-python": f"python3 {quoted_link} submit --reason hi",
+        "symlink-direct": f"{quoted_link} status ar_1",
+    }
+
+    result = _gate(gate_script, commands[case])
+    assert result.returncode == 126
+    assert f"refused: {expected_reason}" in result.stderr
+    assert "DECOY_EXECUTED" not in result.stdout
+    lines = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert len(lines) == 1
+    assert lines[0]["result"] == "refused"
+    assert lines[0]["reason"] == expected_reason
+
+
+def test_ocean_gate_allows_no_interpreter_form(tmp_path):
+    gate_script, script, log_path = _gate_tree(tmp_path)
+    allowed = _gate(
+        gate_script,
+        f"{shlex.quote(str(script))} status ar_123 --json",
+    )
+    assert allowed.returncode == 0, allowed.stderr
+    assert "refused:" not in allowed.stderr
+    assert json.loads(allowed.stdout) == ["status", "ar_123", "--json"]
+    lines = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert len(lines) == 1
+    assert lines[0]["result"] == "allowed"
+    assert lines[0]["reason"] == "status"
+
+
+def test_ocean_gate_exits_126_when_log_dir_is_unwritable(tmp_path):
+    # Case 1: logs path blocked by a regular file (fails os.makedirs even as root).
+    file_root = tmp_path / "blocked-file"
+    gate_script, script, _ = _gate_tree(file_root)
+    (file_root / "logs").write_text("not a directory", encoding="utf-8")
+
+    for cmd in ("rm -rf /", f"{shlex.quote(str(script))} status ar_1"):
+        res = _gate(gate_script, cmd)
+        assert res.returncode == 126
+        assert "could not write the gate log" in res.stderr
+        assert res.stdout == ""
+
+    # Case 2: read-only logs directory (when not running as root).
+    if os.geteuid() != 0:
+        ro_root = tmp_path / "readonly-dir"
+        ro_gate, ro_script, _ = _gate_tree(ro_root)
+        ro_logs = ro_root / "logs"
+        ro_logs.mkdir()
+        ro_logs.chmod(0o500)
+        try:
+            for cmd in ("rm -rf /", f"{shlex.quote(str(ro_script))} status ar_1"):
+                res = _gate(ro_gate, cmd)
+                assert res.returncode == 126
+                assert "could not write the gate log" in res.stderr
+                assert res.stdout == ""
+        finally:
+            ro_logs.chmod(0o700)

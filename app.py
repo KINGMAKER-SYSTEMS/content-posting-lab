@@ -20,8 +20,8 @@ from starlette.staticfiles import NotModifiedResponse
 import uvicorn
 
 import debug_logger
-from project_manager import PROJECTS_DIR, ensure_default_project
-from providers import PROVIDERS
+from project_manager import InvalidProjectName, PROJECTS_DIR, ProjectNotFound, ensure_default_project
+from providers import PROVIDERS, backend_order
 from providers.base import API_KEYS
 from routers.control_plane import router as control_plane_router
 from routers.finished_clips import router as finished_clips_router
@@ -282,6 +282,16 @@ app = FastAPI(
 )
 
 
+@app.exception_handler(InvalidProjectName)
+async def invalid_project_name(request: Request, exc: InvalidProjectName):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(ProjectNotFound)
+async def project_not_found(request: Request, exc: ProjectNotFound):
+    return JSONResponse(status_code=404, content={"detail": "Project not found"})
+
+
 @app.exception_handler(JsonStoreUnavailable)
 async def durable_store_unavailable(request: Request, exc: JsonStoreUnavailable):
     return JSONResponse(status_code=503, content={"detail": "durable state is unavailable"})
@@ -395,7 +405,10 @@ async def health_check():
     _schedule_tool_refresh()
     ffmpeg_ok, ytdlp_ok = _tool_status
     providers = _provider_status()
-    budget_status = generation_budget_status()
+    # The budget read opens a SQLite file (5 s busy timeout) and can fall back
+    # to decoding the whole job store. Never run that on the event loop: the
+    # probe would wait on disk instead of answering.
+    budget_status = await asyncio.to_thread(generation_budget_status)
     return {
         "status": "ok" if ffmpeg_ok and ytdlp_ok else "degraded",
         "ffmpeg": ffmpeg_ok,
@@ -408,6 +421,7 @@ async def health_check():
             "profile_listing": profile_listing_available(),
         },
         "providers": providers,
+        "generate_path": backend_order.generate_path_status(),
         # This route is deliberately unauthenticated. Keep only the integrity
         # signal public; exact spend and configured limits are omitted from this
         # anonymous response.

@@ -5,6 +5,7 @@ other candidates of the call still deliver; a call that keeps no candidate
 is a qa_gate provider failure under the existing terminal handling."""
 from __future__ import annotations
 
+import asyncio
 import shutil
 from pathlib import Path
 
@@ -73,8 +74,8 @@ def _uprights(count):
             for index in range(count)]
 
 
-def _queue(client):
-    response = client.post("/api/control-plane/v1/jobs", json=job_body(quantity=2), headers=HEADERS)
+def _queue(client, quantity=2):
+    response = client.post("/api/control-plane/v1/jobs", json=job_body(quantity=quantity), headers=HEADERS)
     assert response.status_code == 200, response.text
     return response.json()["jobId"]
 
@@ -236,3 +237,81 @@ async def test_break_and_recover_every_healable_paid_clip_is_delivered(lab, monk
     assert len(provider_files) == 2
     assert qa_gate.probe_clip(provider_files[0]).rotation != 0          # still the paid original
     assert qa_gate.probe_clip(provider_files[1]).pixel_format == "yuv444p"
+
+
+def _scripted_provider(scripts):
+    """Each provider invocation takes the next script: five crop writers for
+    a call that delivers, or None for a graceful shutdown before the call."""
+    async def fake_generate_one(provider_job_id, index, provider, prompt, aspect_ratio, resolution,
+                                duration, image_data_uri, jobs, output_dir, url_prefix, **extra):
+        script = scripts.pop(0)
+        if script is None:
+            raise asyncio.CancelledError("generation_runtime_shutdown")
+        await _fake_provider(script)(provider_job_id, index, provider, prompt, aspect_ratio,
+                                     resolution, duration, image_data_uri, jobs, output_dir,
+                                     url_prefix, **extra)
+    return fake_generate_one
+
+
+def _wire_scripts(monkeypatch, scripts):
+    monkeypatch.setattr(cp, "generate_one", _scripted_provider(scripts))
+    monkeypatch.setattr(cp, "run_color_correct", _copy_treat)
+    monkeypatch.setattr(cp, "_thumbnail_manifest", _fake_thumbnail)
+
+
+def _landscape(seed):
+    return lambda dst: clips.upright_scene(dst, seconds=3.0, size="1920x1080", seed=seed)
+
+
+def _upright(seed):
+    return lambda dst: clips.upright_scene(dst, seconds=3.0, seed=seed)
+
+
+@pytest.mark.asyncio
+async def test_a_partly_refused_call_survives_a_shutdown_before_the_next_call(lab, monkeypatch):
+    client, _, _ = lab
+    job_id = _queue(client, quantity=6)
+    scripts = [[_landscape(1)] + [_upright(seed) for seed in range(2, 6)],
+               None,
+               [_upright(seed) for seed in range(11, 16)]]
+    _wire_scripts(monkeypatch, scripts)
+    with pytest.raises(asyncio.CancelledError):
+        await cp._run_dossier_generation(job_id)
+    job = cp._load_jobs()["jobs"][job_id]
+    assert job["status"] == "queued" and job["resumePending"] is True
+    assert job["completedGenerationCalls"] == [0]
+    assert [(row["generationIndex"], row["candidateIndex"]) for row in job["qaRefusedClips"]] == [(0, 0)]
+    assert len(job["clips"]) == 4
+
+    await cp._run_dossier_generation(job_id)
+    job = cp._load_jobs()["jobs"][job_id]
+    assert job["status"] == "completed", job.get("error")
+    assert job.get("error") is None
+    assert job["completedGenerationCalls"] == [0, 1]
+    assert len(job["clips"]) == 9
+    assert scripts == []
+
+
+@pytest.mark.asyncio
+async def test_an_all_refused_call_is_not_completed_and_never_repaid_on_resume(lab, monkeypatch):
+    client, _, _ = lab
+    job_id = _queue(client, quantity=6)
+    scripts = [[_landscape(seed) for seed in range(1, 6)],
+               None,
+               [_upright(seed) for seed in range(11, 16)]]
+    _wire_scripts(monkeypatch, scripts)
+    with pytest.raises(asyncio.CancelledError):
+        await cp._run_dossier_generation(job_id)
+    job = cp._load_jobs()["jobs"][job_id]
+    assert job["status"] == "queued" and job["resumePending"] is True
+    assert job["completedGenerationCalls"] == []
+    assert len(job["qaRefusedClips"]) == 5 and job["clips"] == []
+    assert job["providerFailures"][-1]["class"] == "qa_gate"
+
+    await cp._run_dossier_generation(job_id)
+    job = cp._load_jobs()["jobs"][job_id]
+    assert job["status"] == "completed"
+    assert job["error"] == "provider_generation_failed"
+    assert job["completedGenerationCalls"] == [1]
+    assert len(job["clips"]) == 5
+    assert scripts == []

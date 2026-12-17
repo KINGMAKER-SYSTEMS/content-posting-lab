@@ -14,6 +14,7 @@ Flow:
 import asyncio
 import json
 import logging
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -26,6 +27,9 @@ log = logging.getLogger("sound_cache")
 
 # Per-sound lock to avoid concurrent prepares downloading the same sound twice
 _prepare_locks: dict[str, asyncio.Lock] = {}
+
+# TikTok sound IDs must be 1-32 ASCII digits (matches cache filename & slideshow router)
+_SOUND_ID_RE = re.compile(r"[0-9]{1,32}")
 
 
 async def prepare_sound(telegram_sound_id: str, label: str) -> dict:
@@ -40,7 +44,8 @@ async def prepare_sound(telegram_sound_id: str, label: str) -> dict:
     beats, source_video_url, label, slug.
 
     Raises:
-        ValueError: if no Campaign Hub match or no matched videos.
+        ValueError: if no Campaign Hub match, missing/invalid TikTok sound_id,
+            or no matched videos.
         RuntimeError: if yt-dlp/ffmpeg/librosa fail.
     """
     # Step 1: Match label → campaign
@@ -56,6 +61,8 @@ async def prepare_sound(telegram_sound_id: str, label: str) -> dict:
     if not tiktok_sound_id or str(tiktok_sound_id) == "-":
         raise ValueError(f"Campaign {slug} has no TikTok sound_id")
     tiktok_sound_id = str(tiktok_sound_id)
+    if not _SOUND_ID_RE.fullmatch(tiktok_sound_id):
+        raise ValueError(f"Campaign {slug} has invalid TikTok sound_id")
 
     sounds_dir = get_global_sounds_dir()
     audio_path = sounds_dir / f"{tiktok_sound_id}.mp3"
@@ -141,6 +148,7 @@ def _download_and_extract(video_url: str, output_mp3: Path) -> None:
             "--no-check-certificates",
             "-f", "bv*+ba/b",
             "-o", f"{tmp_video}.%(ext)s",
+            "--",
             video_url,
         ]
         result = subprocess.run(cmd, capture_output=True, timeout=120)

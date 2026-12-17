@@ -60,6 +60,109 @@ RETIRED_MASTER_SHAS = frozenset({
     # c434bf96 = pov-dirt-bike footage shared between chase.miles.4l and
     # soul.revival83 (sibling 9ff3fe74, ~103 s overlap).
     "c434bf9678fbaa20b9b081c68260cca75eb3dd109ddc1cb82df556ec59ae5bd5",
+    # 40da2ab7 = izzyfliessolo, channel "Beautiful World 4K Film Music": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "40da2ab7902577407d471052d7dfb07431a8da5164eed3844dbd9d18974d391a",
+    # c63b12c8 = ellie.dayze, channel "Scenic Relaxation": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "c63b12c8ae5d0285102d896b2935c51537d5789a1eaade00e8c7ced0e453b137",
+    # 2cf78822 = kirkenblocks, channel "4K JAPAN": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "2cf788225e3c308525a1f5ec8249c2e36ec736d5736e593a556e6ef062fef2d3",
+    # 7eaf07a4 = pen.pal3, channel "Scenes By Sevy": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "7eaf07a49bb20277397567f128080f16b58ae37ae6de975ee58feeee898cd3c9",
+    # 4d4e59b5 = friend.tech11, channel "Vagabond Mood": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "4d4e59b5f07fcb696bc66f1e3ba24e60702bb61de2d151cb9a6440598bea2d35",
+    # ba2fb2d0 = tinroof.lou, channel "Bushcraft improvisation": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "ba2fb2d05f1b1d49d0bfccb9a3d9b52911532569a4989c443e1ffdfc3f3cf853",
+    # 3b5c85b3 = dashboardconfessions0, channel "AdventureEveryDay": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "3b5c85b33e5a61f510cff7532681161a1b7b18b31c112d4b0ec96c43749d49d0",
+    # 4f6ff7f4 = fog.line72, channel "Nomadic Ambience": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "4f6ff7f4041852bf0e24d6e1ae251f3bd9e875a830131abfbcc754da28a74d2f",
+    # 0140bfd8 = tender.acres, channel "Scenes By Sevy": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "0140bfd8d7e51e8405a1daeb42ca068e10723b668e6dc7190829bbb04d6b5339",
+    # 5f4927b7 = dixie.james67, channel "AdventureEveryDay": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "5f4927b7734e4e9b8d42e0e9940da84830adb905a0dd4471d43e50ea91440749",
+    # df1d6063 = dixie.james67, channel "AdventureEveryDay": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "df1d60633490c3eb925efdadbbc42be6f9b940b4d399794e57a21a3e56077f5f",
+    # a67df0c3 = friend.tech11, channel "Vagabond Mood": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "a67df0c382097d46a23e6123395ba3f1860d2e72466f656f8b414a8014d9df06",
+    # 4fa225e5 = izzyfliessolo, channel "Beautiful World 4K Film Music": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "4fa225e534454f060a2ed68336bdd8d65a0366b84901d014ddb56de5306a0899",
+    # 66ad7fbb = dashboardconfessions0, channel "AdventureEveryDay": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "66ad7fbb5871f4d80d08686a813a551c0c3a6a18132c32903cab889eb9b07b7c",
+    # 6eb9ef4a = lovenightwalks, channel "Walking Viking": third-party channel mark kept whole just outside the Lab crop (claude-verify 12-12 ruling).
+    "6eb9ef4ab3c7ef464105a7b71105f1995efe3bb0b37ed07c49db7f7fea8d396c",
+    # 4f4c6c58 = her-midnight-run: the source channel burns a location title into the picture at every stop, found at many times
+    # ("TAKEBASHI JCT" from ~215 s, "TANIMACHI JCT" ~535-545 s, "TOKYO TOWER" at the end), so the whole master is retired (lead 12-13 ruling).
+    "4f4c6c588965b813d622b8c2f9ea0ce6ecef72f79ba73b7d9b85d17afa6b6e41",
+    # 4e2a4757 = city.pines (acct:rail:8e3687edf4da706b5d73cdb5): the source channel burns a location title into the picture at every stop, found
+    # at many times (19.6-21.7 s, "LAMBETH BRIDGE" 445-450 s, "LAMBETH SOUTH LONDON" 471-476 s), so the whole master is retired (lead 12-13 ruling).
+    "4e2a4757bc3999ece85072a1af189308e34c9e6f56679e9618e124a09ee4cb30",
+    # Earlier her-midnight-run and city.pines masters cut from the same title-stamping source videos, retired whole for the same reason (lead 12-13 ruling):
+    # d198468a = her-midnight-run, YouTube 83aIRXC9x00 60-660 s.
+    "d198468ab411b440d8a5592df20425a66f266a2dfb715a46f8d154749549c9da",
+    # 26b30609 = her-midnight-run, YouTube 83aIRXC9x00 700-1300 s.
+    "26b306099ba92ec54bcd12a2bb1b40422e45906a8df6acdd51507ed67bcdff02",
+    # bfdcf820 = city.pines, YouTube IzX4Uwj9RmM 60-660 s.
+    "bfdcf82097ec560827c5527256475fdcb283b9b63bb03875ca5d0b6300e2fe2a",
+    # 1db4dbc0 = izzyfliessolo, channel "Beautiful World 4K & Film Music": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "1db4dbc05f840be50ccc155f76a3964717b3d826e2229a66cd296e03099221b9",
+    # 26625275 = tender.acres, channel "Scenes By Sevy": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "26625275dfda3e2e7e708a9dee2a7a72986cfb393a759c20f1449682df11305a",
+    # 27bd72d1 = tender.acres, channel "Scenes By Sevy": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "27bd72d100aa6f45273c220b7278c4837858d964e8e436306ccec485f7afdb17",
+    # 29c71d49 = tender.acres, channel "Scenes By Sevy": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "29c71d4958eb241704808aa8e7d443fe99b3639c58c2bbbf278d5c6201974d7a",
+    # 2b92acbe = tender.acres, channel "Scenes By Sevy": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "2b92acbe379c1217bd11040e5d5c6d29c72f0437b3e4c0d2bae2a1b0deaeef48",
+    # 6e38aa63 = tender.acres, channel "Scenes By Sevy": third-party channel mark kept in frame (claude-verify 12-12 ruling).
+    "6e38aa63a11a71d70cc15e9ae7606edb27fa6b49a04f640d1262caf218a486e4",
+    # Earlier izzyfliessolo masters from the same "Beautiful World 4K & Film Music" channel as 40da2ab7 and 4fa225e5: the channel mark sits at
+    # bottom centre for the whole length, a third-party channel mark kept in frame, so each whole master is retired (t-rsi 12-13 frame check, lead 12-13 ruling).
+    # 400919d4 = izzyfliessolo, 339 s master: mark at bottom centre from start to end, no clean span.
+    "400919d4a86fd2b6631a09268934cd08b739693f298c790a095b72eac407dcba",
+    # 8dfafbc2 = izzyfliessolo, 600 s master: mark at bottom centre from start to end.
+    "8dfafbc2385ca61b7a9b35958a3179530ab4159fc0eed720ac411e5e3940f651",
+    # fa5a8c63 = izzyfliessolo, 73 s master: mark at bottom centre from start to end.
+    "fa5a8c630535623d522064721220469f5f7a47038918fbfd2b9d28d431cf94d7",
+    # b471c36e = izzyfliessolo, 600 s master: mark at bottom centre from start to end, plus a full-frame
+    # "Welcome to ... Beautiful World 4k film" card at 574.5-578.5 s.
+    "b471c36ef6258e71f7ab7b961dbfd1505f3f55b3b531dfb4646c92f2e155fe20",
+    # Every other master cut from the "Scenes By Sevy" video 7eaf07a4 came from (YouTube fKwwyst4e6M, found by each master's own source
+    # record): another channel's footage, coordinator's ruling 04:59Z 12-14. Cropping a mark out of frame is ruled out too, so 3f40700c
+    # moves here from the held list.
+    # 6e8db409 = snowedin.cozy, its current master (video 1800-2400 s).
+    "6e8db40948400c0936e99c621a73a32a09085b68d6a2d7a9d9eefd8b13c90728",
+    # 117775dd = snowedin.cozy, earlier master (video 300-600 s).
+    "117775dd342ca0f2771f2a68d9f4b3b04260a29d180659c49bfdfa21b1427de2",
+    # c883570f = pen.pal3, earlier master (video 1100-1700 s).
+    "c883570f6d72645c25f697658d870de09f31d80862265a42b880d44c8d247ae7",
+    # 955966d5 = pen.pal3, earlier master (video 603-1083 s).
+    "955966d55abbd3580575a5b1e9aae1234be1a5f01fafa5b765497e0981dd4bfb",
+    # 69cc956f = pen.pal3, earlier master.
+    "69cc956f2823a9fb2ef737b60d78c421b014f4c7d64ba7e6555857e4d7bfecb4",
+    # 3f40700c = pen.pal3, earlier master.
+    "3f40700c3b8515c40c83324c9cc4710a19d8be758d718ff359b56635378bdfb1",
+    # lola-veill, YouTube viLVqF3ytHM: "Scenic Relaxation Films" mark at the bottom of every frame. These three waited on the owner's crop
+    # decision; the answer is no cropping to hide a mark, so they are retired (lead 12-14 ruling).
+    "4f287f3bdbc84810536675404541895ad89d4f98fa55441b4dba0dfafd576bcf",
+    "df207359064e8f06aab8dc8bc893b1a3a99c0d8c100b611fa0f602c21ed2037c",
+    "feb3c8b24a80723d346b62fc33880408474ca8f5dd52cdb04c62b0b5d77f45f7",
+})
+
+# Held masters: paused, not retired. Each one waits on the owner's decision
+# (here: whether a crop that keeps a source watermark out of frame is enough).
+# The Lab never cuts a held master, exactly like a retired one, but a held
+# master is NOT refused at manifest parse time, so lifting a hold is one step:
+# delete its line here. Kept apart from RETIRED_MASTER_SHAS on purpose.
+HELD_MASTER_SHAS = frozenset({
+    # healing-in-the-hills, YouTube Owz-bv6s6oM: "Nomadic Ambience" watermark; a crop keeps it out (owner crop decision pending).
+    # Healing's only clean master is d9f9752e..., which is not held.
+    "53baa32e55ce5b3632d7f920b99558151cc97431c958771bc443b78914e5cc36",
+    "9bae04e71f5159c1ecf340cb504df561b014a278ac386a17588ca170bfe1bb57",
+    "d7a0a245d5da371217c132f403bed902ffc2dc836d0f2b062630a8c79d3102ca",
+    "7511cfa8a719736ac2d3fda73495f63003c67303e1e2e80219d6258d5d8c3fa2",
+    # 8752f50f = izzyfliessolo: a cropped copy of 8dfafbc2 (retired, "Beautiful World 4K & Film Music" mark); the crop
+    # cuts the mark out of frame (owner crop decision pending).
+    "8752f50fb137ec50ffc04fef142730599d9adc737b733aa8b1c0b6b51b7a334b",
 })
 
 
@@ -112,7 +215,20 @@ def _storage_key(value: Any) -> bool:
     return path.as_posix() == value and ".." not in path.parts and len(path.parts) > 1
 
 
-def parse_source_dna_manifest(raw: bytes, expected_library_id: str | None = None) -> SourceDnaLibrary:
+def parse_source_dna_manifest(
+    raw: bytes,
+    expected_library_id: str | None = None,
+    *,
+    keep_retired_masters: bool = False,
+) -> SourceDnaLibrary:
+    """Parse one source-DNA library.
+
+    A committed manifest (the default) may hold a retired master only as its
+    single original primary. ``keep_retired_masters`` is for a library this
+    repo does not own (a ShipStream page library): it may still list a retired
+    master next to clean ones, and resolve_source_recipe and plan_source_cuts
+    skip that master instead of the whole library going dark.
+    """
     if not raw or len(raw) > MAX_MANIFEST_BYTES:
         raise SourceDnaError("source DNA manifest is empty or too large")
     try:
@@ -194,7 +310,11 @@ def parse_source_dna_manifest(raw: bytes, expected_library_id: str | None = None
     if not any(item.role == "primary" for item in masters):
         raise SourceDnaError("source DNA library needs at least one primary master")
     for master in masters:
-        if master.sha256 in RETIRED_MASTER_SHAS and (master.role == "backup" or len(masters) != 1):
+        if (
+            not keep_retired_masters
+            and master.sha256 in RETIRED_MASTER_SHAS
+            and (master.role == "backup" or len(masters) != 1)
+        ):
             raise SourceDnaError(
                 f"source DNA master {master.sha256} is retired; it may only remain as a "
                 "library's single original primary, never as a backup or an added master"

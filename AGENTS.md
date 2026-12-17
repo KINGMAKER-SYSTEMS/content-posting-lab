@@ -28,13 +28,13 @@ section of `CLAUDE.md`.
 **Test.** Run the narrowest file that covers your change, for example
 `pytest -q tests/test_<area>.py`. The "Verification" section below lists the
 focused commands per area. CI runs the ordinary offline backend suite through
-`python tools/ci_gate.py` and runs the capability performance file separately
-in two steps: first without latency enforcement, blocking, so its memory,
-write-rate and single-flight checks can still fail CI; then its latency
-tests with `LAB_PERF_LATENCY=1`, which are advisory (report-only, with a
-`::warning::` annotation) on GitHub-hosted runners until #539 moves them
-onto our own runners. The backend check requires only the ordinary backend
-suite to pass. For a
+`python tools/ci_gate.py` on every PR and push to main. The capability
+performance file runs separately, nightly and on manual dispatch
+(`.github/workflows/capabilities-performance.yml`), with `LAB_PERF_LATENCY=1`
+in one continue-on-error step, so all of it is advisory (report-only, with a
+`::warning::` annotation) on GitHub-hosted runners until #539 moves it onto
+our own runners. Run it by hand on a PR that touches the capability snapshot.
+The backend check requires only the ordinary backend suite to pass. For a
 PR that only changes `.github/`, CI skips ordinary backend pytest. Run suites
 through CI on the shared machine. Frontend: `npm run test` in `frontend/`. Add
 `npm run build` before `tests/test_no_shipped_default_password.py`.
@@ -186,9 +186,10 @@ read the relevant one before changing a service.
 
 - `providers/backend_order.py` and `providers/backend_order.json` own which
   backend serves a generation. Off by default: with `CONTENT_LAB_BACKEND_ORDER`
-  unset every job uses exactly the provider it asked for. With it `on` (or set
-  to another order file), `generate_one` walks the first chain naming the
-  requested provider: a `billing: local` engine is tried only when its ComfyUI
+  unset every job uses exactly the provider it asked for. Production therefore
+  reports `generate_path.default_engine: replicate` until an operator turns ordering on.
+  With it `on` (or set to another order file), `generate_one` walks the first
+  chain naming the requested provider: a `billing: local` engine is tried only when its ComfyUI
   `/queue` answers within `local.probe_timeout_s` with fewer than
   `local.max_queue` jobs (counting this process's jobs waiting for the render
   lock), or, in worker mode, when a worker checked in within
@@ -239,7 +240,12 @@ read the relevant one before changing a service.
 - `routers/slideshow.py` streams image and audio uploads in bounded chunks.
   Image requests accept at most 20 files of 25 MiB each; audio accepts one
   file of 50 MiB. Oversized requests return 413 and remove staged files before
-  publishing images. Image cropping runs off the event loop.
+  publishing images. Image cropping runs off the event loop. `_resolve_broll`
+  confines `broll_filename` and `broll_path` to the project's `videos/`
+  directory via `services.fsutil.is_within` (resolving symlinks), requires
+  `broll_url` (and every `curl` redirect hop) to resolve only to globally
+  routable addresses before invoking subprocesses, verifies TLS, and enforces
+  `--max-filesize` on both `yt-dlp` and `curl`.
 
 - Recreate LaMa frame cleaning records a private exact-image/mask/version
   budget-pending identity before the debit and a separate submission intent
@@ -304,6 +310,9 @@ read the relevant one before changing a service.
   range; a speed no length satisfies (about below 0.56x or above 1.8x) keeps
   the earlier 6-11 second delivered vocabulary. Jobs queued under the earlier
   lengths still verify. Preserve the saved speed and video treatment.
+  Prefer a different length when an unused window permits it, but use a
+  remaining disjoint window at the prior length when no alternative fits;
+  this never relaxes the no-overlap repeat check.
   Normalize cut timestamps and extend a fractional missing tail frame to the
   planned output duration; source-window provenance remains unchanged.
 - Per-cut brightness jitter quantizes downward to 0.001 from the page look,
@@ -516,6 +525,9 @@ read the relevant one before changing a service.
   `external--<sha256(exact pageId UTF-8)>`, never its handle. The double-hyphen
   prefix cannot be produced by the unchanged ordinary handle slugger. The closed external-owner set lives in the
   contract module so the router and the service read one definition.
+  Within one page capability request, recipe versions with equal material
+  profiles share a successful Syzygy listing. Failures are never cached.
+  Every new request reads afresh and each recipe plans independently.
   The subject listing must supply an indexed SHA-256 for every selectable
   object. Ordinary photo slideshow jobs pin key, size, and hash at admission;
   their snapshot identity includes all three. The runner compares the live
@@ -841,6 +853,12 @@ read the relevant one before changing a service.
   single-component job IDs, including legacy and caller-supplied names, only as
   resolved non-symlink direct children of the project's clip directory. Path
   errors return 400; missing jobs on management routes retain 404.
+  `trim-batch`, `process-batch` and the `ws/{job_id}` socket confine the same
+  way: every caller-supplied source video must resolve inside that clip
+  directory (`_confined_clip_source`, so traversal and symlinks aimed outside
+  are refused) and the socket job ID goes through `_clip_job_path` before a
+  pipeline is scheduled, so no request can clip an arbitrary volume path into
+  the publicly served clips tree or write clips outside it.
 - `project_manager.is_reserved_volume_dir` names the service-state dirs on the
   projects volume (`_post_render`, `control_plane_generated`,
   `control_plane_recipes`, `agenticnews_assets`, `lost+found`, and any name
@@ -872,9 +890,12 @@ read the relevant one before changing a service.
   idempotency key atomically, keeping the superseded pairs in
   `priorRegistrations`; replaying any known pair returns success without a
   rewrite. Jobs keep the revision they were created under.
-- Capability planning shares one read-only job-history snapshot per unchanged
-  file identity. Job creation/progress/admission still load fresh mutable data
-  under their existing transaction lock; never mutate the capability snapshot.
+- Capability planning and signed clip and thumbnail reads share one read-only
+  job-history snapshot per unchanged file identity. Signed reads check the
+  current file identity and token on every request. Only a missing row falls
+  back to the existing job lookup with its locked recheck. Job creation,
+  progress and admission still load fresh mutable data under their existing
+  transaction lock. Never mutate the shared snapshot.
 - Generated capability planning stops after enough distinct available prompts
   to reach the delivery ceiling; it still searches through reservations and
   duplicate prompts to prove partial capacity or exhaustion. This does not
@@ -1408,6 +1429,22 @@ read the relevant one before changing a service.
   `recipes/generation/boat_minimax.v1.json` changes only boat generation;
   preserve unrelated prompt/provider versions and use the existing boat inventory.
 
+- `recipes/generation/truck_scenic.v1.json` adds one provider to truck-scenic
+  alone: `local-h3`, the MiniMax H3 model on the studio Mac's ComfyUI (16:9
+  1344x768 master, 158 frames at 24 fps for the six-second request, zero
+  cost). `load_prompt_catalog("truck-scenic")` applies it on top of the
+  bundled catalog; no other format loads it, so no other format is offered
+  `local-h3`. It holds no prompts or family settings and does not version
+  truck-scenic, which stays pinned to `prompt_modules.v1.json` (truck prompt
+  edits still go there). Saved Hailuo truck selections therefore keep their
+  versions. A page's `local-h3` selection pins that provider's model,
+  `base_input` and controls through its own Dossier selection version, so
+  editing `local-h3` asks those pages to re-adopt. Hailuo stays the bound
+  default; a page renders locally only when its Dossier selection picks
+  `local-h3`, and that selection resolves only while `COMFYUI_URL` (or the
+  local worker queue) is configured. `local-h3` is a landscape master, so the
+  family's five-way dual-plus-triptych crop runs as it does for Hailuo.
+
 - `XMAS` pages using `ai_video` resolve to `pov-seasonal:master` through the
   format registry. The first seasonal prompt module is `christmas-pov`.
   `recipes/generation/christmas_pov.v1.json` owns the Christmas village walks,
@@ -1423,6 +1460,21 @@ read the relevant one before changing a service.
   only while `COMFYUI_URL` (or the local worker queue) is configured. The local
   option lives in this format-scoped file so no other format is offered it and
   no other format's catalog version changes.
+  Changing this file's bytes changes the `christmas-pov` executor and format
+  contract pins, and the Lab keeps no earlier catalog for recovery. A saved
+  `pov-seasonal` job checks its admission pins against the deployed ones
+  before checkpoint recovery, so a queued or running job, including one with a
+  paid prediction in flight, fails as `recipe_executor_unavailable` after the
+  new catalog deploys. The Lab has no switch that stops new `pov-seasonal`
+  jobs, so an empty queue alone is not safe: a refill accepted after that
+  check is admitted under the old pins and can start a paid prediction that
+  the new catalog cannot recover. Before deploying a catalog change:
+  1. Pause new `pov-seasonal` submissions at their source: stop the Worker's
+     refill (runway) orders for every page on the recipe.
+  2. Drain: let each active `pov-seasonal` job finish or fail, and confirm
+     that no job for those pages is `queued` or `running`.
+  3. Deploy, then re-adopt each page's Dossier selection.
+  4. Only then resume the Worker's refill orders for those pages.
 
 - `GET /api/health` reports the most recently completed ffmpeg/yt-dlp
   executable check. Startup checks both off the event loop before serving.
@@ -1431,8 +1483,28 @@ read the relevant one before changing a service.
   without launching their own commands. A failed or missing tool, including
   an executable permission error, reports degraded after the refresh and
   records a fresh check time so repeated probes cannot spin new checks.
-  Keep the anonymous provider and budget fields
-  unchanged; readiness remains a separate endpoint.
+  The additive `generate_path` object has `default_engine` (`comfyui` or
+  `replicate`), `replicate_fallback_enabled` (boolean), and `comfyui_available`
+  (boolean). The default is configured, based on `CONTENT_LAB_BACKEND_ORDER`,
+  the selected order file
+  (`providers/backend_order.json` when `on`), and the ComfyUI target
+  (`COMFYUI_URL` or the `LOCAL_WORKER_KEY` worker queue). Read the default and
+  availability together as three states: `replicate`/`false` means no configured
+  local default; `comfyui`/`false` means configured but unavailable or not yet
+  probed; `comfyui`/`true` means last observed available. Availability uses the
+  default local engine's last `_state` mark for a URL (unknown is `false`), or
+  the worker queue's in-memory `worker_ready(max_queue)` result. This is a coarse
+  signal, not a capacity guarantee or per-job evidence. Never add a network
+  probe on the event loop or block the 60-second tool-refresh contract in
+  `tests/test_health_tool_latency.py`. It describes the DEFAULT Generate
+  provider (`POST /api/video/generate` with no `provider` form field,
+  `wan-t2v`), not per-job routing; per-job truth stays in the job entry's
+  `served_provider`, `billing` and `backend_attempts`. Agent renders and other
+  `local_only` requests never fall back to paid providers, regardless of this
+  flag. This anonymous object exposes no secret, URL, host or key. See
+  `docs/generate-path-status.md` for the HQ collector contract and examples.
+  Keep the existing anonymous provider and budget fields unchanged;
+  readiness remains a separate endpoint.
 
 ## Work Guidance
 

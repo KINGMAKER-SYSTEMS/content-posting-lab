@@ -8,6 +8,9 @@ posting boards do.
 """
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier
 
 import pytest
 from fastapi import FastAPI
@@ -117,6 +120,108 @@ def test_move_clip_between_libraries(lab):
     assert lab.post("/api/pages/acct:truck-page/clips/move", json={"path": "b.mp4", "toProject": "trucks"}).status_code == 400
 
 
+def test_concurrent_same_basename_moves_never_overwrite(lab, monkeypatch):
+    projects = tmp_projects(lab)
+    roster.set_page("acct:coffee-page", {"name": "coffee.page", "project": "coffee"})
+    (projects / "destination" / "videos").mkdir(parents=True)
+    sources = {
+        "acct:truck-page": projects / "trucks" / "videos" / "same.mp4",
+        "acct:coffee-page": projects / "coffee" / "videos" / "same.mp4",
+    }
+    contents = {page: f"distinct bytes from {page}".encode() for page in sources}
+    for page, source in sources.items():
+        source.write_bytes(contents[page])
+
+    target = projects / "destination" / "videos" / "same.mp4"
+    both_checked = Barrier(2)
+    original_exists = Path.exists
+
+    def synchronized_exists(path):
+        exists = original_exists(path)
+        if path == target:
+            # Both requests observe an absent destination before either moves.
+            both_checked.wait(timeout=5)
+        return exists
+
+    monkeypatch.setattr(Path, "exists", synchronized_exists)
+
+    def move(page):
+        return lab.post(
+            f"/api/pages/{page}/clips/move",
+            json={"path": "same.mp4", "toProject": "destination"},
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = dict(zip(sources, pool.map(move, sources)))
+
+    assert sorted(response.status_code for response in responses.values()) == [200, 409]
+    winner = next(page for page, response in responses.items() if response.status_code == 200)
+    loser = next(page for page, response in responses.items() if response.status_code == 409)
+    assert not original_exists(sources[winner])
+    assert sources[loser].read_bytes() == contents[loser]
+    assert target.read_bytes() == contents[winner]
+
+def test_move_clipper_output_from_page_content(lab):
+    projects = tmp_projects(lab)
+    source = projects / "trucks" / "clips" / "job" / "clip_001.mp4"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"clipper-output")
+
+    content = lab.get("/api/pages/acct:truck-page/content")
+    assert content.status_code == 200
+    clip = next(c for c in content.json()["clips"] if c["name"] == source.name)
+    assert clip["path"] == "clips/job/clip_001.mp4"
+    assert clip["url"] == "/projects/trucks/clips/job/clip_001.mp4"
+
+    res = lab.post(
+        "/api/pages/acct:truck-page/clips/move",
+        json={"path": clip["path"], "toProject": "coffee"},
+    )
+    assert res.status_code == 200
+    assert res.json()["moved"] == source.name
+    assert not source.exists()
+    assert (projects / "coffee" / "videos" / source.name).read_bytes() == b"clipper-output"
+    remaining = lab.get("/api/pages/acct:truck-page/content").json()["clips"]
+    assert clip["path"] not in [c["path"] for c in remaining]
+
+
+@pytest.mark.parametrize("path", ["../x.mp4", "clips/../x.mp4", "clips/job/../../x.mp4"])
+def test_move_rejects_traversal_for_both_source_roots(lab, path):
+    res = lab.post(
+        "/api/pages/acct:truck-page/clips/move",
+        json={"path": path, "toProject": "coffee"},
+    )
+    assert res.status_code == 400
+
+
+@pytest.mark.parametrize("source_dir", ["videos", "clips"])
+@pytest.mark.parametrize("directory_link", [False, True])
+def test_move_rejects_escaping_symlinks(lab, source_dir, directory_link):
+    projects = tmp_projects(lab)
+    # A sibling with the root's prefix must not pass containment either.
+    outside = projects / "trucks" / f"{source_dir}-outside" / "clip_001.mp4"
+    outside.parent.mkdir(parents=True)
+    outside.write_bytes(b"must-stay")
+    root = projects / "trucks" / source_dir
+    root.mkdir(exist_ok=True)
+    if directory_link:
+        (root / "job").symlink_to(outside.parent, target_is_directory=True)
+        path = "job/clip_001.mp4"
+    else:
+        (root / "clip_001.mp4").symlink_to(outside)
+        path = "clip_001.mp4"
+    if source_dir == "clips":
+        path = f"clips/{path}"
+
+    res = lab.post(
+        "/api/pages/acct:truck-page/clips/move",
+        json={"path": path, "toProject": "coffee"},
+    )
+    assert res.status_code == 404
+    assert outside.read_bytes() == b"must-stay"
+    assert not (projects / "coffee" / "videos" / outside.name).exists()
+
+
 def tmp_projects(lab):
     return project_manager.PROJECTS_DIR
 
@@ -124,3 +229,52 @@ def tmp_projects(lab):
 def test_move_rejects_path_escape_and_missing_page(lab):
     assert lab.post("/api/pages/acct:truck-page/clips/move", json={"path": "../x.mp4", "toProject": "coffee"}).status_code == 400
     assert lab.post("/api/pages/nope/content", ).status_code == 404 if False else lab.get("/api/pages/nope/content").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "bad_project",
+    ["../x", "!!!", "_post_render", "control_plane_generated"],
+)
+def test_assign_project_rejects_invalid_project_name_with_400(lab, bad_project):
+    before = roster.ROSTER_PATH.read_bytes()
+    res = lab.post("/api/pages/acct:truck-page/project", json={"project": bad_project})
+    assert res.status_code == 400
+    assert roster.ROSTER_PATH.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "bad_project",
+    ["../x", "!!!", "_post_render", "control_plane_generated", ""],
+)
+def test_move_clip_rejects_invalid_target_project_with_400(lab, bad_project):
+    before = roster.ROSTER_PATH.read_bytes()
+    res = lab.post(
+        "/api/pages/acct:truck-page/clips/move",
+        json={"path": "a.mp4", "toProject": bad_project},
+    )
+    assert res.status_code == 400
+    assert roster.ROSTER_PATH.read_bytes() == before
+    assert (project_manager.PROJECTS_DIR / "trucks" / "videos" / "a.mp4").is_file()
+
+
+def test_move_clip_rejects_invalid_stored_source_project_with_400(lab):
+    roster.set_page("acct:bad-source", {"name": "bad.page", "project": "../x"})
+    before = roster.ROSTER_PATH.read_bytes()
+    res = lab.post(
+        "/api/pages/acct:bad-source/clips/move",
+        json={"path": "a.mp4", "toProject": "coffee"},
+    )
+    assert res.status_code == 400
+    assert roster.ROSTER_PATH.read_bytes() == before
+
+
+def test_move_clip_compares_sanitized_source_and_target_names(lab):
+    roster.set_page("acct:truck-page", {"project": "Trucks"})
+    before = roster.ROSTER_PATH.read_bytes()
+    res = lab.post(
+        "/api/pages/acct:truck-page/clips/move",
+        json={"path": "a.mp4", "toProject": "trucks"},
+    )
+    assert res.status_code == 400
+    assert roster.ROSTER_PATH.read_bytes() == before
+    assert (project_manager.PROJECTS_DIR / "trucks" / "videos" / "a.mp4").is_file()

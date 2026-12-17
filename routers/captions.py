@@ -12,6 +12,8 @@ from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse
 
 from project_manager import get_project_caption_dir
+from services.ws_auth import ws_authorized
+from services.fsutil import is_within
 
 log = logging.getLogger("captions")
 
@@ -27,20 +29,87 @@ async def _broadcast(job_id: str, event: str, data: dict):
     clients = _ws_clients.get(job_id, [])
     log.debug("broadcast job=%s event=%s clients=%d", job_id[:8], event, len(clients))
     msg = json.dumps({"event": event, **data})
+    # Iterate over a copy: concurrent broadcasts (the pipeline gathers several
+    # _broadcast calls per batch) may remove the same dead socket, and the
+    # websocket handler's finally-block removes it too. A plain `clients.remove`
+    # on an already-removed socket would raise ValueError and abort the gather.
     dead: list[WebSocket] = []
-    for ws in clients:
+    for ws in list(clients):
         try:
             await ws.send_text(msg)
         except Exception as e:
             log.warning("broadcast send failed: %s", e)
             dead.append(ws)
     for ws in dead:
-        clients.remove(ws)
+        if ws in clients:
+            clients.remove(ws)
+
+
+async def _safe_broadcast(job_id: str, event: str, data: dict):
+    """Broadcast without letting a client failure kill the pipeline.
+
+    A disconnected browser must not abort the scrape: one bad socket (or a
+    broadcast that raises for any other reason) is logged and skipped so the
+    gather and the rest of the pipeline run on and the CSV is still written.
+    """
+    try:
+        await _broadcast(job_id, event, data)
+    except Exception as e:
+        log.warning("broadcast failed job=%s event=%s: %s", job_id[:8], event, e)
 
 
 def _video_id(url: str) -> str:
     m = re.search(r"/video/(\d+)", url)
     return m.group(1) if m else "unknown"
+
+
+# ── Batch-name containment ────────────────────────────────────────────
+#
+# Caption batches are single directories directly under the project's
+# captions/ dir. Every caller-supplied name (rename old/new, export username,
+# the username scraped out of a profile URL) must be exactly one such
+# component: no separators, no "." / ".." / dot-prefixed names, no traversal
+# and no symlinked entry.
+
+_BATCH_NAME_MAX = 100
+
+
+def _valid_batch_name(raw) -> bool:
+    """True when ``raw`` can name exactly one entry directly under captions/."""
+    if not isinstance(raw, str):
+        return False
+    name = raw.strip()
+    if not name or name in {".", ".."} or name.startswith("."):
+        return False
+    if len(name) > _BATCH_NAME_MAX:
+        return False
+    if ".." in name or "\x00" in name or "/" in name or "\\" in name:
+        return False
+    return True
+
+
+def _batch_name(raw, field: str = "batch name") -> str:
+    """Return a validated batch name, or HTTP 400 for anything else."""
+    name = raw.strip() if isinstance(raw, str) else ""
+    if not _valid_batch_name(name):
+        raise HTTPException(400, f"Invalid {field}")
+    return name
+
+
+def _caption_dir(project: str | None) -> Path:
+    """The project's captions dir, or HTTP 400 for an unusable project name."""
+    try:
+        return get_project_caption_dir(project or "quick-test")
+    except ValueError:
+        raise HTTPException(400, "Invalid project") from None
+
+
+def _batch_dir(caption_dir: Path, raw, field: str = "batch name") -> Path:
+    """``caption_dir``/<validated raw> as a real, non-symlinked direct child."""
+    path = caption_dir / _batch_name(raw, field)
+    if path.parent != caption_dir or path.is_symlink() or not is_within(path, caption_dir):
+        raise HTTPException(400, f"Invalid {field}")
+    return path
 
 
 # ── Pipeline ─────────────────────────────────────────────────────────
@@ -64,25 +133,35 @@ async def _run_pipeline(
     elif not pu.startswith("http"):
         profile_url = f"https://www.tiktok.com/@{pu}"
     m = re.search(r"@([\w.]+)", profile_url)
-    username = m.group(1) if m else "unknown"
+    # A profile URL like "@.." must never steer the write outside captions/.
+    username = m.group(1).rstrip(".") if m else ""
+    if not _valid_batch_name(username):
+        log.warning("rejected profile URL with unusable username (job=%s)", job_id[:8])
+        await _safe_broadcast(job_id, "error", {"error": "Invalid profile URL"})
+        return
 
     # Project-scoped output directory (always project-scoped for Railway persistence)
-    job_dir = get_project_caption_dir(project or "quick-test") / username
+    try:
+        caption_dir = _caption_dir(project)
+    except HTTPException as exc:
+        await _safe_broadcast(job_id, "error", {"error": exc.detail})
+        return
+    job_dir = _batch_dir(caption_dir, username, field="username")
     frames_dir = job_dir / "frames"
     frames_dir.mkdir(parents=True, exist_ok=True)
 
     try:
         # Phase 1: List video URLs via yt-dlp (no browser)
-        await _broadcast(
+        await _safe_broadcast(
             job_id, "status", {"text": f"Listing videos for @{username}..."}
         )
         video_urls = await list_profile_videos(profile_url, max_videos, sort)
         total = len(video_urls)
 
-        await _broadcast(job_id, "urls_collected", {"count": total, "urls": video_urls})
+        await _safe_broadcast(job_id, "urls_collected", {"count": total, "urls": video_urls})
 
         if total == 0:
-            await _broadcast(
+            await _safe_broadcast(
                 job_id,
                 "all_complete",
                 {"results": [], "csv": None, "username": username},
@@ -106,7 +185,7 @@ async def _run_pipeline(
                 "error": None,
             }
             try:
-                await _broadcast(
+                await _safe_broadcast(
                     job_id, "downloading", {"index": i, "total": total, "video_id": vid}
                 )
                 thumb_path = frames_dir / f"{vid}.jpg"
@@ -114,7 +193,7 @@ async def _run_pipeline(
                 await asyncio.wait_for(get_thumbnail(url, thumb_path), timeout=45)
                 row["frame_path"] = str(thumb_path)
                 b64 = base64.b64encode(thumb_path.read_bytes()).decode()
-                await _broadcast(
+                await _safe_broadcast(
                     job_id,
                     "frame_ready",
                     {
@@ -128,7 +207,7 @@ async def _run_pipeline(
             except asyncio.TimeoutError:
                 log.warning("thumbnail timed out for %s", vid)
                 row["error"] = "Thumbnail download timed out"
-                await _broadcast(
+                await _safe_broadcast(
                     job_id,
                     "frame_error",
                     {
@@ -141,7 +220,7 @@ async def _run_pipeline(
             except Exception as e:
                 log.error("thumbnail failed for %s: %s", vid, e)
                 row["error"] = str(e)
-                await _broadcast(
+                await _safe_broadcast(
                     job_id,
                     "frame_error",
                     {
@@ -161,12 +240,12 @@ async def _run_pipeline(
 
         # Phase 3: GPT-4.1 vision caption extraction (concurrent, small batches to avoid rate limits)
         OCR_BATCH = 3
-        await _broadcast(job_id, "ocr_starting", {"total": total})
+        await _safe_broadcast(job_id, "ocr_starting", {"total": total})
 
         async def _ocr_one(row: dict):
             i = row["index"]
             if row["error"] or not row["frame_path"]:
-                await _broadcast(
+                await _safe_broadcast(
                     job_id,
                     "ocr_done",
                     {
@@ -178,7 +257,7 @@ async def _run_pipeline(
                     },
                 )
                 return
-            await _broadcast(
+            await _safe_broadcast(
                 job_id,
                 "ocr_started",
                 {
@@ -209,7 +288,7 @@ async def _run_pipeline(
                 log.error("OCR failed for %s: %s", row['video_id'], e)
                 row["error"] = str(e)
                 caption = ""
-            await _broadcast(
+            await _safe_broadcast(
                 job_id,
                 "ocr_done",
                 {
@@ -245,7 +324,7 @@ async def _run_pipeline(
                         }
                     )
 
-        await _broadcast(
+        await _safe_broadcast(
             job_id,
             "all_complete",
             {
@@ -270,10 +349,10 @@ async def _run_pipeline(
         # The deployment has no Playwright fallback for profile listing. Say
         # exactly that to the client instead of a generic failure.
         log.warning("profile listing unavailable for job=%s", job_id[:8])
-        await _broadcast(job_id, "error", {"error": str(e)})
+        await _safe_broadcast(job_id, "error", {"error": str(e)})
     except Exception as e:
         log.error("pipeline failed for job=%s: %s", job_id[:8], e, exc_info=True)
-        await _broadcast(job_id, "error", {"error": str(e)})
+        await _safe_broadcast(job_id, "error", {"error": str(e)})
 
 
 # ── WebSocket endpoint ────────────────────────────────────────────────
@@ -282,6 +361,9 @@ async def _run_pipeline(
 @router.websocket("/ws/{job_id}")
 async def websocket_scrape(ws: WebSocket, job_id: str):
     """WebSocket endpoint for real-time caption scraping progress."""
+    if not ws_authorized(ws):
+        await ws.close(code=1008)
+        return
     await ws.accept()
     log.info("WS connected: %s", job_id[:8])
     _ws_clients.setdefault(job_id, []).append(ws)
@@ -323,8 +405,9 @@ async def export_captions(
     project: str | None = Query(default=None),
 ):
     """Download captions CSV for a username, optionally scoped to a project."""
-    csv_path = get_project_caption_dir(project or "quick-test") / username / "captions.csv"
-    if not csv_path.exists():
+    batch_dir = _batch_dir(_caption_dir(project), username, field="username")
+    csv_path = batch_dir / "captions.csv"
+    if csv_path.is_symlink() or not is_within(csv_path, batch_dir) or not csv_path.is_file():
         raise HTTPException(404, "CSV not found")
     return FileResponse(csv_path, filename=f"{username}_captions.csv")
 
@@ -338,7 +421,7 @@ async def caption_history(project: str = Query(default="quick-test")):
     """
     import csv as csv_mod
 
-    caption_dir = get_project_caption_dir(project)
+    caption_dir = _caption_dir(project)
     if not caption_dir.exists():
         return {"batches": []}
 
@@ -386,19 +469,16 @@ async def rename_caption_batch(body: dict):
     """
     project = body.get("project", "quick-test")
     old_name = body.get("old_name", "")
-    new_name = body.get("new_name", "").strip()
+    new_name = body.get("new_name", "")
 
     if not old_name or not new_name:
         raise HTTPException(400, "Both old_name and new_name are required")
 
-    # Sanitize new_name
-    new_name = new_name.replace("/", "").replace("\\", "").replace("..", "").strip()
-    if not new_name:
-        raise HTTPException(400, "Invalid new name")
-
-    caption_dir = get_project_caption_dir(project)
-    old_path = caption_dir / old_name
-    new_path = caption_dir / new_name
+    # Both names must resolve to one real, non-symlinked child of captions/.
+    caption_dir = _caption_dir(project)
+    old_path = _batch_dir(caption_dir, old_name, field="old_name")
+    new_name = _batch_name(new_name, field="new_name")
+    new_path = _batch_dir(caption_dir, new_name, field="new_name")
 
     if not old_path.exists():
         raise HTTPException(404, f"Batch '{old_name}' not found")

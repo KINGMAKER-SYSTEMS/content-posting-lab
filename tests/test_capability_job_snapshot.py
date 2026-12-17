@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from routers import control_plane as cp
 from services.json_store import atomic_save
+from tests.test_control_plane_dossier_execution import lab  # noqa: F401 (fixture)
 
 
 @pytest.fixture
@@ -50,6 +51,40 @@ def test_progress_write_is_fresh_and_does_not_mutate_old_snapshot(job_path):
     mutable = cp._load_jobs()
     mutable["jobs"]["one"]["status"] = "not persisted"
     assert cp._read_jobs_snapshot()["jobs"]["one"]["status"] == "completed"
+
+
+def test_later_replace_never_gets_the_earlier_writer_snapshot(job_path, monkeypatch):
+    from services import control_plane_job_store as job_store
+
+    cp._read_jobs_snapshot()
+
+    def save_then_replace(path, data, **kwargs):
+        committed = atomic_save(path, data, **kwargs)
+        atomic_save(path, {"jobs": {"one": {"status": "queued", "progress": 99}}, "version": 1})
+        return committed
+
+    monkeypatch.setattr(job_store, "atomic_save", save_then_replace)
+    assert cp._update_job("one", progress=12)["progress"] == 12
+    assert cp._read_jobs_snapshot()["jobs"]["one"]["progress"] == 99
+
+
+def test_in_place_edit_during_rename_handoff_never_gets_the_earlier_snapshot(job_path, monkeypatch):
+    cp._read_jobs_snapshot()
+    original_replace = os.replace
+
+    def replace_then_edit(source, destination):
+        original_replace(source, destination)
+        if destination == job_path:
+            previous = job_path.stat()
+            payload = job_path.read_bytes()
+            assert b'"progress":12' in payload
+            job_path.write_bytes(payload.replace(b'"progress":12', b'"progress":99'))
+            os.utime(job_path, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+            assert job_path.stat().st_ino == previous.st_ino
+
+    monkeypatch.setattr(os, "replace", replace_then_edit)
+    assert cp._update_job("one", progress=12)["progress"] == 12
+    assert cp._read_jobs_snapshot()["jobs"]["one"]["progress"] == 99
 
 
 def test_replacement_detected_even_with_same_size_and_mtime(job_path):
@@ -348,12 +383,15 @@ def test_read_during_local_replace_waits_for_publication(
     real_decode = cp._decode_jobs_snapshot
     decodes = []
 
-    def paused_save(path, data):
-        real_save(path, data)
+    def paused_save(path, data, **kwargs):
+        # Same signature as atomic_save: the writer passes capture_stat=True
+        # (#560) and publishes from the stat it returns.
+        committed = real_save(path, data, **kwargs)
         replaced.set()
         assert release.wait(timeout=5)
         if fail_after_replace:
             raise OSError("post-replace failure")
+        return committed
 
     def counted_decode(generation):
         decodes.append(generation)
@@ -391,7 +429,7 @@ def test_read_during_local_replace_waits_for_publication(
 def test_failed_local_write_releases_publication_ticket(job_path, monkeypatch):
     old = cp._read_jobs_snapshot()
 
-    def failed_save(*args):
+    def failed_save(*args, **kwargs):  # atomic_save's signature, incl. capture_stat (#560)
         raise OSError("disk full")
 
     monkeypatch.setattr(cp, "atomic_save", failed_save)
@@ -399,3 +437,41 @@ def test_failed_local_write_releases_publication_ticket(job_path, monkeypatch):
         cp._update_job("one", status="completed")
     assert cp._jobs_publish_pending == {}
     assert cp._read_jobs_snapshot() is old
+
+
+
+@pytest.mark.asyncio
+async def test_generation_attempts_published_to_snapshot_are_independent_copies(lab, monkeypatch):
+    """The executor keeps mutating its live `attempts`; the shared snapshot
+    must stay equal to the JSON on disk."""
+    from tests.test_generation_moderation_isolation import (
+        MODERATION, install_provider, queue_silhouettes,
+    )
+
+    job_id, _, _ = queue_silhouettes(lab, monkeypatch, 1)
+    install_provider(monkeypatch, [MODERATION, "done", "done"], [])
+    real_update = cp._update_job
+    published = []  # (object the snapshot served, its JSON when published)
+
+    def spy(update_id, **fields):
+        result = real_update(update_id, **fields)
+        if update_id == job_id and fields.get("generationAttempts"):
+            served = cp._read_jobs_snapshot_object().data["jobs"][job_id]["generationAttempts"]
+            on_disk = json.loads(cp._jobs_path().read_text())["jobs"][job_id]["generationAttempts"]
+            assert served == on_disk
+            published.append((served, json.dumps(served, sort_keys=True)))
+        return result
+
+    monkeypatch.setattr(cp, "_update_job", spy)
+    await cp._run_dossier_generation(job_id)
+    assert cp._load_jobs()["jobs"][job_id]["status"] == "completed"
+    # The retry run publishes more than once; the executor keeps editing its own
+    # map and rows between publications. What an earlier publication served must
+    # not have changed since (it did while the live dict was shared).
+    assert len(published) >= 2
+    assert [json.dumps(served, sort_keys=True) for served, _ in published] == [
+        before for _, before in published
+    ]
+    assert published[0][1] != published[-1][1]
+    final = cp._read_jobs_snapshot_object().data["jobs"][job_id]["generationAttempts"]
+    assert final == json.loads(cp._jobs_path().read_text())["jobs"][job_id]["generationAttempts"]

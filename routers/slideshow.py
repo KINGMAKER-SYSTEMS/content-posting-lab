@@ -1,18 +1,22 @@
 import asyncio
 import base64
+import ipaddress
 import json as _json
+import math
 import random
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urljoin, urlparse
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # Safe filename pattern — alphanumeric, dash, underscore, dot only
 _SAFE_FILENAME_RE = re.compile(r"^[a-zA-Z0-9_\-][a-zA-Z0-9_\-\.]*$")
@@ -30,7 +34,7 @@ from services import sound_cache
 from services.captions import scan_project_captions
 from services.config_errors import ConfigError
 from services.cropper import crop_to_916
-from services.fsutil import safe_rmtree, safe_unlink
+from services.fsutil import is_within, safe_rmtree, safe_unlink
 from services.json_store import atomic_save
 
 router = APIRouter(tags=["slideshow"])
@@ -45,6 +49,9 @@ _MAX_IMAGE_UPLOAD_BYTES = 25 * 1024 * 1024
 _MAX_AUDIO_UPLOAD_BYTES = 50 * 1024 * 1024
 _MAX_IMAGE_FILES = 20
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
+_MAX_BROLL_URL_CHARS = 4_096
+_MAX_BROLL_DOWNLOAD_BYTES = 500 * 1024 * 1024
+_MAX_BROLL_REDIRECTS = 5
 
 _UNSAFE_SLUG_RE = re.compile(r"[^a-zA-Z0-9_\-]")
 
@@ -176,16 +183,20 @@ async def delete_all_images(project: str):
 # ── Rendering ────────────────────────────────────────────────────────────
 
 
+MAX_RENDER_FPS = 60
+MAX_RENDER_SLIDES = 200
+
+
 class SlideConfig(BaseModel):
     image: str  # filename in slideshow-images/
-    duration: float  # seconds
+    duration: float  # seconds; bounded in start_render
 
 
 class RenderRequest(BaseModel):
     project: str
-    slides: list[SlideConfig]
+    slides: list[SlideConfig] = Field(max_length=MAX_RENDER_SLIDES)
     transition: str = "none"  # future: "fade", "crossfade"
-    fps: int = 30
+    fps: int = Field(default=30, ge=1, le=MAX_RENDER_FPS)
 
 
 def _build_slideshow_ffmpeg(
@@ -236,6 +247,7 @@ def _build_slideshow_ffmpeg(
 
 def _run_render(job_id: str, project: str, slides: list[SlideConfig], fps: int):
     """Synchronous render — runs in thread pool."""
+    output_path: Path | None = None
     try:
         jobs[job_id] = {
             "status": "running",
@@ -270,6 +282,13 @@ def _run_render(job_id: str, project: str, slides: list[SlideConfig], fps: int):
         }
 
     except Exception as e:
+        # A timed-out or failed ffmpeg run can leave a half-written mp4 that
+        # GET /renders would list as a finished render. Remove it.
+        if output_path is not None:
+            try:
+                output_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         jobs[job_id] = {
             "status": "error",
             "progress": 0,
@@ -281,6 +300,13 @@ def _run_render(job_id: str, project: str, slides: list[SlideConfig], fps: int):
 async def start_render(body: RenderRequest):
     if not body.slides:
         raise HTTPException(status_code=400, detail="No slides provided")
+    for slide in body.slides:
+        # Checked here, not in a pydantic validator: a rejected NaN would be
+        # echoed back in the 422 body, which cannot be serialized as JSON.
+        try:
+            _check_duration("duration", slide.duration)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
 
     job_id = str(uuid.uuid4())
     jobs[job_id] = {
@@ -420,6 +446,44 @@ class RenderV2Request(BaseModel):
     fps: int = 30
 
 
+MAX_BLOCK_DURATION_S = 120.0
+MIN_SHUFFLE_SPEED_S = 0.02
+MAX_BLOCK1_SEGMENTS = 400
+
+
+def _check_duration(name: str, value: float) -> None:
+    if not math.isfinite(value) or value <= 0 or value > MAX_BLOCK_DURATION_S:
+        raise ValueError(
+            f"{name} must be a finite number above 0 and at most {MAX_BLOCK_DURATION_S:g} seconds"
+        )
+
+
+def _check_shuffle_speed(value: float) -> None:
+    if not math.isfinite(value) or value < MIN_SHUFFLE_SPEED_S:
+        raise ValueError(f"shuffle_speed must be a finite number of at least {MIN_SHUFFLE_SPEED_S:g} seconds")
+
+
+def _validate_block1_timing(duration: float, shuffle_speed: float, beats: list[float] | None = None) -> None:
+    """Refuse timing that would build an unbounded or non-terminating segment list."""
+    _check_duration("duration", duration)
+    if not beats:
+        _check_shuffle_speed(shuffle_speed)
+        if math.ceil(duration / shuffle_speed) > MAX_BLOCK1_SEGMENTS:
+            raise ValueError(
+                f"duration / shuffle_speed would need more than {MAX_BLOCK1_SEGMENTS} slide segments"
+            )
+
+
+def _validate_audio(filename: str, audio_dir: Path) -> Path:
+    """Validate an audio filename and confine its resolved path to its project dir."""
+    if not _SAFE_FILENAME_RE.match(filename):
+        raise ValueError("Invalid audio filename")
+    candidate = audio_dir / filename
+    if not is_within(candidate, audio_dir):
+        raise ValueError("Invalid audio path")
+    return candidate
+
+
 def _validate_image(filename: str, images_dir: Path) -> Path:
     """Validate and return resolved path for an image filename."""
     if not _SAFE_FILENAME_RE.match(filename):
@@ -449,6 +513,8 @@ def _build_block1_cmd(
     If `beats` is provided, photo switches land on the beat timestamps.
     Otherwise, photos cycle at fixed `shuffle_speed` intervals.
     """
+    _validate_block1_timing(duration, shuffle_speed, beats)
+
     # Validate all images first
     image_paths = [_validate_image(img, images_dir) for img in images]
     if not image_paths:
@@ -486,7 +552,7 @@ def _build_block1_cmd(
         # Fixed-interval mode: cycle photos at shuffle_speed cadence
         remaining = duration
         i = 0
-        while remaining > 0.05:
+        while remaining > 0.05 and i < MAX_BLOCK1_SEGMENTS:
             seg_dur = min(shuffle_speed, remaining)
             sequence.append((shuffled[i % len(shuffled)], seg_dur))
             remaining -= shuffle_speed
@@ -549,7 +615,10 @@ def _build_block2_cmd(
     fps: int = 30,
 ) -> list[str]:
     """Build FFmpeg command for Block 2: single static image or video clip."""
-    if not _SAFE_FILENAME_RE.match(source):
+    # Videos may live under provider/prompt directories. Validate the raw
+    # components before Path normalizes away traversal or empty components.
+    components = source.split("/") if source_type == "video" else [source]
+    if not all(_SAFE_FILENAME_RE.fullmatch(part) for part in components):
         raise ValueError(f"Invalid source filename: {source}")
     source_path = source_dir / source
     try:
@@ -664,7 +733,7 @@ def _run_render_v2(job_id: str, body: RenderV2Request):
         audio_path: Path | None = None
         if body.audio:
             audio_dir = get_project_slideshow_audio_dir(body.project)
-            candidate = audio_dir / body.audio
+            candidate = _validate_audio(body.audio, audio_dir)
             if candidate.exists():
                 audio_path = candidate
 
@@ -738,6 +807,11 @@ async def start_render_v2(body: RenderV2Request):
         raise HTTPException(status_code=400, detail="Block 2 needs a source")
     if body.block2.source_type not in ("image", "video"):
         raise HTTPException(status_code=400, detail="Block 2 source_type must be 'image' or 'video'")
+    try:
+        _validate_block1_timing(body.block1.duration, body.block1.shuffle_speed)
+        _check_duration("block2.duration", body.block2.duration)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     job_id = str(uuid.uuid4())
     jobs[job_id] = {"status": "pending", "progress": 0, "message": "Queued..."}
@@ -887,7 +961,7 @@ def _run_meme_batch(job_id: str, body: MemeRenderRequest):
                 audio_path = candidate
         if audio_path is None and body.audio:
             audio_dir = get_project_slideshow_audio_dir(body.project)
-            candidate = audio_dir / body.audio
+            candidate = _validate_audio(body.audio, audio_dir)
             if candidate.exists():
                 audio_path = candidate
 
@@ -957,6 +1031,10 @@ async def start_meme_render(body: MemeRenderRequest):
         raise HTTPException(status_code=400, detail="No images selected")
     if body.batch_size < 1 or body.batch_size > 50:
         raise HTTPException(status_code=400, detail="Batch size must be 1-50")
+    try:
+        _validate_block1_timing(body.duration, body.shuffle_speed, body.beats)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     job_id = str(uuid.uuid4())
     jobs[job_id] = {"status": "pending", "progress": 0, "message": "Queued..."}
@@ -969,6 +1047,13 @@ async def start_meme_render(body: MemeRenderRequest):
 # ── Format Save/Load ────────────────────────────────────────────────────
 
 
+def _format_directory(project: str) -> Path:
+    try:
+        return get_project_slideshow_formats_dir(project)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid project name") from None
+
+
 class SaveFormatRequest(BaseModel):
     project: str
     name: str
@@ -978,7 +1063,7 @@ class SaveFormatRequest(BaseModel):
 
 @router.post("/formats")
 async def save_format(body: SaveFormatRequest):
-    fmt_dir = get_project_slideshow_formats_dir(body.project)
+    fmt_dir = _format_directory(body.project)
     safe_name = safe_slug(body.name)
     if not safe_name:
         raise HTTPException(status_code=400, detail="Invalid format name")
@@ -1008,7 +1093,7 @@ async def save_format(body: SaveFormatRequest):
 
 @router.get("/formats")
 async def list_formats(project: str):
-    fmt_dir = get_project_slideshow_formats_dir(project)
+    fmt_dir = _format_directory(project)
     formats = []
     for p in sorted(fmt_dir.iterdir()):
         if p.suffix == ".json":
@@ -1022,18 +1107,21 @@ async def list_formats(project: str):
 
 @router.get("/formats/{name}")
 async def get_format(name: str, project: str):
-    fmt_dir = get_project_slideshow_formats_dir(project)
+    fmt_dir = _format_directory(project)
     safe_name = safe_slug(name)
     fmt_path = fmt_dir / f"{safe_name}.json"
     if not fmt_path.exists():
         raise HTTPException(status_code=404, detail="Format not found")
-    data = _json.loads(fmt_path.read_text(encoding="utf-8"))
+    try:
+        data = _json.loads(fmt_path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        raise HTTPException(status_code=500, detail="Unable to read format preset") from None
     return {"format": data}
 
 
 @router.delete("/formats/{name}")
 async def delete_format(name: str, project: str):
-    fmt_dir = get_project_slideshow_formats_dir(project)
+    fmt_dir = _format_directory(project)
     safe_name = safe_slug(name)
     fmt_path = fmt_dir / f"{safe_name}.json"
     if not fmt_path.exists():
@@ -1080,8 +1168,8 @@ class BrollMontageRequest(BaseModel):
     # B-roll base layer — one of these (filename takes precedence, then
     # path, then url). At least one is required.
     broll_filename: str | None = None   # in project's videos/ dir
-    broll_path: str | None = None       # absolute path on the volume
-    broll_url: str | None = None        # fetched via yt-dlp / direct download
+    broll_path: str | None = None       # absolute path inside project's videos/ dir
+    broll_url: str | None = None        # public http(s) URL fetched via yt-dlp / curl
 
     # Output spec
     duration: float = 8.0               # seconds
@@ -1107,12 +1195,95 @@ class BrollMontageRequest(BaseModel):
     crf: int = 18
 
 
+def _public_address(value: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return addr.is_global and not addr.is_multicast
+
+
+def _validate_broll_url(url: str, *, resolver=None) -> str:
+    """Validate that a broll_url is public http(s) resolving only to global IPs."""
+    if (
+        not isinstance(url, str)
+        or not url
+        or url != url.strip()
+        or len(url) > _MAX_BROLL_URL_CHARS
+        or any(char.isspace() or ord(char) < 32 for char in url)
+    ):
+        raise ValueError("broll_url must be a valid http(s) URL")
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+    except ValueError as error:
+        raise ValueError("broll_url must be a valid http(s) URL") from error
+    if parsed.scheme not in {"http", "https"}:
+        raise ValueError("broll_url must be http(s)")
+    hostname = parsed.hostname
+    if not hostname or parsed.username is not None or parsed.password is not None:
+        raise ValueError("broll_url must be a public http(s) URL")
+    lowered = hostname.rstrip(".").casefold()
+    if (
+        not lowered
+        or lowered == "localhost"
+        or lowered.endswith((".localhost", ".local", ".internal"))
+    ):
+        raise ValueError("broll_url must resolve only to public addresses")
+    try:
+        literal = ipaddress.ip_address(lowered)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        if not (literal.is_global and not literal.is_multicast):
+            raise ValueError("broll_url must resolve only to public addresses")
+        return url
+    try:
+        canonical_hostname = lowered.encode("idna").decode("ascii").casefold()
+    except UnicodeError as error:
+        raise ValueError("broll_url host is invalid") from error
+    if not canonical_hostname or len(canonical_hostname) > 253:
+        raise ValueError("broll_url host is invalid")
+    resolve_fn = socket.getaddrinfo if resolver is None else resolver
+    resolve_port = port if port is not None else (443 if parsed.scheme == "https" else 80)
+    try:
+        answers = resolve_fn(canonical_hostname, resolve_port, type=socket.SOCK_STREAM)
+    except OSError as error:
+        raise ValueError("broll_url host could not be resolved") from error
+    addresses = {
+        str(answer[4][0])
+        for answer in answers
+        if isinstance(answer, tuple)
+        and len(answer) >= 5
+        and isinstance(answer[4], tuple)
+        and answer[4]
+    }
+    if not addresses or any(not _public_address(address) for address in addresses):
+        raise ValueError("broll_url must resolve only to public addresses")
+    return url
+
+
+def _sanitize_error_text(text: str, max_len: int = 400) -> str:
+    """Strip credentials, query strings, and key-like tokens before surfacing errors."""
+    cleaned = re.sub(r"(https?://)[^/\s@]+@", r"\1[redacted]@", text)
+    cleaned = re.sub(r"(https?://[^\s?#]+)[?#][^\s\"'<>]*", r"\1", cleaned)
+    cleaned = re.sub(r"(?i)\b(bearer|basic)\s+[^\s\"',;]+", r"\1 [redacted]", cleaned)
+    cleaned = re.sub(
+        r"(?i)\b([a-z0-9_]*_key|token|secret|password|passwd|signature|sig|cookie)\s*[:=]\s*[^\s\"',;&]+",
+        r"\1=[redacted]",
+        cleaned,
+    )
+    cleaned = re.sub(r"[A-Za-z0-9+/=_-]{32,}", "[redacted]", cleaned)
+    return cleaned[-max_len:]
+
+
 def _resolve_broll(req: BrollMontageRequest, tmp: Path) -> Path:
     """Resolve the b-roll source to a local file path.
 
-    Precedence: broll_filename (project videos dir) → broll_path (absolute)
-    → broll_url (yt-dlp, then direct download fallback). Raises ValueError
-    with an agent-readable message on any failure.
+    Precedence: broll_filename (project videos dir) → broll_path (absolute,
+    confined to project videos dir) → broll_url (public URL via yt-dlp, then
+    direct download fallback). Raises ValueError with an agent-readable
+    message on any failure.
     """
     # 1) Project video filename
     if req.broll_filename:
@@ -1120,38 +1291,39 @@ def _resolve_broll(req: BrollMontageRequest, tmp: Path) -> Path:
             raise ValueError(f"Invalid broll_filename: {req.broll_filename}")
         video_dir = get_project_video_dir(req.project)
         candidate = video_dir / req.broll_filename
-        try:
-            candidate.resolve().relative_to(video_dir.resolve())
-        except ValueError:
+        if not is_within(candidate, video_dir):
             raise ValueError(f"broll_filename escapes project dir: {req.broll_filename}")
-        if not candidate.exists():
+        resolved = candidate.resolve()
+        if not resolved.is_file():
             raise ValueError(f"broll_filename not found in project videos: {req.broll_filename}")
-        return candidate
+        return resolved
 
-    # 2) Absolute path on the volume
+    # 2) Absolute path confined to the project's videos/ dir
     if req.broll_path:
         p = Path(req.broll_path)
         if not p.is_absolute():
             raise ValueError("broll_path must be absolute")
-        if not p.exists():
+        video_dir = get_project_video_dir(req.project)
+        if not is_within(p, video_dir):
+            raise ValueError("broll_path must be inside the project's videos directory")
+        resolved = p.resolve()
+        if not resolved.is_file():
             raise ValueError(f"broll_path does not exist: {req.broll_path}")
-        if p.suffix.lower() not in VALID_VIDEO_EXTENSIONS:
-            raise ValueError(f"broll_path is not a recognized video: {p.suffix}")
-        return p
+        if resolved.suffix.lower() not in VALID_VIDEO_EXTENSIONS:
+            raise ValueError(f"broll_path is not a recognized video: {resolved.suffix}")
+        return resolved
 
-    # 3) URL — try yt-dlp first (handles YouTube/TikTok/etc), then direct curl
+    # 3) URL — require public address, try yt-dlp first, then bounded direct curl
     if req.broll_url:
-        url = req.broll_url
-        if not re.match(r"^https?://", url):
-            raise ValueError("broll_url must be http(s)")
+        url = _validate_broll_url(req.broll_url)
         out_stub = tmp / "broll_src"
 
-        # yt-dlp path (mirrors services/sound_cache.py flags + cookies)
+        # yt-dlp path (cookies if configured, TLS verified, filesize bounded)
         ytdlp_cmd = [
             "yt-dlp",
             "--no-warnings",
             "--no-playlist",
-            "--no-check-certificates",
+            "--max-filesize", str(_MAX_BROLL_DOWNLOAD_BYTES),
             "-f", "bv*+ba/b",
             "-o", f"{out_stub}.%(ext)s",
         ]
@@ -1162,25 +1334,70 @@ def _resolve_broll(req: BrollMontageRequest, tmp: Path) -> Path:
                 ytdlp_cmd += ["--cookies", str(cookies)]
         except Exception:
             pass
-        ytdlp_cmd.append(url)
+        ytdlp_cmd += ["--", url]
 
         r = subprocess.run(ytdlp_cmd, capture_output=True, timeout=180)
         if r.returncode == 0:
-            files = [p for p in tmp.iterdir() if p.stem == "broll_src"]
+            files = [p for p in tmp.iterdir() if p.stem == "broll_src" and p.is_file()]
             if files:
+                if files[0].stat().st_size > _MAX_BROLL_DOWNLOAD_BYTES:
+                    safe_unlink(files[0])
+                    raise ValueError("broll_url download exceeds maximum allowed size")
                 return files[0]
 
-        # Direct download fallback (plain CDN mp4 links)
+        # Direct download fallback (plain CDN mp4 links).
+        # Validate every redirect hop before following so redirects cannot pivot
+        # to loopback, link-local, RFC1918, or internal hosts.
         dl = out_stub.with_suffix(".mp4")
-        r2 = subprocess.run(
-            ["curl", "-sL", "--max-time", "120",
-             "-A", "Mozilla/5.0", "-o", str(dl), url],
-            capture_output=True, timeout=130,
-        )
-        if r2.returncode == 0 and dl.exists() and dl.stat().st_size > 10000:
-            return dl
+        current_url = url
+        for _ in range(_MAX_BROLL_REDIRECTS + 1):
+            safe_unlink(dl)
+            r2 = subprocess.run(
+                [
+                    "curl", "-sS", "--fail",
+                    "--proto", "=http,https",
+                    "--max-filesize", str(_MAX_BROLL_DOWNLOAD_BYTES),
+                    "--max-time", "120",
+                    "-A", "Mozilla/5.0",
+                    "-w", "%{http_code} %{redirect_url}",
+                    "-o", str(dl),
+                    "--", current_url,
+                ],
+                capture_output=True, timeout=130,
+            )
+            stdout_raw = getattr(r2, "stdout", b"")
+            if isinstance(stdout_raw, bytes):
+                stdout_text = stdout_raw.decode("utf-8", errors="replace").strip()
+            else:
+                stdout_text = str(stdout_raw or "").strip()
+            status_code, _, redirect_target = stdout_text.partition(" ")
+            redirect_target = redirect_target.strip()
+            if (
+                r2.returncode == 0
+                and status_code in {"301", "302", "303", "307", "308"}
+                and redirect_target
+            ):
+                safe_unlink(dl)
+                current_url = _validate_broll_url(urljoin(current_url, redirect_target))
+                continue
+            if (
+                r2.returncode == 0
+                and (not status_code or status_code.startswith("2"))
+                and dl.exists()
+            ):
+                size = dl.stat().st_size
+                if size > _MAX_BROLL_DOWNLOAD_BYTES:
+                    safe_unlink(dl)
+                    raise ValueError("broll_url download exceeds maximum allowed size")
+                if size > 10000:
+                    return dl
+            safe_unlink(dl)
+            break
+        else:
+            safe_unlink(dl)
+            raise ValueError("broll_url exceeded maximum redirects")
 
-        err = r.stderr.decode(errors="replace")[-400:]
+        err = _sanitize_error_text(r.stderr.decode(errors="replace"))
         raise ValueError(f"Could not fetch broll_url via yt-dlp or direct download. {err}")
 
     raise ValueError("Provide one of: broll_filename, broll_path, broll_url")
@@ -1320,7 +1537,7 @@ def _run_broll_montage(job_id: str, req: BrollMontageRequest):
         audio_path: Path | None = None
         if req.audio:
             audio_dir = get_project_slideshow_audio_dir(req.project)
-            cand = audio_dir / req.audio
+            cand = _validate_audio(req.audio, audio_dir)
             if cand.exists():
                 audio_path = cand
 
@@ -1382,7 +1599,7 @@ async def broll_montage_spec():
             "images": {"type": "list[str]", "required": False, "default": "all images in slideshow-images",
                        "desc": "Filenames in the project's slideshow-images dir. Omit to use all."},
             "broll_filename": {"type": "string", "required": False, "desc": "B-roll in the project's videos/ dir."},
-            "broll_path": {"type": "string", "required": False, "desc": "Absolute path to a b-roll video on the volume."},
+            "broll_path": {"type": "string", "required": False, "desc": "Absolute path to a b-roll video inside the project's videos/ dir."},
             "broll_url": {"type": "string", "required": False,
                           "desc": "URL fetched via yt-dlp (YouTube/TikTok/etc), falling back to direct download. Compose with the clipper."},
             "_broll_note": "Provide exactly one b-roll source. Precedence: filename > path > url.",

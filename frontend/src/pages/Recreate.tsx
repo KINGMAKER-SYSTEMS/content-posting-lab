@@ -256,7 +256,7 @@ export function RecreatePage() {
   const deletePastJob = async (jobId: string) => {
     if (!activeProjectName) return;
     try {
-      const response = await fetchApiResponse(`/api/recreate/jobs/${jobId}?project=${encodeURIComponent(activeProjectName)}`, {
+      const response = await fetchApiResponse(`/api/recreate/jobs/${encodeURIComponent(jobId)}?project=${encodeURIComponent(activeProjectName)}`, {
         method: 'DELETE',
       });
       if (!response.ok) {
@@ -639,7 +639,7 @@ export function RecreatePage() {
                           variant="secondary"
                           className="flex-1"
                           onClick={async () => {
-                            setGeneratedPrompt(null);
+                            const previousPrompt = generatedPrompt;
                             setPromptLoading(true);
                             try {
                               const resp = await fetchApiResponse('/api/recreate/generate-prompt', {
@@ -659,6 +659,7 @@ export function RecreatePage() {
                               const data = await resp.json() as { prompt: string };
                               setGeneratedPrompt(data.prompt);
                             } catch (e) {
+                              setGeneratedPrompt(previousPrompt);
                               addNotification('error', e instanceof Error ? e.message : 'Failed to regenerate prompt');
                             } finally {
                               setPromptLoading(false);
@@ -678,7 +679,7 @@ export function RecreatePage() {
                               provider: 'wan-i2v-fast',
                               aspectRatio: '9:16',
                             });
-                            navigate('/generate');
+                            navigate('/create');
                           }}
                         >
                           Send to Generate <ArrowRightIcon size={14} weight="bold" className="inline ml-1" />

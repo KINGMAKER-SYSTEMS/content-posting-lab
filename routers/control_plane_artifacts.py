@@ -23,6 +23,7 @@ from services.control_plane_inventory import TRUCK_CROP_COUNT, TRUCK_RECIPE_ID
 from services.control_plane_job_media import _source_artifact_origin, advertise_origin
 from services.control_plane_job_store import (
     _get_job_or_404,
+    _get_job_snapshot_or_404,
     _jobs_path,
     _load_jobs,
     _save_jobs,
@@ -285,9 +286,19 @@ def job_artifacts(
     return {"schema": RESPONSE_SCHEMA, "jobId": job_id, "artifacts": artifacts}
 
 
+def _signed_artifact_job(job_id: str) -> dict[str, Any]:
+    """Read only. A missing job still gets the writer-locked recheck."""
+    try:
+        return _get_job_snapshot_or_404(job_id)
+    except HTTPException as error:
+        if error.status_code != 404:
+            raise
+        return _get_job_or_404(job_id)
+
+
 @router.get("/v1/jobs/{job_id}/download/{index}")
 def job_download(job_id: str, index: int, token: str = "") -> FileResponse:
-    job = _get_job_or_404(job_id)
+    job = _signed_artifact_job(job_id)
     # The token is the download credential: unguessable, per-job, and the
     # only thing standing between a clip URL and the open internet.
     if not token or not _secrets.compare_digest(token.encode("utf-8"), job["token"].encode("utf-8")):
@@ -308,7 +319,7 @@ def job_download(job_id: str, index: int, token: str = "") -> FileResponse:
 
 @router.get("/v1/jobs/{job_id}/thumbnail/{index}")
 def job_thumbnail(job_id: str, index: int, token: str = "") -> FileResponse:
-    job = _get_job_or_404(job_id)
+    job = _signed_artifact_job(job_id)
     if not token or not _secrets.compare_digest(token.encode("utf-8"), job["token"].encode("utf-8")):
         raise HTTPException(status_code=403, detail="invalid download token")
     if index < 0 or index >= len(job["clips"]):

@@ -7,7 +7,7 @@ import {
   WarningIcon,
   ArrowRightIcon,
 } from '@phosphor-icons/react';
-import { apiUrl, wsUrl, fetchApiResponse } from '../lib/api';
+import { wsUrl, fetchApiResponse, downloadApiFile } from '../lib/api';
 import { EmptyState, ProgressBar } from '../components';
 import { useWebSocket, type WebSocketStatus } from '../hooks/useWebSocket';
 import { useWorkflowStore } from '../stores/workflowStore';
@@ -79,7 +79,7 @@ export function CaptionsPage() {
   const [results, setResults] = useState<CaptionResult[]>([]);
   const [isScraping, setIsScraping] = useState(false);
   const [hasStarted, setHasStarted] = useState(false);
-  const [csvUrl, setCsvUrl] = useState<string | null>(null);
+  const [csvExport, setCsvExport] = useState<{ path: string; filename: string } | null>(null);
   const [lastUsername, setLastUsername] = useState<string | null>(null);
   const [statusText, setStatusText] = useState('Idle');
   const [showStatusSpinner, setShowStatusSpinner] = useState(false);
@@ -98,6 +98,10 @@ export function CaptionsPage() {
   const frameProgressSetRef = useRef<Set<number>>(new Set());
   const ocrProgressSetRef = useRef<Set<number>>(new Set());
   const copyResetTimerRef = useRef<number | null>(null);
+  // The project that owned the current scrape/results. Captured at start so a
+  // global project switch mid-run (the page stays mounted) cannot redirect the
+  // start payload, completion bookkeeping or CSV exports to another project.
+  const scrapeProjectRef = useRef<string | null>(null);
 
   const wsEndpoint = isScraping && jobId ? wsUrl(`/api/captions/ws/${jobId}`) : null;
 
@@ -110,6 +114,14 @@ export function CaptionsPage() {
     () => rows.some((row) => row.ocrStatus === 'scanning'),
     [rows],
   );
+
+  const hasCaptionEdits = useMemo(() => {
+    const ocr = new Map(results.map((r) => [r.index, r.caption]));
+    return rows.some((row) => {
+      const original = ocr.get(row.index) ?? row.caption;
+      return row.caption !== original;
+    });
+  }, [results, rows]);
 
   const hasPendingSkeleton = useMemo(
     () => rows.some((row) => row.frameStatus === 'pending' && !row.b64),
@@ -254,8 +266,12 @@ export function CaptionsPage() {
         setStatusText('Complete');
         setLogs((prev) => [...prev, `[done] Completed ${data.results.length} results`]);
         setResults(data.results || []);
-        if (activeProjectName && data.username) {
-          setCsvUrl(apiUrl(`/api/captions/export/${encodeURIComponent(data.username)}?project=${encodeURIComponent(activeProjectName)}`));
+        const scrapeProject = scrapeProjectRef.current ?? activeProjectName;
+        if (scrapeProject && data.username) {
+          setCsvExport({
+            path: `/api/captions/export/${encodeURIComponent(data.username)}?project=${encodeURIComponent(scrapeProject)}`,
+            filename: `${data.username}_captions.csv`,
+          });
           addScrapedCaption(data.username);
           incrementBurnReadyCount(data.results.length > 0 ? 1 : 0);
           addNotification('success', `${data.results.length} captions scraped from @${data.username}`);
@@ -282,12 +298,13 @@ export function CaptionsPage() {
 
   const { status, error, sendMessage, reconnect, clearStartPayload } = useWebSocket(wsEndpoint, {
     onOpen: () => {
-      if (!activeProjectName) return;
+      const startProject = scrapeProjectRef.current ?? activeProjectName;
+      if (!startProject) return;
       setStatusText('Scanning profile...');
       setShowStatusSpinner(true);
       sendMessage({
         action: 'start', profile_url: profileUrl,
-        max_videos: maxVideos, sort: sortBy, project: activeProjectName,
+        max_videos: maxVideos, sort: sortBy, project: startProject,
       });
     },
     onMessage: (event) => {
@@ -319,12 +336,13 @@ export function CaptionsPage() {
   const handleStart: FormEventHandler<HTMLFormElement> = (event) => {
     event.preventDefault();
     if (!profileUrl || !activeProjectName) return;
+    scrapeProjectRef.current = activeProjectName;
     setJobId(Math.random().toString(36).slice(2, 10));
     setHasStarted(true);
     setActiveTab('grid');
     setLogs([]);
     setResults([]);
-    setCsvUrl(null);
+    setCsvExport(null);
     setLastUsername(null);
     setStatusText('Connecting...');
     setShowStatusSpinner(true);
@@ -347,7 +365,7 @@ export function CaptionsPage() {
       return;
     }
     primeBurnSelection({ captionSource: lastUsername });
-    navigate('/burn');
+    navigate('/captions/burn');
   };
 
   const updateCaptionValue = (index: number, value: string) => {
@@ -366,9 +384,21 @@ export function CaptionsPage() {
     }
   };
 
+  const downloadCsvFile = async (path: string, filename: string) => {
+    try {
+      await downloadApiFile(path, filename);
+    } catch (e) {
+      addNotification('error', e instanceof Error ? e.message : 'Failed to download CSV');
+    }
+  };
+
   const exportCsv = () => {
-    if (lastUsername && activeProjectName) {
-      window.open(apiUrl(`/api/captions/export/${encodeURIComponent(lastUsername)}?project=${encodeURIComponent(activeProjectName)}`), '_blank');
+    const exportProject = scrapeProjectRef.current ?? activeProjectName;
+    if (lastUsername && exportProject && !hasCaptionEdits) {
+      void downloadCsvFile(
+        `/api/captions/export/${encodeURIComponent(lastUsername)}?project=${encodeURIComponent(exportProject)}`,
+        `${lastUsername}_captions.csv`,
+      );
       return;
     }
     const csvRows = ['video_id,video_url,caption,error'];
@@ -379,7 +409,7 @@ export function CaptionsPage() {
     const href = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = href;
-    a.download = 'captions.csv';
+    a.download = `${lastUsername ?? 'captions'}_captions.csv`;
     a.click();
     URL.revokeObjectURL(href);
   };
@@ -488,7 +518,7 @@ export function CaptionsPage() {
         <CaptionHistory
           projectName={activeProjectName}
           onNotification={addNotification}
-          onJumpToBurn={(username) => { primeBurnSelection({ captionSource: username }); navigate('/burn'); }}
+          onJumpToBurn={(username) => { primeBurnSelection({ captionSource: username }); navigate('/captions/burn'); }}
         />
       </div>
 
@@ -503,9 +533,12 @@ export function CaptionsPage() {
                   Use in Burn <ArrowRightIcon size={14} weight="bold" className="inline ml-1" />
                 </Button>
               ) : null}
-              {csvUrl ? (
-                <Button asChild variant="outline">
-                  <a href={csvUrl} download>Download CSV</a>
+              {csvExport ? (
+                <Button
+                  variant="outline"
+                  onClick={() => void downloadCsvFile(csvExport.path, csvExport.filename)}
+                >
+                  Download CSV
                 </Button>
               ) : null}
             </div>
@@ -766,6 +799,17 @@ function CaptionHistory({
     }
   };
 
+  const handleDownloadBatchCsv = async (username: string) => {
+    try {
+      await downloadApiFile(
+        `/api/captions/export/${encodeURIComponent(username)}?project=${encodeURIComponent(projectName)}`,
+        `${username}_captions.csv`,
+      );
+    } catch (e) {
+      onNotification('error', e instanceof Error ? e.message : 'Failed to download CSV');
+    }
+  };
+
   return (
     <div className="mt-6 border-t-2 border-border pt-4">
       <button
@@ -844,13 +888,13 @@ function CaptionHistory({
                   >
                     Rename
                   </button>
-                  <a
-                    href={apiUrl(`/api/captions/export/${encodeURIComponent(batch.username)}?project=${encodeURIComponent(projectName)}`)}
-                    download
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadBatchCsv(batch.username)}
                     className="text-[10px] font-bold text-muted-foreground hover:text-foreground"
                   >
                     CSV
-                  </a>
+                  </button>
                 </div>
               </div>
             ))

@@ -211,6 +211,21 @@ def test_boat_contract_is_commissioned_after_operator_lifted_quarantine():
     )
 
 
+def test_christmas_catalog_and_contract_pins_match_the_live_prompt_bank():
+    from services.control_plane_generation import load_prompt_catalog
+
+    _, catalog_hash = load_prompt_catalog("pov-seasonal")
+    contracts, _ = load_format_contracts()
+    profiles, _ = load_engine_registry()
+    contract = contracts["pov-seasonal"]
+    profile = profiles["pov-seasonal"]
+    assert contract.creative_authority == CreativeAuthority(
+        "prompt_family", "christmas-pov", f"sha256:{catalog_hash}",
+    )
+    assert profile.executor_version == f"sha256:{catalog_hash}"
+    assert profile.format_contract_version == f"sha256:{contract.contract_hash}"
+
+
 def test_silhouette_contract_is_commissioned_after_operator_lifted_quarantine():
     contracts, _ = load_format_contracts()
     profiles, _ = load_engine_registry()
@@ -251,6 +266,24 @@ def test_silhouette_stills_do_not_reversion_unrelated_prompt_families():
     for slug in ("coffee-tok", "truck-scenic"):
         assert profiles[slug].executor_version == f"sha256:{shared_hash}"
     assert profiles["silhouette-truck"].executor_version == f"sha256:{still_hash}"
+
+
+def test_truck_scenic_local_engine_overlay_adds_one_provider_without_reversioning():
+    from services.control_plane_generation import load_prompt_catalog
+
+    shared, shared_hash = load_prompt_catalog()
+    truck, truck_hash = load_prompt_catalog("truck-scenic")
+    # truck-scenic stays pinned to the shared catalog, so saved Dossier
+    # selections keep their versions; the overlay only adds local-h3.
+    assert truck_hash == shared_hash
+    assert "local-h3" not in shared["providers"]
+    assert set(truck["providers"]) == set(shared["providers"]) | {"local-h3"}
+    for field in ("formats", "families"):
+        assert truck[field] == shared[field], field
+    for key, value in shared["providers"].items():
+        assert truck["providers"][key] == value, key
+    assert truck["families"]["truck"]["provider"] == "hailuo"
+    assert truck["providers"]["local-h3"]["cost_per_gen_usd"] == 0
 
 
 def test_failed_legacy_archives_are_not_registered_recipes():

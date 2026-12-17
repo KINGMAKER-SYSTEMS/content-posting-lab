@@ -1,6 +1,8 @@
 """Job management keeps current and legacy jobs within their clip directory."""
 
 import json
+import threading
+from pathlib import Path
 from urllib.parse import quote
 from zipfile import ZipFile
 
@@ -8,6 +10,7 @@ import pytest
 
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from routers import clipper
 
@@ -228,3 +231,297 @@ def test_path_components_are_rejected(monkeypatch, tmp_path):
             raise AssertionError(f"accepted unsafe job ID {job_id!r}")
     assert (outside / "keep.txt").read_text() == "keep"
     assert removed == []
+
+
+# ── Caller-supplied source paths are confined to the project's clips/ ──
+#
+# trim-batch, process-batch and the socket pipeline all take a source video
+# path from the request. Unconfined, any volume file (reserved service-state
+# directories, another project's media) could be clipped into the publicly
+# served `/projects/.../clips/` tree and mirrored to R2.
+
+def _recording_ffmpeg(monkeypatch):
+    calls = []
+
+    async def fake_info(path):
+        calls.append(("info", str(path)))
+        return {"duration": 10.0, "width": 1080, "height": 1920}
+
+    async def fake_clip(source, output, start, duration, width, height):
+        calls.append(("clip", str(source), str(output)))
+        Path(output).write_bytes(b"clip")
+        return True
+
+    monkeypatch.setattr(clipper, "_get_video_info", fake_info)
+    monkeypatch.setattr(clipper, "_clip_segment", fake_clip)
+    return calls
+
+
+def _private_source(tmp_path):
+    private = tmp_path / "private"
+    private.mkdir()
+    source = private / "source.mp4"
+    source.write_bytes(b"private bytes")
+    return source
+
+
+def _unsafe_sources(clipper_dir, private_source):
+    """Paths that must never be read: outside, traversal, and a symlink out."""
+    link = clipper_dir / "_staging_0123456789ab"
+    link.mkdir(parents=True, exist_ok=True)
+    (link / "escape.mp4").symlink_to(private_source)
+    return [
+        str(private_source),
+        "../private/source.mp4",
+        f"{clipper_dir}/../../private/source.mp4",
+        str(link / "escape.mp4"),
+        str(clipper_dir),
+    ]
+
+
+@pytest.mark.parametrize("source_index", range(5))
+def test_trim_batch_refuses_source_outside_clips(monkeypatch, tmp_path, source_index):
+    clipper_dir = tmp_path / "project" / "clips"
+    clipper_dir.mkdir(parents=True)
+    private_source = _private_source(tmp_path)
+    bad = _unsafe_sources(clipper_dir, private_source)[source_index]
+    calls = _recording_ffmpeg(monkeypatch)
+    client = _client(monkeypatch, clipper_dir)
+
+    response = client.post("/api/clipper/trim-batch", json={
+        "project": "project",
+        "batch_id": "0123456789ab",
+        "trims": [{"path": bad, "start": 0.0, "end": 3.0}],
+    })
+
+    assert response.status_code == 400, response.text
+    assert calls == []
+    assert private_source.read_bytes() == b"private bytes"
+    assert [child.name for child in clipper_dir.iterdir()] == ["_staging_0123456789ab"]
+    assert not list((clipper_dir.parent).glob("clip_*.mp4"))
+
+
+@pytest.mark.parametrize("source_index", range(5))
+def test_process_batch_refuses_source_outside_clips(monkeypatch, tmp_path, source_index):
+    clipper_dir = tmp_path / "project" / "clips"
+    clipper_dir.mkdir(parents=True)
+    private_source = _private_source(tmp_path)
+    bad = _unsafe_sources(clipper_dir, private_source)[source_index]
+    calls = _recording_ffmpeg(monkeypatch)
+    started = []
+    monkeypatch.setattr(clipper.r2, "is_configured", lambda: False)
+
+    async def fake_batch(*args, **kwargs):
+        started.append(args)
+
+    monkeypatch.setattr(clipper, "_run_batch_job", fake_batch)
+    client = _client(monkeypatch, clipper_dir)
+
+    response = client.post("/api/clipper/process-batch", json={
+        "project": "project",
+        "batch_id": "0123456789ab",
+        "clip_length": 3,
+        "sources": [{"path": bad, "trim_start": 0.0, "trim_end": 6.0}],
+    })
+
+    assert response.status_code == 400, response.text
+    assert calls == []
+    assert started == []
+    assert private_source.read_bytes() == b"private bytes"
+    assert [child.name for child in clipper_dir.iterdir()] == ["_staging_0123456789ab"]
+
+
+def test_process_batch_accepts_staged_source_inside_clips(monkeypatch, tmp_path):
+    clipper_dir = tmp_path / "project" / "clips"
+    staged = clipper_dir / "_staging_0123456789ab"
+    staged.mkdir(parents=True)
+    (staged / "source.mp4").write_bytes(b"staged bytes")
+    calls = _recording_ffmpeg(monkeypatch)
+    started = []
+
+    async def fake_batch(job_id, project, batch_id, clip_length, sources):
+        started.append(job_id)
+
+    monkeypatch.setattr(clipper, "_run_batch_job", fake_batch)
+    client = _client(monkeypatch, clipper_dir)
+
+    response = client.post("/api/clipper/process-batch", json={
+        "project": "project",
+        "batch_id": "0123456789ab",
+        "clip_length": 3,
+        "sources": [{"path": str(staged / "source.mp4"), "trim_start": 0.0, "trim_end": 6.0}],
+    })
+
+    assert response.status_code == 200, response.text
+    assert response.json()["total_clips"] == 2
+    assert calls == []
+    assert len(started) == 1
+
+
+def test_trim_batch_accepts_staged_source_inside_clips(monkeypatch, tmp_path):
+    clipper_dir = tmp_path / "project" / "clips"
+    staged = clipper_dir / "_staging_0123456789ab"
+    staged.mkdir(parents=True)
+    (staged / "source.mp4").write_bytes(b"staged bytes")
+    calls = _recording_ffmpeg(monkeypatch)
+    client = _client(monkeypatch, clipper_dir)
+
+    response = client.post("/api/clipper/trim-batch", json={
+        "project": "project",
+        "batch_id": "0123456789ab",
+        "trims": [{"path": str(staged / "source.mp4"), "start": 0.0, "end": 3.0}],
+    })
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok_count"] == 1
+    assert [call[0] for call in calls] == ["info", "clip"]
+    assert calls[1][1] == str((staged / "source.mp4").resolve())
+    assert (clipper_dir / body["job_id"] / "clip_001.mp4").exists()
+    assert not staged.exists()
+
+
+def _ws_pipeline_recorder(monkeypatch):
+    """Record pipeline scheduling without running ffmpeg, and wake the test."""
+    recorded = []
+    woke = threading.Event()
+
+    async def fake_local(*args, **kwargs):
+        recorded.append(args)
+        woke.set()
+
+    async def fake_remote(*args, **kwargs):
+        recorded.append(args)
+        woke.set()
+
+    monkeypatch.setattr(clipper, "_run_pipeline_local", fake_local)
+    monkeypatch.setattr(clipper, "_run_pipeline", fake_remote)
+    return recorded, woke
+
+
+def test_ws_refuses_source_outside_clips(monkeypatch, tmp_path):
+    clipper_dir = tmp_path / "project" / "clips"
+    staged = clipper_dir / "clip-project-09291234-abcd"
+    staged.mkdir(parents=True)
+    (staged / "source.mp4").write_bytes(b"staged bytes")
+    private_source = _private_source(tmp_path)
+    (staged / "escape.mp4").symlink_to(private_source)
+    recorded, _woke = _ws_pipeline_recorder(monkeypatch)
+    client = _client(monkeypatch, clipper_dir)
+
+    for bad in (str(private_source), str(staged / "escape.mp4"), "../private/source.mp4"):
+        with client.websocket_connect("/api/clipper/ws/clip-project-09291234-abcd") as ws:
+            ws.send_text(json.dumps({
+                "action": "start_local",
+                "source_path": bad,
+                "project": "project",
+            }))
+            message = json.loads(ws.receive_text())
+        assert message["event"] == "error", message
+
+    assert recorded == []
+    assert private_source.read_bytes() == b"private bytes"
+    assert not list(clipper_dir.parent.glob("clip_*.mp4"))
+
+
+@pytest.mark.parametrize("job_id", ["%2E%2E", "linked-job", "..%2Foutside"])
+def test_ws_refuses_traversal_and_symlink_job_ids(monkeypatch, tmp_path, job_id):
+    clipper_dir = tmp_path / "project" / "clips"
+    staged = clipper_dir / "_staging_0123456789ab"
+    staged.mkdir(parents=True)
+    (staged / "source.mp4").write_bytes(b"staged bytes")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (clipper_dir / "linked-job").symlink_to(outside, target_is_directory=True)
+    recorded, _woke = _ws_pipeline_recorder(monkeypatch)
+    client = _client(monkeypatch, clipper_dir)
+
+    message = None
+    try:
+        with client.websocket_connect(f"/api/clipper/ws/{job_id}") as ws:
+            ws.send_text(json.dumps({
+                "action": "start_local",
+                "source_path": str(staged / "source.mp4"),
+                "project": "project",
+            }))
+            message = json.loads(ws.receive_text())
+    except WebSocketDisconnect:
+        # A job ID carrying a path separator never matches the socket route at
+        # all, which refuses it just as firmly as the in-handler check.
+        message = None
+
+    assert message is None or message["event"] == "error", message
+    assert recorded == []
+    assert list(outside.iterdir()) == []
+    assert not list(clipper_dir.parent.glob("clip_*.mp4"))
+    assert sorted(child.name for child in clipper_dir.iterdir()) == ["_staging_0123456789ab", "linked-job"]
+
+
+def test_ws_runs_pipeline_for_confined_source_and_job_id(monkeypatch, tmp_path):
+    clipper_dir = tmp_path / "project" / "clips"
+    job_id = "clip-project-09291234-abcd"
+    job_dir = clipper_dir / job_id
+    job_dir.mkdir(parents=True)
+    (job_dir / "source.mp4").write_bytes(b"staged bytes")
+    recorded, woke = _ws_pipeline_recorder(monkeypatch)
+    client = _client(monkeypatch, clipper_dir)
+
+    with client.websocket_connect(f"/api/clipper/ws/{job_id}") as ws:
+        ws.send_text(json.dumps({
+            "action": "start_local",
+            "source_path": str(job_dir / "source.mp4"),
+            "project": "project",
+        }))
+        assert woke.wait(5), "pipeline was not scheduled"
+
+    assert len(recorded) == 1
+    assert recorded[0][0] == job_id
+    assert Path(recorded[0][1]) == (job_dir / "source.mp4").resolve()
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        {"clip_min": 0, "clip_max": 0},
+        {"clip_min": 8, "clip_max": 0.0001},
+        {"clip_min": -1, "clip_max": 5},
+        {"clip_min": 5, "clip_max": 3},
+        {"clip_min": "nan", "clip_max": 15},
+        {"clip_min": 8, "clip_max": "inf"},
+    ],
+)
+@pytest.mark.parametrize("action", ["start", "start_local"])
+def test_ws_rejects_invalid_clip_bounds_with_error_event(monkeypatch, tmp_path, action, bounds):
+    clipper_dir = tmp_path / "project" / "clips"
+    job_id = "clip-project-09291234-abcd"
+    job_dir = clipper_dir / job_id
+    job_dir.mkdir(parents=True)
+    (job_dir / "source.mp4").write_bytes(b"staged bytes")
+    recorded, _woke = _ws_pipeline_recorder(monkeypatch)
+    client = _client(monkeypatch, clipper_dir)
+
+    message = {"action": action, "project": "project", **bounds}
+    if action == "start":
+        message["video_url"] = "https://example.com/video.mp4"
+    else:
+        message["source_path"] = str(job_dir / "source.mp4")
+    with client.websocket_connect(f"/api/clipper/ws/{job_id}") as ws:
+        ws.send_text(json.dumps(message))
+        reply = json.loads(ws.receive_text())
+
+    assert reply["event"] == "error", reply
+    assert recorded == []
+
+
+@pytest.mark.parametrize("clip_length", ["nan", "inf", "-inf", "abc", 0.5])
+def test_process_batch_rejects_non_finite_or_small_clip_length(monkeypatch, tmp_path, clip_length):
+    clipper_dir = tmp_path / "project" / "clips"
+    client = _client(monkeypatch, clipper_dir)
+
+    response = client.post("/api/clipper/process-batch", json={
+        "project": "project",
+        "clip_length": clip_length,
+        "sources": ["x.mp4"],
+    })
+
+    assert response.status_code == 400

@@ -312,13 +312,14 @@ def test_a_paired_final_whose_rate_cannot_be_read_uses_30_fps(tmp_path, monkeypa
 
 # -- the final: rate changes and duration repairs (#209 step 2) -------------
 
-def _sync_source_at(root: Path, rate: str) -> Path:
-    """A clip at ``rate`` with one white frame at 0.6 s and a 1 kHz beep at the same 0.6 s."""
+def _sync_source_at(root: Path, rate: str, flash: float = 0.6) -> Path:
+    """A clip at ``rate`` with one white frame at ``flash`` s and a 1 kHz beep at 0.6 s."""
     path = root / f"sync-{rate}.mp4"
     _ffmpeg("-f", "lavfi", "-i", f"testsrc2=size=540x960:rate={rate}:duration=4",
             "-f", "lavfi", "-i",
             "aevalsrc='if(between(t,0.6,0.6333),0.8*sin(2*PI*1000*t),0)':s=48000:d=4",
-            "-vf", "drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='between(t,0.595,0.605)'",
+            "-vf", "drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:"
+                   f"enable='between(t,{flash - 0.005:.6f},{flash + 0.005:.6f})'",
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-threads", "2",
             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-shortest", str(path))
     return path
@@ -347,6 +348,62 @@ def test_a_lone_final_that_drops_frames_keeps_picture_and_sound_together(tmp_pat
         flash = _flash_time(final)
     except AssertionError:
         pytest.fail(f"{rate}p final dropped the frame that lines up with the beep: its frames are off the sound's clock")
+    drift = (flash - _beep_time(final)) - before
+    assert abs(drift) < 1 / float(expected) / 2, f"{rate}p final moved the picture {drift * 1000:+.1f} ms off the sound"
+
+
+def _sync_source_a_tick_early(root: Path, rate: str) -> tuple[Path, Fraction]:
+    """``_sync_source_at`` with every frame one timestamp tick before the sound's frame grid.
+
+    The picture starts one tick short of one frame after the sound, so the
+    white frame (drawn one frame early) lands one tick before the beep. One
+    tick early is all it took for the final to keep the frames between grid
+    points (#767). Returns the clip and the tick.
+    """
+    native = Fraction(int(rate))
+    scale = 256 * int(rate)  # the mp4 muxer's own timescale for these rates
+    tick = Fraction(1, scale)
+    flash = Fraction(3, 5) - 1 / native
+    path = root / f"tick-early-{rate}.mp4"
+    _ffmpeg("-f", "lavfi", "-i", f"testsrc2=size=540x960:rate={rate}:duration=4",
+            "-f", "lavfi", "-i",
+            "aevalsrc='if(between(t,0.6,0.6333),0.8*sin(2*PI*1000*t),0)':s=48000:d=4",
+            "-vf", "drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:"
+                   f"enable='between(t,{float(flash) - 0.005:.6f},{float(flash) + 0.005:.6f})',"
+                   f"settb=1/{scale},setpts=PTS+{scale // int(rate) - 1}",
+            # The tick survives to the file only on the tick's own clock: the
+            # encoder's (else 1/rate), the track's and the movie's (else 1 ms).
+            "-fps_mode", "passthrough", "-enc_time_base:v", f"1/{scale}",
+            "-video_track_timescale", str(scale), "-movie_timescale", str(scale),
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-threads", "2",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-shortest", str(path))
+    raw = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                          "packet=pts", "-of", "csv=p=0", str(path)],
+                         check=True, timeout=60, capture_output=True, text=True).stdout
+    first = min(int(value) for value in raw.split()) * tick
+    assert first == 1 / native - tick, f"picture starts at {first}, not one tick before the second frame"
+    return path, tick
+
+
+@pytest.mark.parametrize("paired", [False, True])
+@pytest.mark.parametrize("rate,expected", [("50", Fraction(25)), ("60", Fraction(30))])
+def test_a_final_that_drops_frames_keeps_the_frame_nearest_the_beat_a_tick_off_the_grid(
+        tmp_path, rate, expected, paired):
+    # fps alone keeps the last frame that rounds onto a grid point. A frame
+    # between grid points rounds exactly half way, so with every frame one
+    # tick early it rounded down and was kept: the white frame, one tick
+    # before the beep, was dropped for the frame one body frame later (the
+    # failure on main at fe187cf, #767).
+    source, tick = _sync_source_a_tick_early(tmp_path, rate)
+    before = _flash_time(source) - _beep_time(source)
+    assert abs(before + float(tick)) < 0.001  # the picture is one tick ahead of the sound
+    final = tmp_path / "final.mp4"
+    _final(source, final, paired)
+    _assert_clean(final, expected, f"{rate}p {'paired' if paired else 'lone'} final, a tick early")
+    try:
+        flash = _flash_time(final)
+    except AssertionError:
+        pytest.fail(f"{rate}p final kept the frame after the one on the beat")
     drift = (flash - _beep_time(final)) - before
     assert abs(drift) < 1 / float(expected) / 2, f"{rate}p final moved the picture {drift * 1000:+.1f} ms off the sound"
 

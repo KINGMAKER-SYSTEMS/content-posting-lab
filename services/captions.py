@@ -5,10 +5,13 @@ project caption banks (scraped TikTok caption CSVs).
 """
 
 import csv
+import logging
 from pathlib import Path
 
 import project_manager
 from project_manager import get_project_caption_dir
+
+log = logging.getLogger(__name__)
 
 
 # Canonical caption-row primitive. Every caption — scraped or TOS-imported —
@@ -38,12 +41,12 @@ def load_captions(csv_path: Path) -> list[dict]:
             captions.append(
                 {
                     "text": text,
-                    "video_id": row.get("video_id", ""),
-                    "video_url": row.get("video_url", ""),
+                    "video_id": row.get("video_id") or "",
+                    "video_url": row.get("video_url") or "",
                     "creator": (row.get("creator") or "").lstrip("@"),
-                    "sound_id": row.get("sound_id", ""),
-                    "song": row.get("song", ""),
-                    "mood": row.get("mood", ""),
+                    "sound_id": row.get("sound_id") or "",
+                    "song": row.get("song") or "",
+                    "mood": row.get("mood") or "",
                     "views": views,
                 }
             )
@@ -68,7 +71,11 @@ def scan_project_captions(project: str) -> list[dict]:
             continue
         csv_path = user_dir / "captions.csv"
         if csv_path.exists():
-            caps = load_captions(csv_path)
+            try:
+                caps = load_captions(csv_path)
+            except (OSError, UnicodeDecodeError, csv.Error) as exc:
+                log.warning("Skipping unreadable caption CSV %s: %s", csv_path, exc)
+                continue
             sources.append(
                 {
                     "username": user_dir.name,
@@ -94,7 +101,7 @@ def caption_facets(sources: list[dict]) -> dict:
             if c.get("creator"):
                 creators.add(c["creator"])
             if c.get("sound_id"):
-                sounds.setdefault(c["sound_id"], c.get("song", ""))
+                sounds.setdefault(c["sound_id"], c.get("song") or "")
             if c.get("mood"):
                 moods.add(c["mood"])
     return {

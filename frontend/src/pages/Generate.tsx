@@ -95,6 +95,21 @@ function deliveredFileCount(videos: VideoEntry[]): number {
   }, 0);
 }
 
+function doneVideoPaths(videos: VideoEntry[]): string[] {
+  const out: string[] = [];
+  for (const v of videos) {
+    if (v.status !== 'done') continue;
+    if (v.crops && v.crops.length > 0) {
+      for (const c of v.crops) {
+        if (c.file) out.push(c.file);
+      }
+    } else if (v.file) {
+      out.push(v.file);
+    }
+  }
+  return out;
+}
+
 interface PromptEntry {
   prompt: string;
   provider: string;
@@ -185,7 +200,13 @@ function dataUriToFile(dataUri: string, filename: string): File {
   return new File([arr], filename, { type: mime });
 }
 
-const activePolls = new Set<string>();
+interface ActivePoll {
+  timerId: ReturnType<typeof setTimeout> | null;
+  controller: AbortController | null;
+  cancelled: boolean;
+}
+
+const activePolls = new Map<string, ActivePoll>();
 const POLL_TIMEOUT_MS = 15 * 60 * 1000;
 
 interface PollStatus {
@@ -211,19 +232,44 @@ export function getPollStatus(jobId: string): PollStatus | undefined {
   return pollStatus.get(jobId);
 }
 
+function stopAllPolling() {
+  for (const poll of activePolls.values()) {
+    poll.cancelled = true;
+    if (poll.timerId !== null) {
+      clearTimeout(poll.timerId);
+      poll.timerId = null;
+    }
+    if (poll.controller !== null) {
+      poll.controller.abort();
+      poll.controller = null;
+    }
+  }
+  activePolls.clear();
+  if (pollStatus.size > 0) {
+    pollStatus.clear();
+    notifyPollListeners();
+  }
+}
+
 function startPolling(
   jobId: string,
   onUpdate: (job: Job) => void,
   onComplete: (job: Job) => void,
 ) {
   if (activePolls.has(jobId)) return;
-  activePolls.add(jobId);
+  const poll: ActivePoll = { timerId: null, controller: null, cancelled: false };
+  activePolls.set(jobId, poll);
   const startedAt = Date.now();
   pollStatus.set(jobId, { startedAt, lastTickAt: startedAt, reconnecting: false });
   notifyPollListeners();
   let consecutiveErrors = 0;
 
+  const isStale = () => poll.cancelled || activePolls.get(jobId) !== poll;
+
   const tick = async () => {
+    poll.timerId = null;
+    if (isStale()) return;
+
     if (Date.now() - startedAt > POLL_TIMEOUT_MS) {
       activePolls.delete(jobId);
       pollStatus.delete(jobId);
@@ -238,10 +284,18 @@ function startPolling(
       return;
     }
 
+    const controller = new AbortController();
+    poll.controller = controller;
+
     try {
-      const res = await fetchApiResponse(`/api/video/jobs/${jobId}`);
+      const res = await fetchApiResponse(`/api/video/jobs/${jobId}`, {
+        signal: controller.signal,
+      });
+      if (isStale()) return;
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const job: Job = await res.json();
+      if (isStale()) return;
+      poll.controller = null;
       consecutiveErrors = 0;
       const prev = pollStatus.get(jobId);
       if (prev) {
@@ -249,10 +303,11 @@ function startPolling(
         notifyPollListeners();
       }
       onUpdate(job);
+      if (isStale()) return;
 
       const allDone = job.videos.every(isTerminal);
       if (!allDone) {
-        setTimeout(tick, 2000);
+        poll.timerId = setTimeout(tick, 2000);
       } else {
         activePolls.delete(jobId);
         pollStatus.delete(jobId);
@@ -260,6 +315,8 @@ function startPolling(
         onComplete(job);
       }
     } catch {
+      poll.controller = null;
+      if (isStale()) return;
       consecutiveErrors++;
       const prev = pollStatus.get(jobId);
       if (prev) {
@@ -279,7 +336,7 @@ function startPolling(
         });
         return;
       }
-      setTimeout(tick, 3000);
+      poll.timerId = setTimeout(tick, 3000);
     }
   };
   tick();
@@ -377,6 +434,7 @@ export function GeneratePage() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastImageInputRef = useRef<HTMLInputElement>(null);
+  const prevCleanupProviderRef = useRef('');
   const applyingPrefillRef = useRef(false);
 
   const onUpdateRef = useRef<(job: Job) => void>(() => {});
@@ -473,18 +531,27 @@ export function GeneratePage() {
 
   // Recover jobs from backend on mount / project change
   useEffect(() => {
-    if (!activeProjectName) return;
+    stopAllPolling();
+    if (!activeProjectName) {
+      return () => {
+        stopAllPolling();
+      };
+    }
     let cancelled = false;
+    const controller = new AbortController();
 
     // Clear old project's jobs and stop all active polls
     clearGenerateJobs();
-    activePolls.clear();
 
     const recover = async () => {
       try {
-        const res = await fetchApiResponse(`/api/video/jobs?project=${encodeURIComponent(activeProjectName)}`);
+        const res = await fetchApiResponse(
+          `/api/video/jobs?project=${encodeURIComponent(activeProjectName)}`,
+          { signal: controller.signal },
+        );
         if (!res.ok || cancelled) return;
         const serverJobs: Job[] = await res.json();
+        if (cancelled) return;
 
         for (const job of serverJobs) {
           setGenerateJob(job);
@@ -499,10 +566,16 @@ export function GeneratePage() {
     };
     recover();
 
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      controller.abort();
+      stopAllPolling();
+    };
   }, [activeProjectName, setGenerateJob, clearGenerateJobs, stableOnUpdate, stableOnComplete]);
 
   useEffect(() => {
+    const providerChanged = prevCleanupProviderRef.current !== selectedProvider;
+    prevCleanupProviderRef.current = selectedProvider;
     // Skip cleanup when prefill is being applied — the prefill sets provider
     // and then immediately sets lastImageFile, so the cleanup would clobber it.
     if (applyingPrefillRef.current) return;
@@ -519,13 +592,20 @@ export function GeneratePage() {
     }
     setExtraParams(defaults);
     setAdvancedOpen(false);
-    setLastImageFile(null);
-    if (lastImageInputRef.current) lastImageInputRef.current.value = '';
+    // Schemas arriving late for an unchanged provider only reseed defaults;
+    // the last frame is dropped only when the provider itself changed.
+    if (providerChanged) {
+      setLastImageFile(null);
+      if (lastImageInputRef.current) lastImageInputRef.current.value = '';
+    }
   }, [selectedProvider, providerSchemas]);
 
   // Consume generatePrefill from Recreate → Generate workflow
   useEffect(() => {
     if (!generatePrefill) return;
+    // Cold mount: wait for the provider list so the prefilled provider can be
+    // selected and the default provider does not win the race afterwards.
+    if (providers.length === 0) return;
     applyingPrefillRef.current = true;
 
     setPrompt(generatePrefill.prompt);
@@ -535,6 +615,18 @@ export function GeneratePage() {
     // Set provider (triggers the selectedProvider effect above, which is guarded)
     if (providers.some((p) => p.id === generatePrefill.provider)) {
       setSelectedProvider(generatePrefill.provider);
+      // The guarded cleanup effect skips seeding, so seed schema defaults here.
+      const prefillSchema = providerSchemas[generatePrefill.provider];
+      const prefillDefaults: Record<string, unknown> = {};
+      if (prefillSchema) {
+        for (const [key, field] of Object.entries(prefillSchema)) {
+          if (key === '_advanced' || key === 'image_required') continue;
+          const f = field as SchemaField;
+          if (f.default !== undefined) prefillDefaults[key] = f.default;
+        }
+      }
+      setExtraParams(prefillDefaults);
+      setAdvancedOpen(false);
     }
 
     // Convert first frame data URI → File for the media upload
@@ -563,7 +655,7 @@ export function GeneratePage() {
     requestAnimationFrame(() => {
       applyingPrefillRef.current = false;
     });
-  }, [generatePrefill, providers, clearGeneratePrefill]);
+  }, [generatePrefill, providers, providerSchemas, clearGeneratePrefill]);
 
   const applyPromptEntry = (entry: PromptEntry) => {
     setPrompt(entry.prompt);
@@ -578,8 +670,13 @@ export function GeneratePage() {
 
   const clearHistory = async () => {
     if (!activeProjectName) return;
-    await fetchApiResponse(`/api/video/prompts?project=${encodeURIComponent(activeProjectName)}`, { method: 'DELETE' });
-    setPromptHistory([]);
+    try {
+      const resp = await fetchApiResponse(`/api/video/prompts?project=${encodeURIComponent(activeProjectName)}`, { method: 'DELETE' });
+      if (!resp.ok) throw new Error(`Failed to clear history (${resp.status})`);
+      setPromptHistory([]);
+    } catch {
+      addNotification('error', 'Failed to clear prompt history');
+    }
   };
 
   const handleSubmit: React.FormEventHandler<HTMLFormElement> = async (e) => {
@@ -703,10 +800,14 @@ export function GeneratePage() {
     });
   }, []);
 
+  const allSelectableVideoPaths = useMemo(
+    () => Array.from(new Set(generateJobs.flatMap((j) => doneVideoPaths(j.videos)))),
+    [generateJobs],
+  );
+
   const selectAllFromJob = useCallback((job: Job) => {
-    const paths = job.videos
-      .filter((v) => v.status === 'done' && typeof v.file === 'string')
-      .map((v) => v.file as string);
+    const paths = doneVideoPaths(job.videos);
+    if (paths.length === 0) return;
     setSelectedVideos((prev) => {
       const next = new Set(prev);
       const allSelected = paths.every((p) => next.has(p));
@@ -717,14 +818,14 @@ export function GeneratePage() {
   }, []);
 
   const selectAllVideos = useCallback(() => {
-    const allPaths = generateJobs.flatMap((j) =>
-      j.videos.filter((v) => v.status === 'done' && typeof v.file === 'string').map((v) => v.file as string)
-    );
+    if (allSelectableVideoPaths.length === 0) return;
     setSelectedVideos((prev) => {
-      if (prev.size === allPaths.length && allPaths.every((p) => prev.has(p))) return new Set();
-      return new Set(allPaths);
+      if (prev.size === allSelectableVideoPaths.length && allSelectableVideoPaths.every((p) => prev.has(p))) {
+        return new Set();
+      }
+      return new Set(allSelectableVideoPaths);
     });
-  }, [generateJobs]);
+  }, [allSelectableVideoPaths]);
 
   const sendSelectedToBurn = useCallback(() => {
     const paths = Array.from(selectedVideos);
@@ -732,16 +833,11 @@ export function GeneratePage() {
     primeBurnSelection({ videoPaths: paths });
     setSelectMode(false);
     setSelectedVideos(new Set());
-    navigate('/burn');
+    navigate('/captions/burn');
   }, [selectedVideos, primeBurnSelection, navigate, addNotification]);
 
   const sendSelectionToBurn = (job: Job) => {
-    const videoPaths = job.videos.reduce<string[]>((paths, video) => {
-      if (video.status === 'done' && typeof video.file === 'string') {
-        paths.push(video.file);
-      }
-      return paths;
-    }, []);
+    const videoPaths = doneVideoPaths(job.videos);
 
     if (videoPaths.length === 0) {
       addNotification('info', 'No completed videos available to preselect in Burn yet.');
@@ -749,7 +845,7 @@ export function GeneratePage() {
     }
 
     primeBurnSelection({ videoPaths });
-    navigate('/burn');
+    navigate('/captions/burn');
   };
 
   // Live CSS preview for the batch color-correct sliders, shown on selected
@@ -773,20 +869,10 @@ export function GeneratePage() {
 
   // Every done video file in the live feed (including per-crop outputs).
   // Archived jobs are excluded — Download All targets visible work only.
-  const allDoneVideoPaths = useMemo(() => {
-    const out: string[] = [];
-    for (const job of liveJobs) {
-      for (const v of job.videos) {
-        if (v.status !== 'done') continue;
-        if (v.crops && v.crops.length > 0) {
-          for (const c of v.crops) if (c.file) out.push(c.file);
-        } else if (v.file) {
-          out.push(v.file);
-        }
-      }
-    }
-    return out;
-  }, [liveJobs]);
+  const allDoneVideoPaths = useMemo(
+    () => liveJobs.flatMap((job) => doneVideoPaths(job.videos)),
+    [liveJobs],
+  );
 
   const runBatchColorCorrect = useCallback(async () => {
     if (allDoneVideoPaths.length === 0) {
@@ -830,14 +916,7 @@ export function GeneratePage() {
         const allTerminal = job.videos.every(isTerminal);
         const anyError = job.videos.some((v) => v.status === 'error' || v.status === 'failed');
         if (!allTerminal || anyError) continue;
-        const jobPaths: string[] = [];
-        for (const v of job.videos) {
-          if (v.crops && v.crops.length > 0) {
-            for (const c of v.crops) if (c.file) jobPaths.push(c.file);
-          } else if (v.file) {
-            jobPaths.push(v.file);
-          }
-        }
+        const jobPaths = doneVideoPaths(job.videos);
         if (jobPaths.length > 0 && jobPaths.every((p) => downloadedSet.has(p))) {
           toArchive.push(job.id);
         }
@@ -1076,7 +1155,8 @@ export function GeneratePage() {
                         type="button"
                         onClick={async (e) => {
                           e.stopPropagation();
-                          const project = job.project || 'quick-test';
+                          const project = job.project || activeProjectName;
+                          if (!project) return;
                           try {
                             const r = await fetchApiResponse(`/api/video/file?project=${encodeURIComponent(project)}&path=${encodeURIComponent(file!)}`, { method: 'DELETE' });
                             if (!r.ok) throw new Error('Failed');
@@ -1084,7 +1164,14 @@ export function GeneratePage() {
                               if (vi !== vIdx) return vv;
                               if (vv.crops && vv.crops.length > 0) {
                                 const remainingCrops = vv.crops.filter((c) => c.file !== file);
-                                if (remainingCrops.length > 0) return { ...vv, crops: remainingCrops };
+                                if (remainingCrops.length > 0) {
+                                  return {
+                                    ...vv,
+                                    crops: remainingCrops,
+                                    file: vv.file === file ? remainingCrops[0].file : vv.file,
+                                    url: vv.file === file ? remainingCrops[0].url : vv.url,
+                                  };
+                                }
                               }
                               return { ...vv, status: 'failed' as const, error: 'Deleted', file: undefined, url: undefined, crops: undefined };
                             });
@@ -1128,7 +1215,12 @@ export function GeneratePage() {
             <div className="flex gap-2 justify-end mt-2 flex-wrap">
               {selectMode ? (
                 <Button variant="outline" size="sm" onClick={() => selectAllFromJob(job)}>
-                  {job.videos.filter((v) => v.status === 'done' && v.file).every((v) => selectedVideos.has(v.file!)) ? 'Deselect Job' : 'Select Job'}
+                  {(() => {
+                    const jobPaths = doneVideoPaths(job.videos);
+                    return jobPaths.length > 0 && jobPaths.every((p) => selectedVideos.has(p))
+                      ? 'Deselect Job'
+                      : 'Select Job';
+                  })()}
                 </Button>
               ) : (
                 <Button variant="secondary" size="sm" onClick={() => sendSelectionToBurn(job)}>
@@ -1692,7 +1784,9 @@ export function GeneratePage() {
             <div className="flex items-center gap-3">
               <Badge variant="secondary">{selectedVideos.size} selected</Badge>
               <Button variant="ghost" size="sm" onClick={selectAllVideos}>
-                {selectedVideos.size === generateJobs.reduce((n, j) => n + j.videos.filter((v) => v.status === 'done' && v.file).length, 0) ? 'Deselect All' : 'Select All'}
+                {allSelectableVideoPaths.length > 0 && allSelectableVideoPaths.every((p) => selectedVideos.has(p))
+                  ? 'Deselect All'
+                  : 'Select All'}
               </Button>
             </div>
             <Button size="sm" disabled={selectedVideos.size === 0} onClick={sendSelectedToBurn}>

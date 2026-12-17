@@ -15,11 +15,81 @@ crashed mid-write (a P0). Do not weaken it.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import threading
 from pathlib import Path
 from typing import Any, Callable
+
+try:
+    import orjson
+except ImportError:  # the wheel missing must never stop saves or reads: stdlib only
+    orjson = None
+
+def _has_non_finite_float(data: Any) -> bool:
+    """True when the stdlib encoder must write ``data``: a NaN or +-Infinity
+    anywhere (including inside dict/list/tuple subclasses, which orjson also
+    writes), or a container reached twice. Reached twice covers a cycle
+    (``x = []; x.append(x)``), which must raise the stdlib's
+    ValueError("Circular reference") as before instead of looping here; a
+    plain shared sub-object takes the stdlib line too, which writes the same
+    bytes. Iterative, ~0.3 s on the 114 MB job store."""
+    stack = [data]
+    seen: set[int] = set()
+    isfinite = math.isfinite
+    while stack:
+        item = stack.pop()
+        if isinstance(item, (dict, list, tuple)):
+            key = id(item)
+            if key in seen:
+                return True
+            seen.add(key)
+            stack.extend(item.values() if isinstance(item, dict) else item)
+        elif isinstance(item, float) and not isfinite(item):
+            return True
+    return False
+
+
+class _NonFiniteFromDefault(TypeError):
+    """A ``default`` result held NaN/Infinity: take the stdlib line."""
+
+
+def _checked_default(default: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    # orjson encodes what ``default`` returns without the pre-scan having seen
+    # it; a non-finite float there must not become null either.
+    def wrapped(value: Any) -> Any:
+        out = default(value)
+        if _has_non_finite_float(out):
+            raise _NonFiniteFromDefault("non-finite float from default")
+        return out
+    return wrapped
+
+
+def _encode(data: Any, default: Callable[[Any], Any] | None) -> bytes:
+    """The bytes atomic_save writes: compact UTF-8 JSON, unicode raw, insertion
+    order. orjson encodes ~10x faster (114 MB job store: 0.59 s -> 0.06 s);
+    the stdlib encoder is used whenever orjson would write something else:
+    - a NaN/Infinity anywhere (orjson writes null; stdlib writes NaN/Infinity,
+      which the readers tell apart from None), checked before encoding;
+    - anything orjson refuses (non-str keys, ints beyond 64 bits, dict
+      subclasses): TypeError;
+    - orjson not installed.
+    The PASSTHROUGH options send datetime/dataclass to ``default`` exactly like
+    the stdlib encoder. Every value reads back the same either way. The bytes
+    are the stdlib's except that orjson spells float exponents shorter
+    (1e-07 -> 1e-7, 1e+300 -> 1e300): same number, different text."""
+    if orjson is not None and not _has_non_finite_float(data):
+        try:
+            return orjson.dumps(
+                data,
+                default=_checked_default(default) if default is not None else None,
+                option=orjson.OPT_PASSTHROUGH_DATETIME | orjson.OPT_PASSTHROUGH_DATACLASS,
+            )
+        except TypeError:
+            pass
+    return json.dumps(data, ensure_ascii=False, default=default, separators=(",", ":")).encode("utf-8")
+
 
 # Matches the tmp sidecars atomic_save creates: ``<name>.<pid>.<tid>.tmp``.
 # Used to find orphans left by a crash between fsync and os.replace.
@@ -103,7 +173,8 @@ def _sweep_orphan_tmps(p: Path) -> None:
         m = _TMP_RE.search(tmp.name)
         if not m:
             continue
-        if _pid_alive(int(m.group(1))):
+        pid = int(m.group(1))
+        if pid == os.getpid() or _pid_alive(pid):
             continue
         try:
             tmp.unlink()
@@ -127,7 +198,8 @@ def atomic_save(
     data: Any,
     *,
     default: Callable[[Any], Any] | None = None,
-) -> None:
+    capture_stat: bool = False,
+) -> os.stat_result | None:
     """Atomically write ``data`` as JSON to ``path`` (tmp file, fsync, then rename).
 
     ``default`` is the json.dump fallback serializer (e.g. ``str`` for datetimes).
@@ -138,19 +210,38 @@ def atomic_save(
     a half-written or already-renamed-away tmp. On any failure (serialize, fsync,
     replace) the tmp is removed so it never leaks or poisons a later save; the
     pre-existing ``path`` is left untouched because the write went to tmp first.
+
+    With ``capture_stat``, verify the renamed file against the serialized
+    bytes and return its metadata. A different writer can replace the path
+    or rewrite the file before the caller resumes. An unavailable or changed
+    file leaves the write committed and returns no metadata.
     """
     p = Path(path)
     tmp = p.with_suffix(f"{p.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            # One-shot encoding uses the C encoder instead of millions of
-            # Python writes while the growing generation ledger holds the API.
-            f.write(json.dumps(data, ensure_ascii=False, default=default,
-                               separators=(",", ":")))
+        with open(tmp, "w+b") as f:
+            payload = _encode(data, default)
+            f.write(payload)
             f.flush()
             os.fsync(f.fileno())
+            if capture_stat:
+                # Minimize work between rename and snapshot publication.
+                _sweep_orphan_tmps(p)
+                os.replace(tmp, p)
+                try:
+                    before = os.fstat(f.fileno())
+                    f.seek(0)
+                    if f.read(len(payload) + 1) != payload:
+                        return None
+                    after = os.fstat(f.fileno())
+                    if (before.st_ctime_ns, before.st_mtime_ns, before.st_size) == (
+                        after.st_ctime_ns, after.st_mtime_ns, after.st_size
+                    ):
+                        return after
+                except OSError:
+                    pass
+                return None
         os.replace(tmp, p)
-        # Opportunistically reap tmps orphaned by an earlier crash (dead pid).
         _sweep_orphan_tmps(p)
     except Exception:
         # ponytail: best-effort cleanup; a crash between fsync and replace can
@@ -163,3 +254,4 @@ def atomic_save(
         except OSError:
             pass
         raise
+    return None
