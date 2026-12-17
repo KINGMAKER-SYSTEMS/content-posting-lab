@@ -76,6 +76,32 @@ def test_delete_project_refuses_directory_without_project_layout(
             assert (stray / kept).is_dir()
 
 
+def test_delete_project_refuses_symlinked_project(
+    sync_client, isolated_projects_root, tmp_path
+):
+    """A symlink on the volume is refused, never rmtree'd and never 500s.
+
+    `Path.exists()` follows the link, so a symlink to a directory holding
+    videos/ and captions/ used to pass the layout check and then make
+    `shutil.rmtree` raise OSError. DELETE must answer 400 and leave both the
+    link and its target untouched.
+    """
+    target = tmp_path / "outside-target"
+    (target / "videos").mkdir(parents=True)
+    (target / "captions").mkdir()
+    (target / "keep.bin").write_bytes(b"keep")
+    link = isolated_projects_root / "linked"
+    link.symlink_to(target, target_is_directory=True)
+
+    response = sync_client.delete("/api/projects/linked")
+
+    assert response.status_code == 400
+    assert "valid project" in response.json()["detail"]
+    assert link.is_symlink()
+    assert sorted(p.name for p in target.iterdir()) == ["captions", "keep.bin", "videos"]
+    assert (target / "keep.bin").read_bytes() == b"keep"
+
+
 def test_delete_project_refuses_traversal_name(sync_client):
     assert sync_client.delete("/api/projects/..%2F..%2Fetc").status_code in (400, 404)
 
