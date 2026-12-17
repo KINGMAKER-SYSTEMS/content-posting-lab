@@ -263,6 +263,19 @@ def delete_project(name: str) -> bool:
     sanitized_name = sanitize_project_name(name)
     project_path = PROJECTS_DIR / sanitized_name
 
+    # Safety check: a symlinked entry is never a project. Symlink refusal comes
+    # first because `Path.exists()` follows the link, and a symlink pointing
+    # outside the volume must stay untouched instead of making `shutil.rmtree`
+    # raise (which would answer 500).
+    is_not_directory = project_path.is_symlink() or (
+        project_path.exists() and not project_path.is_dir()
+    )
+    if is_not_directory:
+        raise ValueError(
+            f"Directory {project_path} is not a directory and does not appear "
+            "to be a valid project"
+        )
+
     if not project_path.exists():
         return False
 
