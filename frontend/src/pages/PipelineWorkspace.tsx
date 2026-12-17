@@ -28,8 +28,19 @@ export function PipelineWorkspacePage() {
 
   const [workspace, setWorkspace] = useState<PipelineWorkspace | null>(null);
   const [loading, setLoading] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<{ name: string; pct: number } | null>(null);
+  // Each picked file uploads on its own, so the in-flight uploads are tracked
+  // per upload rather than in one shared boolean: the first file to finish
+  // must not re-enable the button or clear the progress line while the others
+  // are still running.
+  const uploadSeq = useRef(0);
+  const [uploads, setUploads] = useState<Map<number, { name: string; pct: number }>>(
+    () => new Map(),
+  );
+  const uploading = uploads.size > 0;
+  const uploadProgress = useMemo(() => {
+    const first = [...uploads.values()].find((u) => u.pct < 100) ?? [...uploads.values()][0];
+    return first ? { name: first.name, pct: first.pct } : null;
+  }, [uploads]);
 
   const fetchWorkspace = useCallback(async () => {
     if (!integrationId) return;
@@ -55,8 +66,10 @@ export function PipelineWorkspacePage() {
 
   const handleUpload = useCallback(async (file: File) => {
     if (!integrationId) return;
-    setUploading(true);
-    setUploadProgress({ name: file.name, pct: 0 });
+    const uploadId = ++uploadSeq.current;
+    const reportUpload = (pct: number) =>
+      setUploads((prev) => new Map(prev).set(uploadId, { name: file.name, pct }));
+    reportUpload(0);
     try {
       // Step 1: get presigned PUT URL
       const presignResp = await fetchApiResponse(
@@ -87,7 +100,7 @@ export function PipelineWorkspacePage() {
         xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
         xhr.upload.addEventListener('progress', (e) => {
           if (e.lengthComputable) {
-            setUploadProgress({ name: file.name, pct: Math.round((e.loaded / e.total) * 100) });
+            reportUpload(Math.round((e.loaded / e.total) * 100));
           }
         });
         xhr.onload = () => {
@@ -103,8 +116,11 @@ export function PipelineWorkspacePage() {
     } catch (err) {
       addNotification('error', err instanceof Error ? err.message : 'Upload failed');
     } finally {
-      setUploading(false);
-      setUploadProgress(null);
+      setUploads((prev) => {
+        const next = new Map(prev);
+        next.delete(uploadId);
+        return next;
+      });
     }
   }, [integrationId, addNotification, fetchWorkspace]);
 
@@ -133,7 +149,10 @@ export function PipelineWorkspacePage() {
   }
 
   const { page, r2: r2State, cookie_status } = workspace;
-  const progressPct = Math.min(100, Math.round((r2State.object_count / r2State.target) * 100));
+  // A page with no upload target (0) has made no measurable progress; do not
+  // divide by zero (NaN%, or Infinity clamped to 100%).
+  const progressPct =
+    r2State.target > 0 ? Math.min(100, Math.round((r2State.object_count / r2State.target) * 100)) : 0;
 
   return (
     <div className="p-4 space-y-4">
