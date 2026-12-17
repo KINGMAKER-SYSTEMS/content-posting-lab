@@ -485,7 +485,10 @@ async def ws_burn(ws: WebSocket):
         pairs = data.get("pairs", [])
 
         batch_id = uuid.uuid4().hex[:8]
-        batch_dir = BURN_DIR / batch_id
+        batch_dir = _confined_batch_dir(batch_id)
+        if batch_dir is None or _is_symlink_leaf(batch_dir):
+            await ws.send_json({"event": "error", "error": "Invalid batch id"})
+            return
         batch_dir.mkdir(exist_ok=True)
 
         total = len(pairs)
@@ -496,7 +499,8 @@ async def ws_burn(ws: WebSocket):
             overlay_png = pair.get("overlayPng")  # base64 PNG from browser canvas
             color_correction = pair.get("colorCorrection")
             out_name = f"burned_{i:03d}.mp4"
-            out_path = str(batch_dir / out_name)
+            out_leaf = batch_dir / out_name
+            out_path = str(out_leaf)
 
             await ws.send_json({
                 "event": "burning",
@@ -507,6 +511,8 @@ async def ws_burn(ws: WebSocket):
             try:
                 if video_abs is None:
                     raise ValueError("Invalid video path")
+                if _is_symlink_leaf(out_leaf):
+                    raise ValueError("Invalid output path")
                 if overlay_png or color_correction:
                     await burn_video(
                         video_abs, overlay_png, out_path, color_correction,
