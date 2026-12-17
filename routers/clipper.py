@@ -204,16 +204,36 @@ def _get_clipper_dir(project: str) -> Path:
 
 
 async def _send(job_id: str, event: str, data: dict):
+    """Broadcast a JSON event to all WebSocket clients for this job."""
     clients = _ws_clients.get(job_id, [])
     msg = json.dumps({"event": event, **data})
+    # Iterate over a copy and guard removals: concurrent _safe_send calls
+    # (a pipeline broadcasts per clip/phase) may both mark the same dead
+    # socket, and the handler's finally-block removes it too, so a plain
+    # `clients.remove(ws)` on an already-removed socket would raise
+    # ValueError and abort the caller.
     dead: list[WebSocket] = []
-    for ws in clients:
+    for ws in list(clients):
         try:
             await ws.send_text(msg)
         except Exception:
             dead.append(ws)
     for ws in dead:
-        clients.remove(ws)
+        if ws in clients:
+            clients.remove(ws)
+
+
+async def _safe_send(job_id: str, event: str, data: dict):
+    """Broadcast without letting a client failure kill the pipeline.
+
+    A disconnected browser must not abort the clip run: one bad socket (or a
+    send that raises for any other reason) is logged and skipped so the rest
+    of the pipeline runs on.
+    """
+    try:
+        await _send(job_id, event, data)
+    except Exception as e:
+        log.warning("send failed job=%s event=%s: %s", job_id[:8], event, e)
 
 
 async def _generate_thumbnail(video_path: Path, thumb_path: Path, seek: float = -1) -> bool:
@@ -528,26 +548,26 @@ async def _run_pipeline(
         job_dir = _clip_job_path(clipper_dir, job_id)
     except HTTPException:
         log.warning("refusing pipeline for invalid job ID %r", job_id)
-        await _send(job_id, "error", {"error": "Invalid clipper job ID"})
+        await _safe_send(job_id, "error", {"error": "Invalid clipper job ID"})
         return
     job_dir.mkdir(parents=True, exist_ok=True)
 
     try:
         # Phase 1: Download
-        await _send(job_id, "status", {"text": "Downloading video..."})
+        await _safe_send(job_id, "status", {"text": "Downloading video..."})
         source_path = job_dir / "source.mp4"
         await download_video(video_url, source_path)
         log.info("downloaded: %d bytes", source_path.stat().st_size if source_path.exists() else 0)
 
         # Phase 2: Probe video info
-        await _send(job_id, "status", {"text": "Analyzing video..."})
+        await _safe_send(job_id, "status", {"text": "Analyzing video..."})
         info = await _get_video_info(source_path)
         duration = info["duration"]
         src_w = info["width"]
         src_h = info["height"]
         log.info("video info: %.1fs, %dx%d", duration, src_w, src_h)
 
-        await _send(job_id, "video_info", {
+        await _safe_send(job_id, "video_info", {
             "duration": duration,
             "width": src_w,
             "height": src_h,
@@ -558,7 +578,7 @@ async def _run_pipeline(
 
         total = len(segments)
         log.info("will create %d clips (strategy=%s)", total, strategy)
-        await _send(job_id, "clip_plan", {"total": total, "segments": [
+        await _safe_send(job_id, "clip_plan", {"total": total, "segments": [
             {"start": s, "duration": d} for s, d in segments
         ]})
 
@@ -567,7 +587,7 @@ async def _run_pipeline(
         for idx, (start, seg_dur) in enumerate(segments):
             clip_name = f"clip_{idx + 1:03d}.mp4"
             clip_path = job_dir / clip_name
-            await _send(job_id, "clipping", {
+            await _safe_send(job_id, "clipping", {
                 "index": idx,
                 "total": total,
                 "start": round(start, 2),
@@ -586,14 +606,14 @@ async def _run_pipeline(
                 clip_info["url"] = f"/projects/{sanitize_project_name(project)}/clips/{job_id}/{clip_name}"
             clips.append(clip_info)
 
-            await _send(job_id, "clipped", {
+            await _safe_send(job_id, "clipped", {
                 "index": idx,
                 "total": total,
                 **clip_info,
             })
 
         # Phase 5: Complete
-        await _send(job_id, "complete", {
+        await _safe_send(job_id, "complete", {
             "job_id": job_id,
             "clips": clips,
             "total": total,
@@ -605,7 +625,7 @@ async def _run_pipeline(
         import traceback
         log.error("pipeline FAILED job=%s: %s", job_id[:8], e)
         traceback.print_exc()
-        await _send(job_id, "error", {"error": str(e)})
+        await _safe_send(job_id, "error", {"error": str(e)})
 
 
 # ── File upload endpoints ─────────────────────────────────────────────
@@ -1586,14 +1606,14 @@ async def _run_pipeline_local(
 
     try:
         # Phase 1: Probe video info
-        await _send(job_id, "status", {"text": "Analyzing video..."})
+        await _safe_send(job_id, "status", {"text": "Analyzing video..."})
         info = await _get_video_info(source_path)
         duration = info["duration"]
         src_w = info["width"]
         src_h = info["height"]
         log.info("video info: %.1fs, %dx%d", duration, src_w, src_h)
 
-        await _send(job_id, "video_info", {
+        await _safe_send(job_id, "video_info", {
             "duration": duration,
             "width": src_w,
             "height": src_h,
@@ -1611,7 +1631,7 @@ async def _run_pipeline_local(
         # and symlinks can never write clips outside `clips/`.
         job_dir = _clip_job_path(clipper_dir, job_id)
 
-        await _send(job_id, "clip_plan", {"total": total, "segments": [
+        await _safe_send(job_id, "clip_plan", {"total": total, "segments": [
             {"start": s, "duration": d} for s, d in segments
         ]})
 
@@ -1620,7 +1640,7 @@ async def _run_pipeline_local(
         for idx, (start, seg_dur) in enumerate(segments):
             clip_name = f"clip_{idx + 1:03d}.mp4"
             clip_path = job_dir / clip_name
-            await _send(job_id, "clipping", {
+            await _safe_send(job_id, "clipping", {
                 "index": idx,
                 "total": total,
                 "start": round(start, 2),
@@ -1639,14 +1659,14 @@ async def _run_pipeline_local(
                 clip_info["url"] = f"/projects/{sanitize_project_name(project)}/clips/{job_id}/{clip_name}"
             clips.append(clip_info)
 
-            await _send(job_id, "clipped", {
+            await _safe_send(job_id, "clipped", {
                 "index": idx,
                 "total": total,
                 **clip_info,
             })
 
         # Phase 4: Complete
-        await _send(job_id, "complete", {
+        await _safe_send(job_id, "complete", {
             "job_id": job_id,
             "clips": clips,
             "total": total,
@@ -1658,7 +1678,7 @@ async def _run_pipeline_local(
         import traceback
         log.error("pipeline-local FAILED job=%s: %s", job_id[:8], e)
         traceback.print_exc()
-        await _send(job_id, "error", {"error": str(e)})
+        await _safe_send(job_id, "error", {"error": str(e)})
 
 
 # ── WebSocket endpoint ────────────────────────────────────────────────
