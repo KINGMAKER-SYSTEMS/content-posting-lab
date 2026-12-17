@@ -357,7 +357,7 @@ async function renderMemeReadyWithMatches() {
   await screen.findAllByAltText('photo.jpg', {}, { timeout: 4000 });
   fireEvent.click(screen.getByRole('button', { name: 'Add All' }));
   fireEvent.click(screen.getByRole('button', { name: /Meme/ }));
-  fireEvent.click(await screen.findByRole('button', { name: /@bank/ }, {}, { timeout: 4000 }));
+  fireEvent.click(await screen.findByRole('button', { name: /@bank/ }, { timeout: 4000 }));
 }
 
 describe('Slideshow mood filter with no matching captions', () => {
