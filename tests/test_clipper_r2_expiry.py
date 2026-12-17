@@ -75,12 +75,13 @@ async def test_upload_complete_ignores_missing_or_malformed_expiry(monkeypatch):
 
     monkeypatch.setattr(r2, "download_to_path", fake_download)
 
+    minted = r2.upload_key("quick-test", "deadbeef0000", 0, "a.mp4")
     for body_extra in ({}, {"expires_at": "not-a-number"}):
         fetched.clear()
         body = {
             "project": "quick-test",
             "batch_id": "deadbeef0000",
-            "items": [{"index": 0, "filename": "a.mp4", "key": "some/key.mp4"}],
+            "items": [{"index": 0, "filename": "a.mp4", "key": minted}],
             **body_extra,
         }
         # All items "empty" → endpoint raises 400 (not 409); the point is that
@@ -88,4 +89,63 @@ async def test_upload_complete_ignores_missing_or_malformed_expiry(monkeypatch):
         with pytest.raises(HTTPException) as exc:
             await clipper.r2_upload_complete(body)
         assert exc.value.status_code == 400
-        assert fetched == ["some/key.mp4"]
+        assert "uploaded file is empty" in exc.value.detail
+        assert fetched == [minted]
+
+
+# ── /r2/upload-complete only fetches this batch's own minted keys ─────
+
+
+@pytest.mark.parametrize("bad_key", [
+    "accounts/acct-123/secret.mp4",
+    "uploads/other-project/deadbeef0000/000_a.mp4",
+    "uploads/quick-test/000000000000/000_a.mp4",
+    "uploads/quick-test/deadbeef0000/001_a.mp4",
+    "uploads/quick-test/deadbeef0000/000_other.mp4",
+    "clips/quick-test/job/clip_001.mp4",
+])
+async def test_upload_complete_rejects_key_outside_batch(monkeypatch, bad_key):
+    monkeypatch.setattr(r2, "is_configured", lambda: True)
+    fetched: list[str] = []
+    monkeypatch.setattr(r2, "download_to_path", lambda key, path: fetched.append(key))
+
+    with pytest.raises(HTTPException) as exc:
+        await clipper.r2_upload_complete({
+            "project": "quick-test",
+            "batch_id": "deadbeef0000",
+            "items": [{"index": 0, "filename": "a.mp4", "key": bad_key}],
+        })
+    assert exc.value.status_code == 400
+    assert "does not belong to this upload batch" in exc.value.detail
+    assert fetched == []  # refused before any R2 fetch into staging
+
+
+async def test_upload_complete_accepts_the_key_init_minted(monkeypatch):
+    monkeypatch.setattr(r2, "is_configured", lambda: True)
+    monkeypatch.setattr(r2, "presign_put", lambda *a, **k: "https://r2.example/put")
+    monkeypatch.setattr(r2, "UPLOAD_TTL", 3600)
+
+    init = await clipper.r2_upload_init({
+        "project": "quick-test",
+        "files": [{"filename": "a.mp4", "content_type": "video/mp4"}],
+    })
+    item = init["items"][0]
+
+    fetched: list[str] = []
+
+    def fake_download(key, path):  # sync — runs via asyncio.to_thread
+        fetched.append(key)
+        return 0  # 0 bytes → empty, no ffmpeg/probe invoked
+
+    monkeypatch.setattr(r2, "download_to_path", fake_download)
+
+    with pytest.raises(HTTPException) as exc:
+        await clipper.r2_upload_complete({
+            "project": "quick-test",
+            "batch_id": init["batch_id"],
+            "items": [{"index": item["index"], "filename": item["filename"], "key": item["key"]}],
+        })
+    # Reached the fetch (and failed only on the empty object), not a key refusal.
+    assert exc.value.status_code == 400
+    assert "uploaded file is empty" in exc.value.detail
+    assert fetched == [item["key"]]
