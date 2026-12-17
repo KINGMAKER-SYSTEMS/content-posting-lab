@@ -104,7 +104,10 @@ export function SlideshowPage() {
     return src.captions.filter((c) => c.mood === moodFilter);
   }, [captionSources, selectedCaptionSource, moodFilter]);
 
-  const effectiveBatchSize = Math.min(batchSize, filteredCaptions.length || batchSize);
+  // A selected caption source caps the batch to its filtered caption count,
+  // including 0: a mood filter that matches nothing must not fall back to the
+  // full batch size (the `|| batchSize` here used to do exactly that).
+  const effectiveBatchSize = Math.min(batchSize, selectedCaptionSource ? filteredCaptions.length : batchSize);
 
   const memeOutputs = useMemo(() => {
     if (!batchJob) return [];
