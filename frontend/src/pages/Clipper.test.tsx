@@ -472,3 +472,111 @@ describe('ClipperPage past job deletion', () => {
     expect(deleteUrls).toEqual(['/api/clipper/jobs/cl_500%2Fspecial%20id?project=demo']);
   });
 });
+
+describe('ClipperPage process poller project switch', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useWorkflowStore.setState({
+      activeProjectName: 'demo',
+      notifications: [],
+    });
+    localStorage.setItem('clipper:staging:demo', JSON.stringify({
+      stagedFiles: [{
+        id: 'src-1',
+        index: 0,
+        original_name: 'video-a.mp4',
+        path: '/projects/demo/clips/_staging_batch_a/src_000.mp4',
+        url: '/projects/demo/clips/_staging_batch_a/src_000.mp4',
+        thumbUrl: '/projects/demo/clips/_staging_batch_a/thumb_000.jpg',
+        duration: 20,
+        width: 1080,
+        height: 1920,
+        trimStart: 0,
+        trimEnd: 20,
+      }],
+      batchId: 'batch_a',
+      stage: 'configure',
+      clipLength: 7,
+    }));
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it('does not land a completed process-batch poll on the project that is now active', async () => {
+    vi.useFakeTimers();
+
+    let resolvePoll: ((value: Response) => void) | null = null;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/clipper/process-batch') && init?.method === 'POST') {
+        return Promise.resolve(new Response(JSON.stringify({ job_id: 'job-old', total_clips: 2 }), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/process-batch/')) {
+        return new Promise<Response>((resolve) => {
+          resolvePoll = resolve;
+        });
+      }
+      if (url.includes('/api/clipper/jobs')) {
+        return Promise.resolve(new Response(JSON.stringify({ jobs: [] }), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/cookies/status')) {
+        return Promise.resolve(new Response(JSON.stringify({ configured: false, source: null }), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+
+    render(
+      <MemoryRouter>
+        <ClipperPage />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 Clips' }));
+
+    // POST resolves, then the poll loop sleeps 1500ms before the status fetch.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    expect(resolvePoll).not.toBeNull();
+
+    act(() => {
+      useWorkflowStore.setState({ activeProjectName: 'other' });
+    });
+
+    await act(async () => {
+      resolvePoll!(new Response(JSON.stringify({
+        status: 'complete',
+        clip: 2,
+        total: 2,
+        ok_count: 2,
+        source: 'video-a.mp4',
+        clips: [{
+          index: 0,
+          name: 'old-project-clip.mp4',
+          ok: true,
+          url: '/projects/demo/clips/old-project-clip.mp4',
+          thumb_url: '/projects/demo/clips/thumb.jpg',
+          start: 0,
+          duration: 7,
+        }],
+      }), { status: 200 }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(screen.queryByText('Processed Clips')).toBeNull();
+    expect(screen.queryByAltText('old-project-clip.mp4')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Use in Burn' })).toBeNull();
+    expect(screen.getByText('No Clips Yet')).toBeTruthy();
+    expect(
+      useWorkflowStore.getState().notifications.some((n) => n.message.includes('Processed')),
+    ).toBe(false);
+  });
+});
