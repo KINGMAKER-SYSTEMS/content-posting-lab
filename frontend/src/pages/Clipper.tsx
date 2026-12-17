@@ -794,6 +794,12 @@ export function ClipperPage() {
   // ── Process all (background job + polling) ──────────────────────────
   const handleProcessAll = async () => {
     if (!activeProjectName || !batchId || stagedFiles.length === 0) return;
+    // The loop below awaits the network. A project switch resets stage and
+    // results in the render body (projectSwitchKey), but that does not cancel
+    // this closure. Bail before every set once the active project has moved
+    // on, the same way fetchPastJobs drops a stale response.
+    const projectAtStart = activeProjectName;
+    const stillThisProject = () => projectSwitchKey.current === projectAtStart;
     setStage('processing');
     setProcessing(true);
     setResultClips([]);
@@ -805,7 +811,7 @@ export function ClipperPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          project: activeProjectName,
+          project: projectAtStart,
           batch_id: batchId,
           clip_length: clipLength,
           sources: stagedFiles.map((f) => ({
@@ -816,21 +822,27 @@ export function ClipperPage() {
           })),
         }),
       });
+      if (!stillThisProject()) return;
       if (!startResp.ok) throw new Error(await startResp.text() || 'Processing failed');
 
       const { job_id, total_clips } = await startResp.json();
+      if (!stillThisProject()) return;
       setResultJobId(job_id);
       setProcessProgress({ clip: 0, total: total_clips, source: '' });
 
       // Poll for progress until complete or error
       let done = false;
       while (!done) {
+        if (!stillThisProject()) return;
         await new Promise((r) => setTimeout(r, 1500));
+        if (!stillThisProject()) return;
 
         const pollResp = await fetchApiResponse(`/api/clipper/process-batch/${encodeURIComponent(job_id)}`);
+        if (!stillThisProject()) return;
         if (!pollResp.ok) throw new Error('Failed to poll job status');
 
         const job = await pollResp.json();
+        if (!stillThisProject()) return;
 
         // Update progress
         setProcessProgress({ clip: job.clip, total: job.total, source: job.source || '' });
@@ -859,9 +871,11 @@ export function ClipperPage() {
         }
       }
     } catch (e) {
+      if (!stillThisProject()) return;
       addNotification('error', e instanceof Error ? e.message : 'Processing failed');
       setStage('configure');
     } finally {
+      if (!stillThisProject()) return;
       setProcessing(false);
       setProcessProgress(null);
     }
