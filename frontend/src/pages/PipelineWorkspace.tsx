@@ -16,6 +16,9 @@ import { Button } from '@/components/ui/button';
 import type { PipelineWorkspace } from '../types/api';
 import { PASSWORD_HIDDEN_LABEL, ROSTER_HIDDEN_LABEL, rosterEmailHidden } from '@/lib/rosterRedaction';
 
+// A stalled R2 PUT must not leave the Upload button on "Uploading..." forever.
+const UPLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+
 export function PipelineWorkspacePage() {
   const location = useLocation();
   const integrationId = useMemo(() => {
@@ -25,6 +28,8 @@ export function PipelineWorkspacePage() {
   const navigate = useNavigate();
   const { addNotification } = useWorkflowStore();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const activeXhrsRef = useRef<Set<XMLHttpRequest>>(new Set());
+  const mountedRef = useRef(true);
 
   const [workspace, setWorkspace] = useState<PipelineWorkspace | null>(null);
   const [loading, setLoading] = useState(false);
@@ -41,6 +46,16 @@ export function PipelineWorkspacePage() {
     const first = [...uploads.values()].find((u) => u.pct < 100) ?? [...uploads.values()][0];
     return first ? { name: first.name, pct: first.pct } : null;
   }, [uploads]);
+
+  useEffect(() => {
+    const activeXhrs = activeXhrsRef.current;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      activeXhrs.forEach((xhr) => xhr.abort());
+      activeXhrs.clear();
+    };
+  }, []);
 
   const fetchWorkspace = useCallback(async () => {
     if (!integrationId) return;
@@ -96,25 +111,45 @@ export function PipelineWorkspacePage() {
       // Step 2: PUT directly to R2 with progress tracking
       await new Promise<void>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
+        activeXhrsRef.current.add(xhr);
+        const finish = () => {
+          activeXhrsRef.current.delete(xhr);
+        };
         xhr.open('PUT', url);
         xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
+        xhr.timeout = UPLOAD_TIMEOUT_MS;
         xhr.upload.addEventListener('progress', (e) => {
-          if (e.lengthComputable) {
+          if (mountedRef.current && e.lengthComputable) {
             reportUpload(Math.round((e.loaded / e.total) * 100));
           }
         });
         xhr.onload = () => {
+          finish();
           if (xhr.status >= 200 && xhr.status < 300) resolve();
           else reject(new Error(`R2 PUT failed: ${xhr.status}`));
         };
-        xhr.onerror = () => reject(new Error('R2 PUT network error'));
+        xhr.onerror = () => {
+          finish();
+          reject(new Error('R2 PUT network error'));
+        };
+        xhr.ontimeout = () => {
+          finish();
+          reject(new Error('R2 PUT timed out'));
+        };
+        xhr.onabort = () => {
+          finish();
+          reject(new Error('R2 PUT aborted'));
+        };
         xhr.send(file);
       });
 
+      if (!mountedRef.current) return;
       addNotification('success', `Uploaded ${storedName || file.name}`);
       await fetchWorkspace();
     } catch (err) {
-      addNotification('error', err instanceof Error ? err.message : 'Upload failed');
+      if (mountedRef.current) {
+        addNotification('error', err instanceof Error ? err.message : 'Upload failed');
+      }
     } finally {
       setUploads((prev) => {
         const next = new Map(prev);

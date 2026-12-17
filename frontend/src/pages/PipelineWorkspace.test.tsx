@@ -57,6 +57,7 @@ interface SentXhr {
   method: string;
   url: string;
   body: Document | XMLHttpRequestBodyInit | null;
+  aborted: boolean;
   progress: (loaded: number, total: number) => void;
   succeed: (status?: number) => void;
   fail: (status: number) => void;
@@ -70,16 +71,23 @@ type ProgressFn = (e: ProgressEventLike) => void;
 
 class StubXhr {
   status = 0;
+  aborted = false;
   onload: (() => void) | null = null;
   onerror: (() => void) | null = null;
   private progressFn: ProgressFn | null = null;
   private entry: SentXhr;
+
+  abort() {
+    this.aborted = true;
+    this.entry.aborted = true;
+  }
 
   constructor() {
     const entry = {
       method: '',
       url: '',
       body: null as Document | XMLHttpRequestBodyInit | null,
+      aborted: false,
       progress: (loaded: number, total: number) => {
         this.progressFn?.({ lengthComputable: true, loaded, total });
       },
@@ -152,6 +160,16 @@ function workspaceFetchCount(): number {
   return fetchMock.mock.calls.filter(([input]) => String(input).endsWith('/workspace')).length;
 }
 
+async function renderLoaded(): Promise<{ unmount: () => void }> {
+  const utils = render(
+    <MemoryRouter initialEntries={['/pipeline/acct%3Aabc']}>
+      <PipelineWorkspacePage />
+    </MemoryRouter>,
+  );
+  await screen.findByText('Content progress: 0 / 10');
+  return utils;
+}
+
 beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
   vi.stubGlobal('XMLHttpRequest', StubXhr);
@@ -159,6 +177,7 @@ beforeEach(() => {
   sent.length = 0;
   workspaceReplies = [];
   presignReply = () => response(JSON.stringify({ url: 'https://r2.example.com/put', key: 'k' }), 200);
+
   useWorkflowStore.setState({ notifications: [] });
 });
 
@@ -166,15 +185,6 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
-
-async function renderLoaded() {
-  render(
-    <MemoryRouter initialEntries={['/pipeline/acct%3Aabc']}>
-      <PipelineWorkspacePage />
-    </MemoryRouter>,
-  );
-  await screen.findByText('Content progress: 0 / 10');
-}
 
 describe('PipelineWorkspacePage upload flow', () => {
   it('renders the workspace and the upload control', async () => {
@@ -338,5 +348,55 @@ describe('PipelineWorkspacePage upload flow', () => {
     expect(uploadButton().disabled).toBe(false);
     expect(progressLine('b.mp4', 25)).toBeNull();
     expect(workspaceFetchCount()).toBe(2); // failure does not refresh again
+  });
+
+  it('keeps Upload disabled until every picked file has finished PUTting', async () => {
+    await renderLoaded();
+    expect(uploadButton().disabled).toBe(false);
+
+    await act(async () => {
+      pickFiles(videoFile('one.mp4'), videoFile('two.mp4'));
+      await waitFor(() => expect(sent).toHaveLength(2));
+    });
+    for (const s of sent) {
+      expect(s.method).toBe('PUT');
+      expect(s.url).toBe('https://r2.example.com/put');
+    }
+
+    // Resolve only the first PUT: the second is still in flight.
+    workspaceReplies.push(response(JSON.stringify(workspaceBody), 200));
+    await act(async () => {
+      sent[0].succeed(200);
+    });
+    await waitFor(() => expect(successMessages()).toContain('Uploaded one.mp4'));
+    await waitFor(() => expect(workspaceFetchCount()).toBe(2));
+
+    // The button stays disabled on "Uploading..." while two.mp4 is running.
+    expect(uploadButton().disabled).toBe(true);
+    expect(screen.getByText(/Uploading\.\.\./i)).toBeTruthy();
+    expect(progressLine('two.mp4', 0)).not.toBeNull();
+
+    // Resolving the last PUT clears the upload state.
+    await act(async () => {
+      sent[1].succeed(200);
+    });
+    await waitFor(() => expect(successMessages()).toContain('Uploaded two.mp4'));
+    await waitFor(() => expect(uploadButton().disabled).toBe(false));
+    expect(progressLine('two.mp4', 0)).toBeNull();
+  });
+
+  it('aborts an in-flight PUT on unmount', async () => {
+    const { unmount } = await renderLoaded();
+    expect(uploadButton().disabled).toBe(false);
+
+    await act(async () => {
+      pickFiles(videoFile('one.mp4'));
+      await waitFor(() => expect(sent).toHaveLength(1));
+    });
+    expect(progressLine('one.mp4', 0)).not.toBeNull();
+
+    const entry = sent[0];
+    unmount();
+    expect(entry.aborted).toBe(true);
   });
 });
