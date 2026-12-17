@@ -198,6 +198,32 @@ describe('RecreatePage saved job integrity', () => {
     expect(screen.getByRole('button', { name: /partial-/i })).toBeTruthy();
   });
 
+  it.each(['my job', '100%'])('encodes a past job id %r on the delete path', async (jobId) => {
+    useWorkflowStore.setState({ activeProjectName: 'quick-test' });
+    global.fetch = vi.fn().mockImplementation((_url: string, options?: RequestInit) => {
+      if (options?.method === 'DELETE') {
+        return Promise.resolve({ ok: true });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ jobs: [{
+          job_id: jobId, status: 'complete',
+          first_original: 'data:image/png;base64,dGVzdA==',
+          last_original: 'data:image/png;base64,dGVzdA==',
+          first_clean: 'data:image/png;base64,dGVzdA==', last_clean: 'data:image/png;base64,dGVzdA==',
+        }] }),
+      });
+    });
+    render(<MemoryRouter><RecreatePage /></MemoryRouter>);
+    await screen.findByRole('button', { name: `${jobId.slice(0, 8)}...` });
+    fireEvent.click(screen.getByRole('button', { name: 'x' }));
+    await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(
+      `/api/recreate/jobs/${encodeURIComponent(jobId)}?project=quick-test`,
+      expect.objectContaining({ method: 'DELETE' }),
+    ));
+    expect(screen.queryByRole('button', { name: `${jobId.slice(0, 8)}...` })).toBeNull();
+  });
+
   it('Send to Generate primes the prefill and navigates to /create', async () => {
     useWorkflowStore.setState({ activeProjectName: 'quick-test', generatePrefill: null });
     wsState.status = 'connected';
