@@ -10,6 +10,7 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: true,
+    setupFiles: ['src/test-setup.ts'],
     exclude: [...configDefaults.exclude, 'src/__tests__/e2e/**'],
   },
 });
