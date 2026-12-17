@@ -7,7 +7,7 @@ import type {
   TelegramStatus,
   TelegramPoster,
   TelegramSound,
-  NotionSyncResult,
+  SoundSyncResult,
   RosterPage,
   EmailStatusResponse,
   EmailDestination,
@@ -154,7 +154,7 @@ export function DistributionPage() {
   const [newSoundLabel, setNewSoundLabel] = useState('');
 
   const [notionSyncing, setNotionSyncing] = useState(false);
-  const [notionResult, setNotionResult] = useState<NotionSyncResult | null>(null);
+  const [notionResult, setNotionResult] = useState<SoundSyncResult | null>(null);
 
   // =========================================================================
   // PUBLISH STATE
@@ -557,7 +557,7 @@ export function DistributionPage() {
   const handleNotionSync = useCallback(async () => {
     setNotionSyncing(true); setNotionResult(null);
     try {
-      const result = await fetchJson<any>(apiUrl('/api/telegram/sounds/sync'), { method: 'POST' });
+      const result = await fetchJson<SoundSyncResult>(apiUrl('/api/telegram/sounds/sync'), { method: 'POST' });
       setNotionResult(result);
       const added = result.sounds_added || 0;
       const deactivated = result.sounds_deactivated || 0;
