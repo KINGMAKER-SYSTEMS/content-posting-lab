@@ -720,6 +720,14 @@ async def r2_upload_complete(body: dict):
                 errors.append({"filename": filename, "error": "missing R2 key"})
                 continue
 
+            # The client supplies the key it was handed by /r2/upload-init, but
+            # it is client-controlled input: only accept the exact key this
+            # project/batch/index/filename would mint. Anything else (another
+            # account prefix, another batch, traversal) is refused before it is
+            # fetched into staging and published under /projects/.../clips.
+            if key != r2.upload_key(sanitized, batch_id, index, filename):
+                raise HTTPException(400, "R2 key does not belong to this upload batch")
+
             orig_ext = (Path(filename).suffix or ".mp4").lower()
             safe_name = f"src_{index:03d}.mp4"
             dest = staging_dir / safe_name
