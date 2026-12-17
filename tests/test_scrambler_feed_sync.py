@@ -1,9 +1,9 @@
 """Provisioning/sync contract for the Scrambler originality feed (MED-1)."""
+
 from __future__ import annotations
 
 import os
 import time
-from pathlib import Path
 
 import pytest
 
@@ -16,7 +16,8 @@ def write_feed(tmp_path, *, usage=None, origins=None, usage_age_s=None):
     src = tmp_path / "src"
     src.mkdir()
     (src / "usage.jsonl").write_text(
-        usage if usage is not None else '{"page":"@pilot"}\n')
+        usage if usage is not None else '{"page":"@pilot"}\n'
+    )
     (src / "origins.json").write_text(origins if origins is not None else "{}")
     if usage_age_s is not None:
         stamp = NOW - usage_age_s  # same clock as sync_feed(now_epoch=NOW)
@@ -81,7 +82,9 @@ def test_sync_refuses_missing_origins(tmp_path):
 
 
 def test_sync_refuses_stale_usage(tmp_path):
-    src = write_feed(tmp_path, usage_age_s=feed_sync.originality.USAGE_STALE_AFTER_S + 60)
+    src = write_feed(
+        tmp_path, usage_age_s=feed_sync.originality.USAGE_STALE_AFTER_S + 60
+    )
     with pytest.raises(feed_sync.FeedSyncRefused):
         feed_sync.sync_feed(src, tmp_path / "dest", now_epoch=NOW)
 
