@@ -2,13 +2,13 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import type { TelegramSound, NotionSyncResult } from '@/types/api';
+import type { TelegramSound, SoundSyncResult } from '@/types/api';
 
 export interface SoundsTabProps {
   sounds: TelegramSound[];
   notionConfigured: boolean;
   notionSyncing: boolean;
-  notionResult: NotionSyncResult | null;
+  notionResult: SoundSyncResult | null;
   newSoundUrl: string;
   onNewSoundUrlChange: (v: string) => void;
   newSoundLabel: string;
@@ -52,9 +52,9 @@ export function SoundsTab({
             <div className="flex items-center gap-2">
               {notionResult && (
                 <span className="text-xs font-normal text-muted-foreground">
-                  {(notionResult as any).sounds_added > 0 || (notionResult as any).sounds_deactivated > 0
-                    ? `+${(notionResult as any).sounds_added || 0} / -${(notionResult as any).sounds_deactivated || 0}`
-                    : `${(notionResult as any).active_campaigns || 0} active`}
+                  {notionResult.sounds_added > 0 || notionResult.sounds_deactivated > 0
+                    ? `+${notionResult.sounds_added || 0} / -${notionResult.sounds_deactivated || 0}`
+                    : `${notionResult.active_campaigns || 0} active`}
                 </span>
               )}
               <Button
