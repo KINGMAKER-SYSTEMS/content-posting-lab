@@ -63,7 +63,10 @@ export function UploadsTab({
   const recentJobs = useMemo(
     () =>
       uploadJobs
-        .filter((j) => j.status === 'completed' || j.status === 'failed')
+        .filter((j) => j.status === 'completed' || j.status === 'failed' || j.status === 'cancelled')
+        // The queue file is oldest-first, so order by creation time (newest first) before taking the 10 most recent.
+        .slice()
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
         .slice(0, 10),
     [uploadJobs],
   );
@@ -235,7 +238,9 @@ export function UploadsTab({
                   className="flex items-center gap-2 text-[11px] text-muted-foreground"
                 >
                   <Badge
-                    variant={job.status === 'completed' ? 'success' : 'error'}
+                    variant={
+                      job.status === 'completed' ? 'success' : job.status === 'failed' ? 'error' : 'secondary'
+                    }
                     className="text-[9px]"
                   >
                     {job.status}
