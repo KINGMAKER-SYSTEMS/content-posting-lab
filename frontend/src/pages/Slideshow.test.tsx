@@ -347,3 +347,73 @@ describe('Slideshow render polling ends on a lost or failing job', () => {
     expect(polls).toBe(pollsAtStop);
   });
 });
+
+// ── Mood filter with no matches ──
+// A selected caption source caps the batch to its filtered caption count,
+// including 0: a mood that matches nothing must disable the render button and
+// keep the batch count at 0, never fall back to the full batch size.
+async function renderMemeReadyWithMatches() {
+  render(<MemoryRouter><SlideshowPage /></MemoryRouter>);
+  await screen.findAllByAltText('photo.jpg', {}, { timeout: 4000 });
+  fireEvent.click(screen.getByRole('button', { name: 'Add All' }));
+  fireEvent.click(screen.getByRole('button', { name: /Meme/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /@bank/ }, { timeout: 4000 }));
+}
+
+describe('Slideshow mood filter with no matching captions', () => {
+  it('disables the render button and shows batch 0 when the mood matches nothing', async () => {
+    useWorkflowStore.setState({ activeProjectName: 'project', notifications: [] });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/slideshow/project-videos')) return json({ videos: [] });
+      if (url.includes('/slideshow/images')) return json({ images: [{ name: 'photo.jpg', path: 'photos/photo.jpg' }] });
+      if (url.includes('/slideshow/captions')) {
+        return json({ sources: [{ username: 'bank', csv_path: 'bank.csv', count: 3, captions: [
+          { text: 'one', video_id: '1', video_url: 'https://example.com/1', mood: 'sad' },
+          { text: 'two', video_id: '2', video_url: 'https://example.com/2', mood: 'sad' },
+          { text: 'three', video_id: '3', video_url: 'https://example.com/3', mood: 'sad' },
+        ] }] });
+      }
+      return json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await renderMemeReadyWithMatches();
+    // With no mood filter the batch is capped to the source's caption count.
+    expect(screen.getByRole('button', { name: 'Render 3 Memes' })).toBeTruthy();
+    // Pick a mood with zero matches ('hype' is not among the captions' moods).
+    fireEvent.click(screen.getByRole('button', { name: 'hype' }));
+    expect(screen.getByText('0 captions available')).toBeTruthy();
+    const button = screen.getByRole('button', { name: 'Render 0 Memes' });
+    expect(button.hasAttribute('disabled')).toBe(true);
+    // The old bug posted the full batch size anyway; nothing may be posted now.
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/slideshow/render-meme'))).toBe(false);
+    fireEvent.click(button);
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/slideshow/render-meme'))).toBe(false);
+    // The "Capped to N" warning only renders when there are matching captions.
+    expect(screen.queryByText(/Capped to/)).toBeNull();
+  }, 30000);
+
+  it('keeps the batch capped to matching captions when the mood matches some', async () => {
+    useWorkflowStore.setState({ activeProjectName: 'project', notifications: [] });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/slideshow/project-videos')) return json({ videos: [] });
+      if (url.includes('/slideshow/images')) return json({ images: [{ name: 'photo.jpg', path: 'photos/photo.jpg' }] });
+      if (url.includes('/slideshow/captions')) {
+        return json({ sources: [{ username: 'bank', csv_path: 'bank.csv', count: 3, captions: [
+          { text: 'one', video_id: '1', video_url: 'https://example.com/1', mood: 'sad' },
+          { text: 'two', video_id: '2', video_url: 'https://example.com/2', mood: 'sad' },
+          { text: 'three', video_id: '3', video_url: 'https://example.com/3', mood: 'hype' },
+        ] }] });
+      }
+      return json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await renderMemeReadyWithMatches();
+    fireEvent.click(screen.getByRole('button', { name: 'sad' }));
+    expect(screen.getByRole('button', { name: 'Render 2 Memes' })).toBeTruthy();
+    expect(screen.getByText('Capped to 2 (available captions)')).toBeTruthy();
+  }, 30000);
+});
