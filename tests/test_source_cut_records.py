@@ -93,6 +93,28 @@ def test_keeps_existing_rows_and_checks_a_known_master_length(client):
     assert _overlaps(100000, 6000) and _overlaps(23000, 6000)   # old row kept, new rows added
 
 
+@pytest.mark.parametrize("bad_index", [
+    {**cp.compaction.empty_index(), "version": cp.compaction.ARCHIVE_INDEX_VERSION + 1,
+     "sourceDnaCuts": [{"masterSha256": MASTER, "startMs": 100000, "durationMs": 6000}]},
+    {**cp.compaction.empty_index(), "sourceDnaCuts": {}},
+])
+def test_refuses_an_index_it_cannot_read_back(client, bad_index):
+    """The planners refuse an index with a foreign version or cut list.
+
+    Writing new cut rows into one would leave history the planners cannot
+    read, so the route refuses and leaves the stored bytes alone.
+    """
+    path = cp._jobs_path()
+    cp._save_jobs({**cp._empty_jobs(), "jobs": {}, cp.compaction.ARCHIVE_INDEX_KEY: bad_index})
+    before = path.read_bytes()
+    response = client.post("/api/control-plane/v1/source-cut-records", headers=HEADERS, json=_body(True))
+    assert response.status_code == 409
+    assert response.json()["detail"] == "archive index version or cut list is not readable"
+    assert path.read_bytes() == before
+    assert cp._load_jobs()[cp.compaction.ARCHIVE_INDEX_KEY] == bad_index
+    assert not _overlaps(23000, 6000)
+
+
 def test_refuses_when_the_index_is_lost_but_archives_exist(client):
     cp._jobs_path().with_name(cp._jobs_path().name + ".archive-202611.jsonl").write_text("{}\n")
     response = client.post("/api/control-plane/v1/source-cut-records", headers=HEADERS, json=_body(True))
