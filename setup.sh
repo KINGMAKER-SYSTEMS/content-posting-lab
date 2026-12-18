@@ -69,11 +69,22 @@ fi
 
 header "Python Environment"
 
+# Supported interpreters are 3.11 (the Dockerfile and CI) through 3.13. The full
+# requirements.txt does not resolve on 3.14: tiktokautouploader pulls in Roboflow
+# `inference`, which has no 3.14-compatible release. Set PYTHON=python3.12 (or
+# similar) to pick another interpreter than `python3`.
+PYTHON_BIN="${PYTHON:-python3}"
+if ! "$PYTHON_BIN" -c 'import sys; sys.exit(0 if (3, 11) <= sys.version_info[:2] <= (3, 13) else 1)' 2>/dev/null; then
+    fail "$PYTHON_BIN is $("$PYTHON_BIN" --version 2>&1); requirements.txt needs Python 3.11 to 3.13 (3.14 does not resolve)."
+    fail "Re-run with an interpreter in that range, for example: PYTHON=python3.13 ./setup.sh"
+    exit 1
+fi
+
 if [[ -d "venv" ]]; then
     ok "Virtual environment already exists (venv/)"
 else
     info "Creating virtual environment..."
-    python3 -m venv venv
+    "$PYTHON_BIN" -m venv venv
     ok "Created virtual environment (venv/)"
 fi
 

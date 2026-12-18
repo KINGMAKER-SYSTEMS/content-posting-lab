@@ -22,6 +22,9 @@
 #
 # Python 3.11 (Dockerfile python:3.11-slim-bookworm) is the floor for the
 # versions below; several requires_python markers already reject 3.10.
+# Python 3.14 is not supported: tiktokautouploader pulls in Roboflow `inference`,
+# and pip reports ResolutionImpossible for this file there. Use 3.11 to 3.13
+# (setup.sh refuses anything else).
 #
 # These are the versions the unpinned requirements resolved to in the last
 # green build on main, not the newest releases: tiktokautouploader 6.1 pulls in
