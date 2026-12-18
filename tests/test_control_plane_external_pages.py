@@ -20,6 +20,7 @@ import routers.control_plane as cp
 import routers.control_plane_external_pages as external
 import routers.control_plane_recipes as recipes
 import services.notion_pages as notion_pages
+import services.control_plane_slideshows as slideshows
 import services.roster as roster
 from services import json_store
 from services.control_plane_source_imports import SOURCE_IMPORT_SCHEMA
@@ -292,6 +293,57 @@ def test_register_refuses_legacy_rows_and_handles_another_external_page_holds(la
     )
     assert response.status_code == 409
     assert response.json()["detail"] == "handle is held by another roster page"
+
+
+def test_register_refuses_a_syzygy_subject_another_roster_page_derives(lab, monkeypatch):
+    client, _ = lab
+    # Differs from HANDLE only in punctuation, so the handle check passes but
+    # the ordinary slugger turns both into `night-walks-artist`.
+    notion_row = {**NOTION_ROW, "name": "Night.Walks-Artist"}
+    _seed(notion_row)
+    before = _roster_bytes()
+    subject = slideshows._subject(HANDLE)
+    assert subject == slideshows._subject(notion_row["name"]) == "night-walks-artist"
+
+    # Real derivation: the external subject is `external--<sha256(pageId)>`,
+    # which no ordinary handle can produce, so this registration is not a clash.
+    assert slideshows.library_subject(PAGE_ID, HANDLE, "northstar").startswith("external--")
+
+    # A regression that derived the external subject from its handle would
+    # put both pages on one picture pool; the route must refuse it by name.
+    monkeypatch.setattr(external, "library_subject", lambda page_id, handle, source: slideshows._subject(handle))
+    refused = _register(client)
+    assert refused.status_code == 409
+    detail = refused.json()["detail"]
+    assert subject in detail and NOTION_ID in detail
+    assert detail == f"Syzygy library subject {subject} is already derived by roster page {NOTION_ID}"
+    assert _roster_bytes() == before
+
+
+def test_library_subject_holder_names_the_page_deriving_a_subject():
+    candidates = [
+        ("acct:other", "other.page", "notion"),
+        ("acct:holder", "Night.Walks-Artist", "notion"),
+    ]
+    assert slideshows.library_subject_holder("night-walks-artist", candidates) == "acct:holder"
+    assert slideshows.library_subject_holder("unrelated-subject", candidates) is None
+    assert slideshows.library_subject_holder(None, candidates) is None
+    # An external page derives from its exact id, never from its handle.
+    external_row = [("ns-tt-0000aaaa-zzzz9999", "night.walks.artist", "northstar")]
+    assert slideshows.library_subject_holder("night-walks-artist", external_row) is None
+    own = slideshows.library_subject("ns-tt-0000aaaa-zzzz9999", "x", "northstar")
+    assert slideshows.library_subject_holder(own, external_row) == "ns-tt-0000aaaa-zzzz9999"
+
+
+def test_register_succeeds_when_no_roster_page_derives_the_subject(lab):
+    client, _ = lab
+    # Same punctuation-distinct handle as the collision case, real derivation.
+    _seed({**NOTION_ROW, "name": "Night.Walks-Artist"})
+    response = _register(client)
+    assert response.status_code == 200
+    assert response.json()["status"] == "created"
+    assert roster.get_page(PAGE_ID)["source"] == "northstar"
+    assert roster.get_page(NOTION_ID)["name"] == "Night.Walks-Artist"
 
 
 # ── Source imports, clip jobs and capabilities resolve the registered page ──
