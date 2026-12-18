@@ -232,6 +232,31 @@ def test_archive_is_read_incrementally_and_a_torn_final_frame_waits(tmp_path):
     assert not second.exists()
 
 
+def test_a_rewritten_shorter_archive_file_is_read_again(tmp_path):
+    root, store_path = make(tmp_path)
+    first, second = job_dir(root, JOB), job_dir(root, OTHER)
+    archive(store_path, record(JOB, first))
+    sweeper = retention.ArchivedMediaRetention()
+    assert sweeper.sweep(live(), root, store_path)["dirs"] == 1
+    assert not first.exists()
+    with open(f"{store_path}.archive-202610.jsonl", "w") as handle:   # rewritten, shorter than the recorded offset
+        handle.write(json.dumps({"jobId": OTHER, "artifactRoot": str(second)}) + "\n")
+    assert sweeper.sweep(live(), root, store_path)["dirs"] == 1
+    assert not second.exists()
+
+
+def test_malformed_and_jobless_archive_lines_are_ignored(tmp_path):
+    root, store_path = make(tmp_path)
+    directory = job_dir(root, JOB)
+    with open(f"{store_path}.archive-202610.jsonl", "a") as handle:
+        handle.write(json.dumps(record(JOB, directory)) + "\n")
+        handle.write("{broken json\n")                                # not JSON at all
+        handle.write(json.dumps({"artifactRoot": str(directory)}) + "\n")   # no jobId
+        handle.write(json.dumps({"jobId": 12345, "artifactRoot": str(directory)}) + "\n")   # not a string jobId
+    assert sweep(live(), root, store_path) == {"dirs": 1, "files": 2, "bytes_freed": 200, "failed": 0, "held": 0}
+    assert not directory.exists()
+
+
 def test_loop_switches(tmp_path, monkeypatch):
     import routers.control_plane as cp
     root, store_path = make(tmp_path)
