@@ -128,6 +128,64 @@ def test_dedup_noop_when_no_duplicates(sync_client):
     assert body["remaining"] == 2
 
 
+def test_dedup_writes_roster_once_under_lock_and_survives_concurrent_writers(
+    sync_client, monkeypatch
+):
+    """The dedup decision + removals happen inside one mutate_roster() lock.
+
+    Regression guard for the PR #682 follow-up (#741): /dedup used to read the
+    roster with load_roster() outside any lock and delete losers one by one via
+    remove_page(), so a concurrent set_page between the read and the deletes was
+    silently lost, and every removal rewrote the file interleaved with other
+    writers. The endpoint must take the whole store transaction and issue a
+    single save; a page another writer adds mid-flight must survive dedup.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    _add_page("plain", "Page")
+    _add_page("project", "page", project="p")
+
+    calls = {"saves": 0}
+    real_save = roster.save_roster
+
+    def counting_save(data):
+        calls["saves"] += 1
+        return real_save(data)
+
+    monkeypatch.setattr(roster, "save_roster", counting_save)
+
+    added = Event()
+
+    def concurrent_writer():
+        # Runs while dedup holds the ROSTER_PATH lock; mutate_roster's
+        # reentrant lock serializes this set_page behind the whole dedup.
+        added.set()
+        roster.set_page("late", {"name": "arrived during dedup"})
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(concurrent_writer)
+        assert added.wait(timeout=5), "writer thread never started"
+        response = sync_client.post("/api/roster/dedup", headers=DEDUP_HEADERS)
+        fut.result(timeout=5)
+
+    assert response.status_code == 200
+    assert response.json()["removed"] == 1
+    # The whole dedup is one transaction: at most one roster save for the
+    # dedup itself plus at most one from the concurrent writer's set_page --
+    # never one save per removed row.
+    assert 1 <= calls["saves"] <= 2, (
+        "dedup must not save the roster once per removal"
+    )
+    # The page the concurrent writer added while dedup ran is not lost.
+    survivor = roster.get_page("late")
+    assert survivor is not None and survivor["name"] == "arrived during dedup"
+    assert {p["integration_id"] for p in roster.list_all_pages()} == {
+        "project",
+        "late",
+    }
+
+
 # ── notion_sync_status ──────────────────────────────────────────────────────
 
 

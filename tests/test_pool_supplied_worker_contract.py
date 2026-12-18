@@ -50,6 +50,7 @@ _NICHE_BY_PAGE = {
     "acct:cody-szn6": ("POV", "sourced_image"),
     "acct:all-i-want-for-xma": ("TRUCK", "ai_video"),
     "acct:user3771297960159": ("Flower Morph", "sourced_video"),
+    "acct:stay-golden-ponyb4-5": ("Flower Morph", "sourced_video"),  # tinroof.lou
     "acct:user2524162424686": ("Glass Architecture", "sourced_video"),
 }
 
@@ -152,7 +153,7 @@ def test_every_listed_page_and_an_unlisted_one_render_an_attested_pool_clip(tmp_
 def test_worker_accepts_catalog_for_every_listed_and_one_unlisted_page(tmp_path):
     _require_node_or_skip()
     # The exact roster guard separately checks membership, including Culture Core.
-    assert len(LISTED_PAGES) == 29, LISTED_PAGES
+    assert len(LISTED_PAGES) == 30, LISTED_PAGES
     for page_id in [*LISTED_PAGES, UNLISTED_PAGE]:
         intent, revision = _intent(page_id)
         catalog = build_dossier_ingredient_catalog(page_id, intent, revision)
