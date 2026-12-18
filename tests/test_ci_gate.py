@@ -63,6 +63,36 @@ def test_flaky_prefix_does_not_hide_other_failures(monkeypatch, tmp_path):
     assert rc == 1
 
 
+def test_bare_star_baseline_fails_gate(monkeypatch, tmp_path, capsys):
+    out = "FAILED tests/test_a.py::test_old\n1 failed in 1s\n"
+    rc, _ = run_gate(monkeypatch, tmp_path, out, 1, baseline="*\n")
+    assert rc == 1
+    text = capsys.readouterr().out
+    assert "baseline is unusable" in text
+    assert "bare '*'" in text
+
+
+def test_bare_star_baseline_fails_gate_even_when_all_tests_pass(monkeypatch, tmp_path, capsys):
+    out = "5 passed in 1s\n"
+    rc, _ = run_gate(monkeypatch, tmp_path, out, 0, baseline="*\n")
+    assert rc == 1
+    assert "baseline is unusable" in capsys.readouterr().out
+
+
+def test_bare_star_among_other_entries_fails_gate(monkeypatch, tmp_path, capsys):
+    out = "FAILED tests/test_a.py::test_old\n1 failed in 1s\n"
+    rc, _ = run_gate(monkeypatch, tmp_path, out, 1,
+                     baseline="tests/test_a.py::test_old\n*\n")
+    assert rc == 1
+    assert "baseline is unusable" in capsys.readouterr().out
+
+
+def test_missing_baseline_still_passes(monkeypatch, tmp_path):
+    out = "1 passed in 1s\n"
+    rc, _ = run_gate(monkeypatch, tmp_path, out, 0, baseline=None)
+    assert rc == 0
+
+
 def test_known_failure_that_now_passes_is_reported(monkeypatch, tmp_path, capsys):
     out = "1 passed in 1s\n"
     rc, _ = run_gate(monkeypatch, tmp_path, out, 0,
