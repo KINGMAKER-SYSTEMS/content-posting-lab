@@ -19,7 +19,7 @@ from project_manager import get_project_recreate_dir
 from services.ws_auth import ws_authorized
 from services.fsutil import safe_rmtree
 from services.generation_recovery import runner_lock
-from services.video_urls import validate_video_url
+from services.video_urls import validate_public_video_url, validate_video_url
 
 log = logging.getLogger("recreate")
 log.setLevel(logging.DEBUG)
@@ -496,6 +496,7 @@ async def websocket_recreate(ws: WebSocket, job_id: str):
             elif msg.get("action") == "start":
                 try:
                     video_url = validate_video_url(msg.get("video_url"))
+                    validate_public_video_url(video_url)
                 except ValueError as exc:
                     await _send(job_id, "error", {"error": str(exc)})
                     continue

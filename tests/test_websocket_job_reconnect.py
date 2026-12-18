@@ -27,7 +27,7 @@ class Socket:
 
 @pytest.mark.parametrize('module,handler,payload', [
     (captions, captions.websocket_scrape, {'profile_url': '@test'}),
-    (recreate, recreate.websocket_recreate, {'video_url': 'https://example.test/video'}),
+    (recreate, recreate.websocket_recreate, {'video_url': 'https://93.184.216.34/video'}),
 ])
 @pytest.mark.parametrize('outcome', ['complete', 'error', 'cancel'])
 async def test_reconnect_guard_and_ping(monkeypatch, tmp_path, module, handler, payload, outcome):

@@ -1,18 +1,16 @@
 import asyncio
 import base64
-import ipaddress
 import json as _json
 import math
 import random
 import re
 import shutil
-import socket
 import subprocess
 import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -31,6 +29,7 @@ from project_manager import (
     sanitize_project_name,
 )
 from services import sound_cache
+from services.video_urls import validate_public_video_url
 from services.captions import scan_project_captions
 from services.config_errors import ConfigError
 from services.cropper import crop_to_916
@@ -49,7 +48,6 @@ _MAX_IMAGE_UPLOAD_BYTES = 25 * 1024 * 1024
 _MAX_AUDIO_UPLOAD_BYTES = 50 * 1024 * 1024
 _MAX_IMAGE_FILES = 20
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
-_MAX_BROLL_URL_CHARS = 4_096
 _MAX_BROLL_DOWNLOAD_BYTES = 500 * 1024 * 1024
 _MAX_BROLL_REDIRECTS = 5
 
@@ -1195,72 +1193,9 @@ class BrollMontageRequest(BaseModel):
     crf: int = 18
 
 
-def _public_address(value: str) -> bool:
-    try:
-        addr = ipaddress.ip_address(value)
-    except ValueError:
-        return False
-    return addr.is_global and not addr.is_multicast
-
-
 def _validate_broll_url(url: str, *, resolver=None) -> str:
     """Validate that a broll_url is public http(s) resolving only to global IPs."""
-    if (
-        not isinstance(url, str)
-        or not url
-        or url != url.strip()
-        or len(url) > _MAX_BROLL_URL_CHARS
-        or any(char.isspace() or ord(char) < 32 for char in url)
-    ):
-        raise ValueError("broll_url must be a valid http(s) URL")
-    try:
-        parsed = urlparse(url)
-        port = parsed.port
-    except ValueError as error:
-        raise ValueError("broll_url must be a valid http(s) URL") from error
-    if parsed.scheme not in {"http", "https"}:
-        raise ValueError("broll_url must be http(s)")
-    hostname = parsed.hostname
-    if not hostname or parsed.username is not None or parsed.password is not None:
-        raise ValueError("broll_url must be a public http(s) URL")
-    lowered = hostname.rstrip(".").casefold()
-    if (
-        not lowered
-        or lowered == "localhost"
-        or lowered.endswith((".localhost", ".local", ".internal"))
-    ):
-        raise ValueError("broll_url must resolve only to public addresses")
-    try:
-        literal = ipaddress.ip_address(lowered)
-    except ValueError:
-        literal = None
-    if literal is not None:
-        if not (literal.is_global and not literal.is_multicast):
-            raise ValueError("broll_url must resolve only to public addresses")
-        return url
-    try:
-        canonical_hostname = lowered.encode("idna").decode("ascii").casefold()
-    except UnicodeError as error:
-        raise ValueError("broll_url host is invalid") from error
-    if not canonical_hostname or len(canonical_hostname) > 253:
-        raise ValueError("broll_url host is invalid")
-    resolve_fn = socket.getaddrinfo if resolver is None else resolver
-    resolve_port = port if port is not None else (443 if parsed.scheme == "https" else 80)
-    try:
-        answers = resolve_fn(canonical_hostname, resolve_port, type=socket.SOCK_STREAM)
-    except OSError as error:
-        raise ValueError("broll_url host could not be resolved") from error
-    addresses = {
-        str(answer[4][0])
-        for answer in answers
-        if isinstance(answer, tuple)
-        and len(answer) >= 5
-        and isinstance(answer[4], tuple)
-        and answer[4]
-    }
-    if not addresses or any(not _public_address(address) for address in addresses):
-        raise ValueError("broll_url must resolve only to public addresses")
-    return url
+    return validate_public_video_url(url, resolver=resolver, label="broll_url")
 
 
 def _sanitize_error_text(text: str, max_len: int = 400) -> str:
