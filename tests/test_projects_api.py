@@ -164,6 +164,64 @@ def test_recent_videos_returns_newest_across_projects(sync_client):
     assert payload["videos"][0]["url"] == "/projects/newer-project/videos/hailuo/newer.mp4"
 
 
+def test_project_videos_lists_nested_and_burned_without_internal_keys(
+    sync_client, isolated_projects_root
+):
+    """`/api/projects/{name}/videos` is the Slack agent's public listing.
+
+    It walks `videos/` and `burned/` recursively, newest first, strips the
+    internal `project`/`path` keys and exposes only playable media.
+    """
+    project = isolated_projects_root / "listing-project"
+    nested = project / "videos" / "hailuo" / "prompt-bucket"
+    burned = project / "burned"
+    nested.mkdir(parents=True)
+    burned.mkdir(parents=True)
+
+    clip = nested / "clip.mp4"
+    clip.write_bytes(b"video-bytes")
+    (nested / "notes.txt").write_text("not a video")
+    burned_clip = burned / "burned_000.mp4"
+    burned_clip.write_bytes(b"burned-bytes")
+    os.utime(clip, (1000, 1000))
+    os.utime(burned_clip, (2000, 2000))
+
+    response = sync_client.get("/api/projects/listing-project/videos")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["name"] == "listing-project"
+    assert payload["count"] == 2
+    assert [v["name"] for v in payload["videos"]] == ["burned_000.mp4", "clip.mp4"]
+
+    burned_item, video_item = payload["videos"]
+    assert burned_item["kind"] == "burned"
+    assert burned_item["url"] == "/projects/listing-project/burned/burned_000.mp4"
+    assert video_item["kind"] == "videos"
+    assert video_item["url"] == (
+        "/projects/listing-project/videos/hailuo/prompt-bucket/clip.mp4"
+    )
+    for item in payload["videos"]:
+        assert "project" not in item
+        assert "path" not in item
+        assert "modified_ts" not in item
+        assert item["size_bytes"] > 0
+        assert item["modified"]
+
+
+def test_project_videos_missing_project_is_404(sync_client):
+    response = sync_client.get("/api/projects/never-created/videos")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Project 'never-created' not found"
+
+
+def test_project_videos_rejects_traversal_name(sync_client):
+    # One path segment that sanitize_project_name refuses (backslash traversal),
+    # so the route's own 400 branch is reached rather than URL normalisation.
+    response = sync_client.get("/api/projects/..%5C..%5Cetc/videos")
+    assert response.status_code == 400
+
+
 # ── pipeline._mint_random_alias — CF email alias minting ──────────────────────
 #
 # Covers the three previously-untested branches of _mint_random_alias:
