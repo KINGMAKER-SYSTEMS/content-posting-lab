@@ -195,6 +195,43 @@ def test_claim_with_nothing_waiting_returns_null_and_marks_worker_online(sync_cl
     assert queue.worker_online()
 
 
+async def test_claim_long_poll_returns_a_job_enqueued_after_the_first_poll(async_client):
+    async def enqueue_soon():
+        await asyncio.sleep(0.1)
+        queue.enqueue({"model_id": "m", "prompt": "late", "params": {}})
+
+    writer = asyncio.create_task(enqueue_soon())
+    try:
+        response = await asyncio.wait_for(
+            async_client.post("/api/local-worker/claim", headers=AUTH, params={"wait": 3}), 10)
+    finally:
+        await writer
+    assert response.status_code == 200
+    job = response.json()["job"]
+    assert job is not None and job["prompt"] == "late"
+
+
+async def test_claim_with_a_negative_wait_returns_at_once(async_client):
+    started = time.monotonic()
+    response = await asyncio.wait_for(
+        async_client.post("/api/local-worker/claim", headers=AUTH, params={"wait": -1}), 10)
+    elapsed = time.monotonic() - started
+    assert response.status_code == 200 and response.json() == {"job": None}
+    assert elapsed < 0.4
+
+
+async def test_claim_clamps_an_over_large_wait(async_client, monkeypatch):
+    monkeypatch.setattr("routers.local_worker._MAX_CLAIM_WAIT_SECONDS", 0.2)
+    started = time.monotonic()
+    response = await asyncio.wait_for(
+        async_client.post("/api/local-worker/claim", headers=AUTH, params={"wait": 9999}), 5)
+    elapsed = time.monotonic() - started
+    assert response.status_code == 200 and response.json() == {"job": None}
+    # The wait was honoured (not dropped to an immediate return) and clamped
+    # to the cap (not the requested 9999 seconds).
+    assert elapsed >= 0.15
+
+
 def test_unknown_job_is_refused_on_every_job_route(sync_client):
     headers = {**AUTH, "X-Claim-Token": "t"}
     assert sync_client.post("/api/local-worker/jobs/nope/heartbeat", headers=headers).status_code == 409
