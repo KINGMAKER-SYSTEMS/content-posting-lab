@@ -97,6 +97,9 @@ class ProfileListingUnavailable(RuntimeError):
 
 _playwright_available: bool | None = None
 
+# Snapshot of the first observed import failure, kept for repeat reports.
+_playwright_missing_error: ModuleNotFoundError | None = None
+
 
 def _playwright_import_error() -> Exception | None:
     """Return the import failure when Playwright is missing, else None.
@@ -104,22 +107,32 @@ def _playwright_import_error() -> Exception | None:
     Checked once per process. Only `ModuleNotFoundError` counts: the production
     image never installs the package, so a missing module is the deployment
     signal. Any other exception propagates and is treated as a runtime fault.
+
+    The flag and the error are cached together: a later call must answer the
+    same way as the first one, whether it is `profile_listing_available()` in
+    `/api/health` or `_require_playwright_for_profile_listing()` raising.
     """
-    global _playwright_available
+    global _playwright_available, _playwright_missing_error
     if _playwright_available is False:
+        if _playwright_missing_error is None:
+            try:
+                importlib.util.find_spec("playwright")
+                importlib.util.find_spec("playwright_stealth")
+            except ModuleNotFoundError as e:
+                _playwright_missing_error = e
+            else:  # pragma: no cover - the package appeared inside this process
+                _playwright_available = True
+                return None
         return _playwright_missing_error
     try:
         importlib.util.find_spec("playwright")
         importlib.util.find_spec("playwright_stealth")
     except ModuleNotFoundError as e:
         _playwright_available = False
+        _playwright_missing_error = e
         return e
     _playwright_available = True
     return None
-
-
-# Snapshot of the first observed import failure, kept for repeat reports.
-_playwright_missing_error: ModuleNotFoundError | None = None
 
 
 def profile_listing_available() -> bool:
@@ -128,12 +141,9 @@ def profile_listing_available() -> bool:
 
 
 def _require_playwright_for_profile_listing() -> None:
-    """Raise `ProfileListingUnavailable` once when Playwright is missing."""
-    global _playwright_missing_error
+    """Raise `ProfileListingUnavailable` when Playwright is missing."""
     err = _playwright_import_error()
     if err is not None:
-        if _playwright_missing_error is None:
-            _playwright_missing_error = err
         raise ProfileListingUnavailable(
             "profile listing is unavailable on this deployment: the "
             "Playwright fallback is not installed and yt-dlp could not list "
