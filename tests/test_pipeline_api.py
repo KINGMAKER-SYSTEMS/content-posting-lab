@@ -254,30 +254,11 @@ def test_mint_409_when_desired_local_collides(monkeypatch):
     assert "already taken" in ei.value.detail.lower()
 
 
-def test_mint_all_punctuation_desired_local_floors_to_unknown(monkeypatch):
-    """A desired_local with no usable chars slugs to the 'unknown' sentinel
-    (never empty), so the 400 'must contain alphanumeric' guard in the router
-    is effectively dead — the mint proceeds with unknown@domain. This test
-    pins that real behavior so a future refactor of `_slug_alias`'s floor is
-    caught instead of silently changing what alias gets minted."""
-    _patch_cfg(monkeypatch)
-    monkeypatch.setattr(pipeline, "destination_for_pipeline", lambda p: None)
-    _patch_httpx(monkeypatch, _verified("henry@risingtidesent.com"))
-
-    async def _list():
-        return []
-
-    minted = {}
-
-    async def _create(local, dest):
-        minted["local"] = local
-        return {"id": "rule-floor"}
-
-    monkeypatch.setattr(pipeline, "cf_list_rules", _list)
-    monkeypatch.setattr(pipeline, "cf_create_rule", _create)
-    out = _run(pipeline._mint_random_alias(desired_local="---"))
-    assert out["alias"] == "unknown@risingtidesviral.com"
-    assert minted["local"] == "unknown"
+def test_slug_alias_still_floors_to_unknown_sentinel():
+    """`_slug_alias` itself keeps its 'unknown' floor (roster integration ids
+    rely on it never returning ''); the mint guard above refuses such names
+    before any Cloudflare call instead."""
+    assert pipeline._slug_alias("---") == "unknown"
 
 
 def test_mint_502_when_rules_list_fails(monkeypatch):
@@ -547,6 +528,91 @@ def test_slug_alias_sanitizes_and_floors_to_unknown():
     assert pipeline._slug_alias("  Keep.Dots_and-Dashes ") == "keep.dots_and-dashes"
     # all-invalid -> floor sentinel
     assert pipeline._slug_alias("@@@") == "unknown"
+
+
+# ── symbol-only desired_local refuses with 400 before any CF call ────────────
+# `_slug_alias` floors a name with no usable chars to the "unknown" sentinel,
+# so the old `if not alias_local` guard could never fire. A request like
+# desired_local='!!!' used to mint a real unknown@ Cloudflare rule (plus a
+# Notion placeholder row); the next symbol-only name then failed 409 "taken".
+# The mint must refuse up front instead.
+
+
+@pytest.mark.parametrize("bad", ["!!!", "---", "🔥🔥", "///._-"])
+def test_mint_400_when_desired_local_has_no_ascii_alnum(monkeypatch, bad):
+    """No CF call at all may happen: the guard fires before cf_get_config."""
+    for name in (
+        "cf_get_config",
+        "cf_list_rules",
+        "cf_create_rule",
+        "destination_for_pipeline",
+    ):
+        monkeypatch.setattr(
+            pipeline, name, _never(name)
+        )
+    with pytest.raises(HTTPException) as ei:
+        _run(pipeline._mint_random_alias(desired_local=bad))
+    assert ei.value.status_code == 400
+    assert "alphanumeric" in ei.value.detail
+
+
+def _never(name):
+    def _fail(*a, **k):  # noqa: ANN001, ANN002, ANN003
+        raise AssertionError(f"{name} must not be called for a symbol-only name")
+    return _fail
+
+
+def test_mint_whitespace_only_desired_local_generates_random_alias(monkeypatch):
+    """Whitespace-only input is blank after strip() and takes the random-alias
+    path (documented behavior), never the symbol-only 400."""
+    _patch_cfg(monkeypatch)
+    monkeypatch.setattr(pipeline, "destination_for_pipeline", lambda p: None)
+    monkeypatch.setattr(pipeline, "_random_alias_local", lambda: "acct-fixed")
+    _patch_httpx(monkeypatch, _verified("henry@risingtidesent.com"))
+
+    async def _list():
+        return []
+
+    minted = {}
+
+    async def _create(local, dest):
+        minted["local"] = local
+        return {"id": "rule-ws"}
+
+    monkeypatch.setattr(pipeline, "cf_list_rules", _list)
+    monkeypatch.setattr(pipeline, "cf_create_rule", _create)
+    out = _run(pipeline._mint_random_alias(desired_local="   "))
+    assert out["alias"] == "acct-fixed@risingtidesviral.com"
+    assert minted["local"] == "acct-fixed"
+
+
+def test_mint_alias_endpoint_400_for_symbol_only_name(monkeypatch):
+    """Endpoint-level check from the issue: POST /mint-alias with '!!!' must
+    answer 400 and never create a Cloudflare rule (or a Notion row)."""
+    _patch_cfg(monkeypatch)
+    monkeypatch.setattr(pipeline, "destination_for_pipeline", lambda p: None)
+    _patch_httpx(monkeypatch, _verified("henry@risingtidesent.com"))
+
+    async def _list():
+        return []
+
+    async def _create(local, dest):
+        raise AssertionError("cf_create_rule must not be called for '!!!'")
+        yield  # pragma: no cover
+
+    async def _no_notion(**kwargs):
+        raise AssertionError("must not create a Notion placeholder row")
+
+    monkeypatch.setattr(pipeline, "cf_list_rules", _list)
+    monkeypatch.setattr(pipeline, "cf_create_rule", _create)
+    monkeypatch.setattr(pipeline, "notion_configured", lambda: False)
+    monkeypatch.setattr(pipeline, "create_intake_page", _no_notion)
+
+    req = pipeline.MintAliasRequest(desired_local="!!!")
+    with pytest.raises(HTTPException) as ei:
+        _run(pipeline.mint_random_alias_endpoint(req))
+    assert ei.value.status_code == 400
+    assert "alphanumeric" in ei.value.detail
 
 
 def test_random_alias_local_shape():
