@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import os
 import shlex
@@ -789,6 +790,31 @@ async def test_a_failed_render_reports_the_error(client, monkeypatch):
     assert failed["state"] == "failed"
     assert "unet missing" in failed["error"]
     assert failed["output_path"] is None
+
+
+async def test_cancelling_the_render_fails_the_job_and_clears_images(monkeypatch):
+    started = asyncio.Event()
+
+    async def hang(job_id, snapshot):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(renders, "_generate", hang)
+    uri = "data:image/png;base64," + base64.b64encode(b"frame-bytes").decode("ascii")
+    job, snapshot = renders.accept("rt-ops", _shot(start_image=uri, end_image=uri))
+    assert snapshot["image_data_uri"] == uri
+    assert snapshot["last_image_data_uri"] == uri
+    renders.schedule(job["id"], snapshot)
+    await asyncio.wait_for(started.wait(), timeout=5)
+    task = next(t for t in renders._tasks if not t.done())
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    body = renders.get_job("rt-ops", job["id"])
+    assert body["state"] == "failed"
+    assert body["error"] == "render was cancelled"
+    assert snapshot["image_data_uri"] is None
+    assert snapshot["last_image_data_uri"] is None
 
 
 async def test_each_call_is_one_log_line_and_the_secret_stays_out(client, tmp_path, monkeypatch):
