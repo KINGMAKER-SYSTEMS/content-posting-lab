@@ -531,7 +531,12 @@ def register_recipe(
         try:
             descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
-            existing = json.loads(path.read_text(encoding="utf-8"))
+            try:
+                existing = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise HTTPException(
+                    503, "existing recipe publication record is unreadable",
+                ) from exc
             if not _same_recipe_bytes(existing, record):
                 raise HTTPException(409, "recipe tuple is already registered with different bytes")
             registration = _registration_of(record)
