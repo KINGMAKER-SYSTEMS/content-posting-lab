@@ -1095,12 +1095,3 @@ def test_accept_audit_failure_leaves_no_job_or_active_slot(tmp_path, monkeypatch
         renders.accept("rt-ops", _shot())
     assert renders._jobs == {}
     assert renders._active("rt-ops") == 0
-
-
-def test_accept_audit_failure_leaves_no_job_or_active_slot(tmp_path, monkeypatch):
-    monkeypatch.setenv("AGENT_RENDER_LOG", str(tmp_path / "not-a-dir" / "log.jsonl"))
-    (tmp_path / "not-a-dir").write_text("blocked", encoding="utf-8")
-    with pytest.raises(OSError):
-        renders.accept("rt-ops", _shot())
-    assert renders._jobs == {}
-    assert renders._active("rt-ops") == 0
