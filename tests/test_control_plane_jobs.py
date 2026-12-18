@@ -268,9 +268,14 @@ def test_boolean_quantity_is_rejected_before_any_job_storage_or_debit(lab, monke
     monkeypatch.setattr(budget, "debit_generation_spend_at", _no_debit)
     monkeypatch.setattr(budget, "can_reserve_at", _no_debit)
 
+    # engine matches the fixture intent so receipt lookup reaches the empty
+    # store. An exact stored original whose quantity is JSON true still
+    # reconciles; that case lives in test_control_plane_key_lookup.py.
     response = client.post(
         route,
-        json=job_body(version, intent, revision, quantity=quantity),
+        json=job_body(
+            version, intent, revision, quantity=quantity, engine="ai_video",
+        ),
         headers=HEADERS,
     )
 
