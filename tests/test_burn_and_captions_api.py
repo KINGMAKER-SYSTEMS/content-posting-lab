@@ -1750,3 +1750,69 @@ def test_burn_zip_refuses_symlinked_burned_leaf(tmp_path, sync_client):
     assert resp.status_code == 400
     assert resp.json()["error"] == "Unsafe path in batch"
     assert outside_mp4.read_bytes() == b"outside bytes"
+
+# --- Tesseract caption noise filter (scraper.ocr_extractor._clean_ocr_text) ---
+
+
+def _clean_ocr_text(text):
+    from scraper.ocr_extractor import _clean_ocr_text as clean
+
+    return clean(text)
+
+
+@pytest.mark.parametrize(
+    "noise",
+    [
+        "ab",  # under 3 characters
+        "  x  ",  # under 3 characters once stripped
+        "12:45 ###",  # digits and symbols only
+        "@@@@@@ a",  # 1 letter in 8 characters
+        "aaaa",  # one distinct character
+        "abab abab",  # two distinct characters
+        "a a a a",  # spaces do not count as a distinct character
+    ],
+)
+def test_clean_ocr_text_drops_each_noise_shape(noise):
+    assert _clean_ocr_text(noise) == ""
+
+
+def test_clean_ocr_text_short_line_boundary():
+    assert _clean_ocr_text("ab") == ""
+    assert _clean_ocr_text("abc") == "abc"
+
+
+def test_clean_ocr_text_alpha_ratio_boundary():
+    # Fewer than 40% alphabetic is dropped; 40% and above is kept.
+    assert _clean_ocr_text("ab!!!!") == ""  # 2/6
+    assert _clean_ocr_text("abc!!!") == "abc!!!"  # 3/6
+    assert _clean_ocr_text("ab!!!") == "ab!!!"  # 2/5, exactly 40%
+
+
+def test_clean_ocr_text_distinct_character_boundary():
+    assert _clean_ocr_text("aab aab") == ""  # two distinct non-space characters
+    assert _clean_ocr_text("abc abc") == "abc abc"  # three distinct
+
+
+def test_clean_ocr_text_collapses_repeated_spaces_and_strips():
+    assert _clean_ocr_text("  hello     world  ") == "hello world"
+    assert _clean_ocr_text("\n\n  keep   this \n\n") == "keep this"
+
+
+def test_clean_ocr_text_keeps_multiline_caption_and_drops_noise_between():
+    raw = "\n".join(
+        [
+            "when you finally   get it",
+            "|",
+            "@@@ ###",
+            "aaaaaa",
+            "   ",
+            "and it was   worth it",
+            "ok",
+        ]
+    )
+    assert _clean_ocr_text(raw) == "when you finally get it\nand it was worth it"
+
+
+@pytest.mark.parametrize("raw", ["", "   \n \n", "!!!\n..\nxx\n12 34 56"])
+def test_clean_ocr_text_returns_empty_string_when_nothing_survives(raw):
+    assert _clean_ocr_text(raw) == ""
