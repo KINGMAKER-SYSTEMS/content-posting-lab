@@ -106,7 +106,20 @@ async def test_missing_or_invalid_token_is_rejected(client, headers):
     assert "not-the-real-token" not in renders.log_path().read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("value", [None, "", "   ", "not-a-pair", "rt-ops=same,ocean=same"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "",
+        "   ",
+        "not-a-pair",
+        "rt-ops=same,ocean=same",
+        "rt-ops=a,rt-ops=b",
+        "bad name=tok",
+        "-bad=tok",
+        "=tok",
+    ],
+)
 async def test_unset_or_malformed_tokens_answer_503(client, monkeypatch, value):
     if value is None:
         monkeypatch.delenv("AGENT_RENDER_TOKENS")
@@ -115,7 +128,9 @@ async def test_unset_or_malformed_tokens_answer_503(client, monkeypatch, value):
     response = await client.post("/api/agent/renders", headers=AUTH, json=_shot())
     assert response.status_code == 503, response.text
     assert _log_lines()[-1]["result"] == "unconfigured"
-    assert TOKEN not in renders.log_path().read_text(encoding="utf-8")
+    log_text = renders.log_path().read_text(encoding="utf-8")
+    assert TOKEN not in log_text
+    assert OTHER not in log_text
 
 
 async def test_paid_engine_is_refused(client):
