@@ -1083,3 +1083,19 @@ def test_capabilities_endpoint_no_intent_path_fits_the_worker(monkeypatch, tmp_p
     response = cp.capabilities(x_rt_page_id="acct:guard-page", x_page_id=None)
     _assert_fits_worker(response)
     assert response["capabilities"] == []
+
+
+def test_needs_new_footage_is_logged_once_per_page(monkeypatch, caplog):
+    """A page that stays exhausted logs its explanation once per process; a
+    second page still logs (the dedupe is per page, not global)."""
+    monkeypatch.setattr(cp, "_needs_new_footage_logged", set())
+    with caplog.at_level("WARNING", logger=cp.log.name):
+        cp._log_needs_new_footage("acct:page-a")
+        cp._log_needs_new_footage("acct:page-a")
+        cp._log_needs_new_footage("acct:page-b")
+    records = [r for r in caplog.records if r.name == cp.log.name and r.levelname == "WARNING"]
+    assert len(records) == 2
+    first, second = (r.getMessage() for r in records)
+    assert "page=acct:page-a" in first
+    assert "page=acct:page-b" in second
+    assert cp.SOURCE_WINDOWS_EXHAUSTED in second

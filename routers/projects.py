@@ -37,7 +37,12 @@ def _get_dir_stats(dir_path: Path) -> dict:
     total_size = 0
     for f in sorted(dir_path.rglob("*")):
         if f.is_file():
-            stat = f.stat()
+            try:
+                stat = f.stat()
+            except OSError:
+                # Retention, clip deletion and render cleanup remove files
+                # concurrently; a vanished file is skipped, not a 500.
+                continue
             total_size += stat.st_size
             files.append(
                 {
@@ -58,7 +63,10 @@ def _get_last_activity(project_path: Path) -> str | None:
             continue
         for f in subdir.rglob("*"):
             if f.is_file():
-                mtime = f.stat().st_mtime
+                try:
+                    mtime = f.stat().st_mtime
+                except OSError:
+                    continue
                 if latest is None or mtime > latest:
                     latest = mtime
 
@@ -109,7 +117,10 @@ def _iter_project_video_items(project_name: str, project_path: Path) -> list[dic
         for f in root.rglob("*"):
             if not f.is_file() or f.suffix.lower() not in _VIDEO_EXTS:
                 continue
-            stat = f.stat()
+            try:
+                stat = f.stat()
+            except OSError:
+                continue
             rel = f.relative_to(PROJECTS_DIR).as_posix()
             items.append(
                 {
