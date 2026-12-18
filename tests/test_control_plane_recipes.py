@@ -660,3 +660,60 @@ def test_frame_fit_without_a_frame_or_with_an_unknown_value_fails_closed(lab, re
     assert response.status_code == 400
     assert "frameFit" in response.text
     assert not _record_file(body).exists()
+
+
+@pytest.mark.parametrize("raw_bytes", [b"", b'{"pageId":', b"\xff\xfe"])
+def test_unreadable_existing_publication_returns_503_without_overwriting(lab, raw_bytes):
+    broken = _payload(recipeVersion="dossier-truncated000001")
+    broken_path = _record_file(broken)
+    broken_path.write_bytes(raw_bytes)
+
+    response = lab.post(
+        "/api/control-plane/v1/recipes",
+        json=broken,
+        headers=_publication_headers(**{"Idempotency-Key": "dossier:truncated"}),
+    )
+    assert response.status_code == 503
+    assert broken_path.read_bytes() == raw_bytes
+
+    healthy = _payload(recipeVersion="dossier-healthy00000001")
+    first = lab.post(
+        "/api/control-plane/v1/recipes",
+        json=healthy,
+        headers=_publication_headers(**{"Idempotency-Key": "dossier:healthy-1"}),
+    )
+    assert first.status_code == 200
+    # A different tuple whose existing file is well-formed still hits the collision path cleanly.
+    replay = lab.post(
+        "/api/control-plane/v1/recipes",
+        json=healthy,
+        headers=_publication_headers(**{"Idempotency-Key": "dossier:healthy-1"}),
+    )
+    assert replay.status_code == 200
+    assert replay.json() == first.json()
+
+
+def test_oserror_reading_existing_publication_returns_503_without_overwriting(
+    lab, monkeypatch,
+):
+    body = _payload(recipeVersion="dossier-oserror00000001")
+    record_path = _record_file(body)
+    original_bytes = b'{"status":"registered"}'
+    record_path.write_bytes(original_bytes)
+
+    real_read_text = type(record_path).read_text
+
+    def fail_on_target(self, *args, **kwargs):
+        if self == record_path:
+            raise OSError("simulated read failure")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(record_path), "read_text", fail_on_target)
+
+    response = lab.post(
+        "/api/control-plane/v1/recipes",
+        json=body,
+        headers=_publication_headers(**{"Idempotency-Key": "dossier:oserror"}),
+    )
+    assert response.status_code == 503
+    assert record_path.read_bytes() == original_bytes

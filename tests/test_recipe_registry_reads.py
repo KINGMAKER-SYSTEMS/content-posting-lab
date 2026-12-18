@@ -5,6 +5,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Lock
+from types import SimpleNamespace
 
 import pytest
 
@@ -95,6 +96,43 @@ def test_new_ambiguous_alias_is_not_hidden_by_cache(registry, monkeypatch):
     put(registry, "b", page="acct:b", recipeId="recipe", engine="ai_video", recipeVersion="v1")
     assert recipes.load_registered_recipe_binding(*args) is None
     assert recipes.list_registered_recipe_bindings("acct:alias", {}, "hash") == []
+
+
+def test_malformed_publication_beside_valid_one_is_skipped(registry):
+    put(registry, "valid", page="acct:valid")
+    broken = registry / "broken.json"
+    broken.write_text("{not json")
+    rows = recipes.list_registered_recipes("acct:valid")
+    assert [row["pageId"] for row in rows] == ["acct:valid"]
+    assert recipes.list_registered_recipes("acct:broken") == []
+    assert broken not in recipes._recipe_cache
+    assert (registry / "valid.json") in recipes._recipe_cache
+
+
+def test_record_changing_during_read_is_not_cached(registry, monkeypatch):
+    path = put(registry, "a")
+    real_fstat = os.fstat
+    samples = []
+
+    def moving(fd):
+        result = real_fstat(fd)
+        samples.append(fd)
+        if len(samples) % 2 == 0:
+            return SimpleNamespace(
+                st_dev=result.st_dev,
+                st_ino=result.st_ino,
+                st_size=result.st_size,
+                st_mtime_ns=result.st_mtime_ns,
+                st_ctime_ns=result.st_ctime_ns + 1,
+            )
+        return result
+
+    monkeypatch.setattr(recipes.os, "fstat", moving)
+    assert recipes.list_registered_recipes("acct:a") == []
+    assert path not in recipes._recipe_cache
+    monkeypatch.setattr(recipes.os, "fstat", real_fstat)
+    assert len(recipes.list_registered_recipes("acct:a")) == 1
+    assert path in recipes._recipe_cache
 
 
 def test_changed_during_read_is_not_cached(registry, monkeypatch):
