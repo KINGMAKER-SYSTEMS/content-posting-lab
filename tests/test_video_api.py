@@ -765,6 +765,30 @@ def test_bulk_delete_skips_job_from_another_project(sync_client):
     ) == {"job-b": job_b}
 
 
+def test_bulk_download_skips_job_from_another_project(sync_client):
+    _make_video("bulk-dl-a", "a.mp4", b"a")
+    _make_video("bulk-dl-b", "b.mp4", b"b")
+    video_router.jobs.clear()
+    video_router.jobs["job-a"] = {
+        "project": "bulk-dl-a",
+        "videos": [{"status": "done", "file": "a.mp4"}],
+    }
+    video_router.jobs["job-b"] = {
+        "project": "bulk-dl-b",
+        "videos": [{"status": "done", "file": "b.mp4"}],
+    }
+
+    response = sync_client.post(
+        "/api/video/bulk-download",
+        json={"job_ids": ["job-a", "job-b"], "project": "bulk-dl-a"},
+    )
+
+    assert response.status_code == 200
+    names = zipfile.ZipFile(BytesIO(response.content)).namelist()
+    assert names == ["job-a/a.mp4"]
+    assert (get_project_video_dir("bulk-dl-b") / "b.mp4").read_bytes() == b"b"
+
+
 def test_delete_job_requires_matching_project(sync_client):
     _make_video("single-owner-a", "a.mp4", b"a")
     _make_video("single-owner-b", "b.mp4", b"b")

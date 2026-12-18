@@ -985,7 +985,7 @@ async def bulk_download(body: dict):
         with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_STORED) as zf:
             for jid in job_ids:
                 job = jobs.get(jid)
-                if not job:
+                if not job or job.get("project", project) != project:
                     continue
                 for v in job.get("videos", []):
                     if v.get("status") != "done":
