@@ -194,3 +194,62 @@ def test_zip_symlinked_archive_destination_refused(client, env):
     r = client.get("/api/burn-zip/b1")
     assert r.status_code == 400
     assert outside.read_bytes() == b"sentinel-zip"
+
+
+class _FixedUuid:
+    hex = "feedface1234"
+
+
+def _ws_burn_msg(client, pairs):
+    with client.websocket_connect("/ws/burn") as ws:
+        ws.send_json({"pairs": pairs})
+        while True:
+            msg = ws.receive_json()
+            if msg["event"] in ("complete", "error"):
+                return msg
+
+
+@pytest.mark.parametrize("overlay", [False, True])
+def test_ws_burn_symlinked_output_refused(client, env, monkeypatch, overlay):
+    tmp_path, _, burn_dir = env
+    calls = []
+
+    async def fake_burn(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setattr(burn_server, "burn_video", fake_burn)
+    monkeypatch.setattr(burn_server.uuid, "uuid4", lambda: _FixedUuid())
+    sentinel = tmp_path / "sentinel.mp4"
+    sentinel.write_bytes(b"sentinel")
+    (burn_dir / "feedface").mkdir()
+    (burn_dir / "feedface" / "burned_000.mp4").symlink_to(sentinel)
+    pair = {"videoPath": "clip.mp4"}
+    if overlay:
+        pair["overlayPng"] = "AAAA"
+    msg = _ws_burn_msg(client, [pair])
+    assert [r["ok"] for r in msg["results"]] == [False]
+    assert msg["successCount"] == 0
+    assert sentinel.read_bytes() == b"sentinel"
+    assert calls == []
+
+
+def test_ws_burn_dangling_symlink_output_refused(client, env, monkeypatch):
+    tmp_path, _, burn_dir = env
+    monkeypatch.setattr(burn_server.uuid, "uuid4", lambda: _FixedUuid())
+    target = tmp_path / "new-outside.mp4"
+    (burn_dir / "feedface").mkdir()
+    (burn_dir / "feedface" / "burned_000.mp4").symlink_to(target)
+    msg = _ws_burn_msg(client, [{"videoPath": "clip.mp4"}])
+    assert [r["ok"] for r in msg["results"]] == [False]
+    assert not target.exists()
+
+
+def test_ws_burn_symlinked_batch_dir_refused(client, env, monkeypatch):
+    tmp_path, _, burn_dir = env
+    monkeypatch.setattr(burn_server.uuid, "uuid4", lambda: _FixedUuid())
+    outside = tmp_path / "outside-batch"
+    outside.mkdir()
+    (burn_dir / "feedface").symlink_to(outside)
+    msg = _ws_burn_msg(client, [{"videoPath": "clip.mp4"}])
+    assert msg["event"] == "error"
+    assert list(outside.iterdir()) == []
