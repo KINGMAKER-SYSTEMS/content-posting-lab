@@ -94,6 +94,17 @@ def test_page_with_no_project_is_an_honest_empty_state(lab):
     assert body["note"] == "no_project_assigned"
 
 
+def test_page_content_refuses_missing_assigned_project(lab):
+    roster.set_page("acct:truck-page", {"project": "deleted-project"})
+    projects = tmp_projects(lab)
+    assert not (projects / "deleted-project").exists()
+    res = lab.get("/api/pages/acct:truck-page/content")
+    assert res.status_code == 409
+    assert res.json()["detail"] == "assigned project does not exist: deleted-project"
+    # The refusal is read-only: no project directory appears as a side effect.
+    assert not (projects / "deleted-project").exists()
+
+
 def test_assign_project_is_the_library_switch(lab):
     res = lab.post("/api/pages/acct:truck-page/project", json={"project": "coffee"})
     assert res.status_code == 200
