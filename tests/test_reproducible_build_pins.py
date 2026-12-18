@@ -123,3 +123,37 @@ def test_frontend_lockfile_is_committed_next_to_package_json():
     assert (ROOT / "frontend" / "package-lock.json").is_file(), (
         "npm ci requires the committed lockfile")
     assert (ROOT / "frontend" / "package.json").is_file()
+
+
+def test_setup_refuses_python_314_before_creating_a_venv(tmp_path):
+    """Issue #671: requirements.txt does not resolve on Python 3.14.
+
+    setup.sh must stop with a clear message instead of creating a venv and
+    failing in pip, and requirements.txt must say why.
+    """
+    import os
+    import subprocess
+
+    (tmp_path / "requirements.txt").write_text("")
+    (tmp_path / "app.py").write_text("")
+    stub = tmp_path / "python-stub"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "Python 3.14.0"; exit 0; fi\n'
+        "exit 1\n"
+    )
+    stub.chmod(0o755)
+
+    result = subprocess.run(
+        ["bash", str(ROOT / "setup.sh")],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHON": str(stub)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 1
+    assert "3.11 to 3.13" in result.stdout
+    assert not (tmp_path / "venv").exists()
+    assert "Python 3.14 is not supported" in (ROOT / "requirements.txt").read_text()
