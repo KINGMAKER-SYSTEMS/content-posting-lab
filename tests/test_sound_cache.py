@@ -172,3 +172,44 @@ async def test_prepare_sound_rejects_invalid_official_sound_fallback(tmp_path, m
     assert sc._prepare_locks == {}
     assert list(tmp_path.rglob("*.mp3")) == []
     assert list(tmp_path.rglob("*.json")) == []
+
+
+# ── find_campaign_by_label real matching (fetch_all_campaigns stubbed) ──
+
+
+import services.campaign_hub as hub
+
+
+@pytest.fixture
+def stub_campaign_fetch(monkeypatch):
+    campaigns = [
+        {"slug": "bella-kay", "title": "Artist - Song"},
+        {"slug": "other-track", "title": "  Other Track  "},
+    ]
+    calls = []
+
+    async def fake_fetch():
+        calls.append(1)
+        return campaigns
+
+    monkeypatch.setattr(hub, "fetch_all_campaigns", fake_fetch)
+    return campaigns, calls
+
+
+async def test_find_campaign_by_label_matches_after_trimming_case_insensitively(
+    stub_campaign_fetch,
+):
+    campaigns, calls = stub_campaign_fetch
+
+    assert await hub.find_campaign_by_label(" artist - song ") == campaigns[0]
+    assert await hub.find_campaign_by_label("OTHER TRACK") == campaigns[1]
+    assert await hub.find_campaign_by_label("Some Unheard Song") is None
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("label", ["", "  ", "\t\n ", None])
+async def test_find_campaign_by_label_blank_skips_fetch(stub_campaign_fetch, label):
+    _, calls = stub_campaign_fetch
+
+    assert await hub.find_campaign_by_label(label) is None
+    assert calls == []
