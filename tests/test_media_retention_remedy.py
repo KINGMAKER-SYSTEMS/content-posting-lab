@@ -11,11 +11,14 @@ retention/compaction thread and force one bounded floor pass. What matters:
     and HTTP work cannot block a Railway request thread.
 """
 
+import threading
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import routers.control_plane as cp
+import routers.control_plane_maintenance as maintenance
 
 
 TOKEN = "test-control-plane-token"
@@ -154,6 +157,79 @@ def test_remedy_refuses_a_non_control_plane_lane(client):
         },
     )
     assert response.status_code == 400
+
+
+_SCHEDULER_NAMES = ("content-lab-job-compaction", "content-lab-media-retention")
+
+
+def _park_on_stop() -> None:
+    maintenance._COMPACTION_STOP.wait()
+
+
+def _live_scheduler_threads() -> list[threading.Thread]:
+    return [
+        thread for thread in threading.enumerate()
+        if thread.is_alive() and thread.name in _SCHEDULER_NAMES
+    ]
+
+
+def _stop_and_join_scheduler_threads() -> None:
+    maintenance.stop_compaction_scheduler()
+    stuck = []
+    for thread in list(threading.enumerate()):
+        if thread.name in _SCHEDULER_NAMES:
+            thread.join(timeout=5)
+            if thread.is_alive():
+                stuck.append(thread.name)
+    maintenance._COMPACTION_STOP.clear()
+    assert stuck == []
+
+
+def test_concurrent_scheduler_starts_one_thread_of_each_name(monkeypatch):
+    monkeypatch.setattr(maintenance, "_compaction_loop", _park_on_stop)
+    monkeypatch.setattr(maintenance, "_media_retention_loop", _park_on_stop)
+    monkeypatch.setattr(maintenance, "_COMPACTION_THREAD", None)
+    monkeypatch.setattr(maintenance, "_MEDIA_RETENTION_THREAD", None)
+    maintenance._COMPACTION_STOP.clear()
+    callers = [
+        threading.Thread(target=maintenance.start_compaction_scheduler)
+        for _ in range(2)
+    ]
+    try:
+        for caller in callers:
+            caller.start()
+        for caller in callers:
+            caller.join(timeout=5)
+            assert not caller.is_alive()
+        assert sorted(thread.name for thread in _live_scheduler_threads()) == sorted(_SCHEDULER_NAMES)
+    finally:
+        _stop_and_join_scheduler_threads()
+
+
+def test_start_does_not_clear_stop_while_an_exiting_thread_is_alive(monkeypatch):
+    entered = threading.Barrier(3)
+    release = threading.Event()
+
+    def _hold() -> None:
+        entered.wait(timeout=5)
+        release.wait(timeout=5)
+
+    monkeypatch.setattr(maintenance, "_compaction_loop", _hold)
+    monkeypatch.setattr(maintenance, "_media_retention_loop", _hold)
+    monkeypatch.setattr(maintenance, "_COMPACTION_THREAD", None)
+    monkeypatch.setattr(maintenance, "_MEDIA_RETENTION_THREAD", None)
+    maintenance._COMPACTION_STOP.clear()
+    try:
+        maintenance.start_compaction_scheduler()
+        entered.wait(timeout=5)
+        maintenance.stop_compaction_scheduler()
+        assert maintenance._COMPACTION_STOP.is_set()
+        maintenance.start_compaction_scheduler()
+        assert maintenance._COMPACTION_STOP.is_set()
+        assert sorted(thread.name for thread in _live_scheduler_threads()) == sorted(_SCHEDULER_NAMES)
+    finally:
+        release.set()
+        _stop_and_join_scheduler_threads()
 
 
 def test_remedy_fails_closed_when_no_token_is_configured(monkeypatch, tmp_path):
