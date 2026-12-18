@@ -823,6 +823,9 @@ async def start_render_v2(body: RenderV2Request):
 
 # ── Project videos listing (for Block 2 video picker) ────────────────────
 
+# Render outputs the Block 2 picker hides, matched against the file name only.
+_HIDDEN_PROJECT_VIDEO_PREFIXES = ("slideshow_", "meme_", "broll_montage_")
+
 
 @router.get("/project-videos")
 async def list_project_videos(project: str):
@@ -833,8 +836,10 @@ async def list_project_videos(project: str):
 
     videos = []
     for p in sorted(video_dir.rglob("*.mp4")):
-        # Skip slideshow renders themselves
-        if "slideshow" in str(p.relative_to(video_dir)):
+        # Skip slideshow renders themselves. Match the file name only: a provider,
+        # recipe or project folder that merely contains the word "slideshow" holds
+        # ordinary clips that Block 2 must still offer.
+        if p.name.startswith(_HIDDEN_PROJECT_VIDEO_PREFIXES):
             continue
         videos.append({
             "name": p.name,
