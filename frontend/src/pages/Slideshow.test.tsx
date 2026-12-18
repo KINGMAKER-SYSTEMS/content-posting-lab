@@ -919,3 +919,42 @@ describe('Slideshow Use in Burn', () => {
     expect(useWorkflowStore.getState().burnSelection).toEqual({ videoPaths: [], captionSource: null });
   });
 });
+
+// The meme batch poller mirrors the fan-page poller: it must stop on a project
+// switch and on unmount, not only on a terminal answer.
+describe('Slideshow meme batch poller stops', () => {
+  const batchPollCalls = (fetchMock: ReturnType<typeof stubRenderFetch>) =>
+    fetchMock.mock.calls.filter(([input]) => /\/slideshow\/job\//.test(String(input))).length;
+
+  async function startMemeBatchRender() {
+    useWorkflowStore.setState({ activeProjectName: 'project', notifications: [] });
+    const fetchMock = stubRenderFetch({ poll: () => json({ status: 'running', progress: 30, message: '' }) });
+    await renderMemeReady();
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('button', { name: /^Render \d+ Meme/ }));
+    await vi.advanceTimersByTimeAsync(0);
+    return { fetchMock };
+  }
+
+  it('stops polling the batch job after a project switch', async () => {
+    const { fetchMock } = await startMemeBatchRender();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    const before = batchPollCalls(fetchMock);
+    expect(before).toBeGreaterThan(0);
+
+    act(() => { useWorkflowStore.setState({ activeProjectName: 'other-project' }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(batchPollCalls(fetchMock)).toBe(before);
+  });
+
+  it('stops polling the batch job after unmount', async () => {
+    const { fetchMock } = await startMemeBatchRender();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    const before = batchPollCalls(fetchMock);
+    expect(before).toBeGreaterThan(0);
+
+    cleanup();
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(batchPollCalls(fetchMock)).toBe(before);
+  });
+});
