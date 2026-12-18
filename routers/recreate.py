@@ -75,15 +75,34 @@ async def _send(job_id: str, event: str, data: dict):
     log_data = {k: (f"{v[:40]}..." if isinstance(v, str) and len(v) > 50 else v) for k, v in data.items()}
     log.debug("_send(%s): event=%s, clients=%d, data_keys=%s", job_id[:8], event, len(clients), list(log_data.keys()))
     msg = json.dumps({"event": event, **data})
+    # Iterate over a copy and guard removals: concurrent _safe_send calls
+    # (the pipeline broadcasts per phase/frame) may both mark the same dead
+    # socket, and the handler's finally-block removes it too, so a plain
+    # `clients.remove(ws)` on an already-removed socket would raise
+    # ValueError and abort the caller.
     dead: list[WebSocket] = []
-    for ws in clients:
+    for ws in list(clients):
         try:
             await ws.send_text(msg)
         except Exception as e:
             log.warning("_send failed for client: %s", e)
             dead.append(ws)
     for ws in dead:
-        clients.remove(ws)
+        if ws in clients:
+            clients.remove(ws)
+
+
+async def _safe_send(job_id: str, event: str, data: dict):
+    """Broadcast without letting a client failure kill the pipeline.
+
+    A disconnected browser must not abort the recreate run: one bad socket
+    (or a send that raises for any other reason) is logged and skipped so the
+    rest of the pipeline runs on and the frames are still written.
+    """
+    try:
+        await _send(job_id, event, data)
+    except Exception as e:
+        log.warning("send failed job=%s event=%s: %s", job_id[:8], event, e)
 
 
 def _image_to_data_uri(path: Path) -> str:
@@ -230,14 +249,14 @@ async def _run_pipeline(job_id: str, video_url: str, project: str):
         job_dir = _safe_recreate_job_dir(project, job_id)
         with runner_lock(job_dir.parent / ".recreate-lock-anchor", _job_lock_id(job_dir)) as acquired:
             if not acquired:
-                await _send(job_id, "error", {"error": "Recreate job already running"})
+                await _safe_send(job_id, "error", {"error": "Recreate job already running"})
                 return
             if _retired_receipt_path(job_dir).exists() or _retired_receipt_path(job_dir).is_symlink():
-                await _send(job_id, "error", {"error": "Recreate job ID already retired"})
+                await _safe_send(job_id, "error", {"error": "Recreate job ID already retired"})
                 return
             await _run_pipeline_owned(job_id, video_url, project)
     except ValueError as exc:
-        await _send(job_id, "error", {"error": str(exc)})
+        await _safe_send(job_id, "error", {"error": str(exc)})
 
 
 async def _run_pipeline_owned(job_id: str, video_url: str, project: str):
@@ -250,17 +269,17 @@ async def _run_pipeline_owned(job_id: str, video_url: str, project: str):
     try:
         job_dir = _safe_recreate_job_dir(project, job_id)
     except ValueError as exc:
-        await _send(job_id, "error", {"error": str(exc)})
+        await _safe_send(job_id, "error", {"error": str(exc)})
         return
     if _retired_receipt_path(job_dir).exists() or _retired_receipt_path(job_dir).is_symlink():
-        await _send(job_id, "error", {"error": "Recreate job ID already retired"})
+        await _safe_send(job_id, "error", {"error": "Recreate job ID already retired"})
         return
     job_dir.mkdir(parents=True, exist_ok=True)
 
     try:
         # Phase 1: Download video
         t1 = time.time()
-        await _send(job_id, "downloading", {"text": "Downloading video..."})
+        await _safe_send(job_id, "downloading", {"text": "Downloading video..."})
         video_path = job_dir / "source_video.mp4"
         first_frame = job_dir / "first_frame_original.jpg"
         last_frame = job_dir / "last_frame_original.jpg"
@@ -285,7 +304,7 @@ async def _run_pipeline_owned(job_id: str, video_url: str, project: str):
 
         # Phase 2: Extract first and last frames
         t2 = time.time()
-        await _send(job_id, "extracting_frames", {"text": "Extracting frames..."})
+        await _safe_send(job_id, "extracting_frames", {"text": "Extracting frames..."})
         duration = None
         if not has_paid_receipt:
             try:
@@ -305,7 +324,7 @@ async def _run_pipeline_owned(job_id: str, video_url: str, project: str):
         last_b64 = _image_to_data_uri(last_frame)
         log.info("phase2 frames: %.1fs, first=%d chars, last=%d chars", time.time() - t2, len(first_b64), len(last_b64))
 
-        await _send(job_id, "frames_ready", {
+        await _safe_send(job_id, "frames_ready", {
             "first_frame": first_b64,
             "last_frame": last_b64,
             "duration": duration,
@@ -315,40 +334,40 @@ async def _run_pipeline_owned(job_id: str, video_url: str, project: str):
         t3 = time.time()
         async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=15)) as client:
             # First frame
-            await _send(job_id, "removing_text", {
+            await _safe_send(job_id, "removing_text", {
                 "text": "Removing text from first frame (attempt 1)...",
             })
             log.debug("remove_text: first frame (%d chars)", len(first_b64))
             first_clean_url = await _remove_text_with_retry(first_b64, client, "first frame", job_dir / "first_lama_receipt.json")
             log.info("remove_text: first frame done → %s", first_clean_url[:120] if first_clean_url else "None")
 
-            await _send(job_id, "status", {"text": "Downloading cleaned first frame..."})
+            await _safe_send(job_id, "status", {"text": "Downloading cleaned first frame..."})
             first_clean_path = job_dir / "first_frame_clean.png"
             await _download_cleaned_image(client, first_clean_url, first_clean_path, "first frame")
             first_clean_b64 = _image_to_data_uri(first_clean_path)
 
             # Last frame
-            await _send(job_id, "removing_text", {
+            await _safe_send(job_id, "removing_text", {
                 "text": "Removing text from last frame...",
             })
             log.debug("remove_text: last frame (%d chars)", len(last_b64))
             last_clean_url = await _remove_text_with_retry(last_b64, client, "last frame", job_dir / "last_lama_receipt.json")
             log.info("remove_text: last frame done → %s", last_clean_url[:120] if last_clean_url else "None")
 
-            await _send(job_id, "status", {"text": "Downloading cleaned last frame..."})
+            await _safe_send(job_id, "status", {"text": "Downloading cleaned last frame..."})
             last_clean_path = job_dir / "last_frame_clean.png"
             await _download_cleaned_image(client, last_clean_url, last_clean_path, "last frame")
             last_clean_b64 = _image_to_data_uri(last_clean_path)
 
             log.info("phase3 text removal: %.1fs, first_clean=%d chars, last_clean=%d chars", time.time() - t3, len(first_clean_b64), len(last_clean_b64))
 
-            await _send(job_id, "text_removed", {
+            await _safe_send(job_id, "text_removed", {
                 "first_clean": first_clean_b64,
                 "last_clean": last_clean_b64,
             })
 
         # Phase 4: Complete — send all base64 images so frontend can display them
-        await _send(job_id, "complete", {
+        await _safe_send(job_id, "complete", {
             "job_id": job_id,
             "first_original": first_b64,
             "last_original": last_b64,
@@ -362,7 +381,7 @@ async def _run_pipeline_owned(job_id: str, video_url: str, project: str):
         log.error("pipeline FAILED job=%s after %.1fs: %s", job_id[:8], time.time() - t0, e)
         traceback.print_exc()
         try:
-            await _send(job_id, "error", {"error": str(e)})
+            await _safe_send(job_id, "error", {"error": str(e)})
         except Exception:
             log.error("Failed to send error event to WebSocket")
 
