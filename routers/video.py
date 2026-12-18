@@ -22,6 +22,7 @@ from providers import PROVIDERS
 from providers.backend_order import DEFAULT_GENERATE_PROVIDER
 from providers.base import API_KEYS, generate_one
 from services import generation_budget
+from services.content_disposition import attachment_content_disposition
 from services.ffmpeg import is_default_cc, run_color_correct
 from services.fsutil import is_within as _contained_in, safe_unlink
 from services.json_store import atomic_save
@@ -942,7 +943,7 @@ async def download_all(job_id: str):
         raise
 
     zip_size = os.path.getsize(tmp_path)
-    zip_name = f"videolab_{job_id}.zip"
+    zip_stem = f"videolab_{job_id}"
 
     async def _stream():
         try:
@@ -956,7 +957,7 @@ async def download_all(job_id: str):
         _stream(),
         media_type="application/zip",
         headers={
-            "Content-Disposition": f'attachment; filename="{zip_name}"',
+            "Content-Disposition": attachment_content_disposition(zip_stem, "videolab"),
             "Content-Length": str(zip_size),
         },
     )
@@ -1010,7 +1011,7 @@ async def bulk_download(body: dict):
 
     zip_size = os.path.getsize(tmp_path)
     today = datetime.now().strftime("%Y-%m-%d")
-    zip_name = f"videolab_{today}_{file_count}videos.zip"
+    zip_stem = f"videolab_{today}_{file_count}videos"
 
     async def _stream():
         try:
@@ -1024,7 +1025,7 @@ async def bulk_download(body: dict):
         _stream(),
         media_type="application/zip",
         headers={
-            "Content-Disposition": f'attachment; filename="{zip_name}"',
+            "Content-Disposition": attachment_content_disposition(zip_stem, "videolab"),
             "Content-Length": str(zip_size),
         },
     )
@@ -1092,7 +1093,7 @@ async def color_correct_one(body: dict):
 
     src = _resolve_safe_video_path(project, path)
     src_stem = src.stem
-    out_name = f"{src_stem}_cc.mp4"
+    out_stem = f"{src_stem}_cc"
 
     # Zero-CC fast path — stream the original file untouched.
     if is_default_cc(cc):
@@ -1107,7 +1108,7 @@ async def color_correct_one(body: dict):
             _stream_src(),
             media_type="video/mp4",
             headers={
-                "Content-Disposition": f'attachment; filename="{out_name}"',
+                "Content-Disposition": attachment_content_disposition(out_stem, "clip", extension=".mp4"),
                 "Content-Length": str(file_size),
             },
         )
@@ -1135,7 +1136,7 @@ async def color_correct_one(body: dict):
         _stream(),
         media_type="video/mp4",
         headers={
-            "Content-Disposition": f'attachment; filename="{out_name}"',
+            "Content-Disposition": attachment_content_disposition(out_stem, "clip", extension=".mp4"),
             "Content-Length": str(out_size),
         },
     )
@@ -1260,7 +1261,7 @@ async def color_correct_bulk(body: dict):
         zip_size = os.path.getsize(zip_path)
         today = datetime.now().strftime("%Y-%m-%d")
         ok_count = sum(1 for idx, _ in enumerate(resolved) if idx not in encode_results or encode_results[idx][0])
-        zip_name = f"videolab_cc_{today}_{ok_count}videos.zip"
+        zip_stem = f"videolab_cc_{today}_{ok_count}videos"
 
         async def _stream():
             try:
@@ -1277,7 +1278,7 @@ async def color_correct_bulk(body: dict):
             _stream(),
             media_type="application/zip",
             headers={
-                "Content-Disposition": f'attachment; filename="{zip_name}"',
+                "Content-Disposition": attachment_content_disposition(zip_stem, "videolab"),
                 "Content-Length": str(zip_size),
             },
         )

@@ -13,12 +13,10 @@ import os
 import re
 import shutil
 import tempfile
-import unicodedata
 import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -34,6 +32,9 @@ from project_manager import (
     sanitize_project_name,
 )
 from services.captions import scan_project_captions, caption_facets
+from services.content_disposition import (
+    attachment_content_disposition as _attachment_content_disposition,
+)
 from services.caption_render import (
     ERROR_SCHEMA as CAPTION_RENDER_ERROR_SCHEMA,
     CaptionRenderError,
@@ -127,61 +128,6 @@ def _save_batch_meta(batch_dir: Path, meta: dict) -> None:
 def _load_batch_meta(batch_dir: Path) -> dict | None:
     """Load batch metadata if it exists."""
     return atomic_load(batch_dir / "batch_meta.json", default=None)
-
-
-# Characters that would end the quoted-string, start a new header parameter or
-# split the header (CR/LF), plus every other C0/DEL control character.
-_DISPOSITION_UNSAFE_CHARS = re.compile(r'["\\;\x00-\x1f\x7f]')
-
-# A batch label is free-form, so bound what one Content-Disposition may carry:
-# servers cap header size (h11 defaults to 16 KiB) and `filename*` percent-encodes
-# up to three bytes per character.
-_DISPOSITION_MAX_STEM_CHARS = 120
-
-
-def _fold_ascii(text: str) -> str:
-    """Fold `text` to printable ASCII with no header-breaking characters.
-
-    Quotes, backslashes, semicolons and control characters are dropped, every
-    non-ASCII character is decomposed away where it can be (`é` becomes `e`) and
-    otherwise dropped, whitespace is collapsed, and leading/trailing dots and
-    spaces go so the result can neither grow a path segment nor break out of the
-    quoted string.
-    """
-    folded = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
-    folded = _DISPOSITION_UNSAFE_CHARS.sub("", folded)
-    folded = " ".join(folded.split())
-    return folded.strip(". ")
-
-
-def _ascii_attachment_name(name: str, fallback_stem: str) -> str:
-    """Fold a batch label into a plain ASCII filename usable in a quoted string.
-
-    Starlette encodes header values as latin-1 when it builds a response, so a
-    label carrying a curly apostrophe, em-dash or emoji would raise
-    UnicodeEncodeError and fail the download. The ASCII form is the always-safe
-    `filename=` parameter; a label with nothing left to keep falls back to the
-    (already validated) batch id.
-    """
-    folded = _fold_ascii(name) or _fold_ascii(fallback_stem) or "batch"
-    return f"{folded}.zip"
-
-
-def _attachment_content_disposition(stem: str, fallback_stem: str) -> str:
-    """Build an attachment Content-Disposition for `{stem}.zip`, latin-1 safe.
-
-    A plain ASCII stem keeps its exact `filename="{stem}.zip"` form. Anything
-    else also carries the RFC 5987 `filename*` value, percent-encoded UTF-8, so
-    the browser still shows the operator's label (quotes and newlines arrive
-    encoded, never as raw header bytes).
-    """
-    stem = stem[:_DISPOSITION_MAX_STEM_CHARS]
-    filename = f"{stem}.zip"
-    ascii_name = _ascii_attachment_name(stem, fallback_stem)
-    header = f'attachment; filename="{ascii_name}"'
-    if ascii_name != filename:
-        header += "; filename*=UTF-8''" + quote(filename, safe="")
-    return header
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
