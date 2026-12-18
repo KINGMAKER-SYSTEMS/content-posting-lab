@@ -268,6 +268,21 @@ def test_move_clip_rejects_invalid_stored_source_project_with_400(lab):
     assert roster.ROSTER_PATH.read_bytes() == before
 
 
+def test_move_clip_refuses_page_with_no_project_with_409(lab):
+    projects = tmp_projects(lab)
+    before = {p.name: sorted(f.name for f in (p / "videos").iterdir()) for p in projects.iterdir() if p.is_dir()}
+    res = lab.post(
+        "/api/pages/acct:no-project/clips/move",
+        json={"path": "a.mp4", "toProject": "coffee"},
+    )
+    assert res.status_code == 409
+    assert res.json()["detail"] == "page has no project assigned"
+    after = {p.name: sorted(f.name for f in (p / "videos").iterdir()) for p in projects.iterdir() if p.is_dir()}
+    assert after == before
+    assert (projects / "trucks" / "videos" / "a.mp4").is_file()
+    assert (projects / "coffee" / "videos" / "c.mp4").is_file()
+
+
 def test_move_clip_compares_sanitized_source_and_target_names(lab):
     roster.set_page("acct:truck-page", {"project": "Trucks"})
     before = roster.ROSTER_PATH.read_bytes()
