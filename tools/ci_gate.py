@@ -11,6 +11,9 @@ Usage (from the repo root):
   python tools/ci_gate.py                   # gate
   python tools/ci_gate.py --write-baseline  # rewrite the known-failures list
 Extra arguments after "--" go to pytest.
+
+A bare "*" line (a flaky prefix of the empty string) would ignore every
+failure, so load_baseline refuses it and the gate fails closed.
 """
 import argparse
 import os
@@ -23,11 +26,22 @@ BASELINE = os.path.join(ROOT, "tests", "ci-known-failures.txt")
 LINE = re.compile(r"^(FAILED|ERROR) (\S+)")
 
 
+class BaselineError(Exception):
+    """The known-failures baseline contains an unusable entry."""
+
+
 def load_baseline():
     if not os.path.exists(BASELINE):
         return set()
     with open(BASELINE, encoding="utf-8") as fh:
-        return {l.strip() for l in fh if l.strip() and not l.startswith("#")}
+        entries = {l.strip() for l in fh if l.strip() and not l.startswith("#")}
+    if "*" in entries:
+        raise BaselineError(
+            f"bare '*' in {os.path.relpath(BASELINE, ROOT)} makes the flaky "
+            "prefix empty, which matches every test id; write explicit flaky "
+            "entries instead (for example tests/test_x.py::test_y*)"
+        )
+    return entries
 
 
 def main():
@@ -74,7 +88,11 @@ def main():
         print(f"wrote {len(failed)} known failures to {os.path.relpath(BASELINE)}")
         return 0
 
-    known = load_baseline()
+    try:
+        known = load_baseline()
+    except BaselineError as exc:
+        print(f"\nknown-failures baseline is unusable: {exc}")
+        return 1
     flaky = tuple(k[:-1] for k in known if k.endswith("*"))
     known = {k for k in known if not k.endswith("*")}
     failed = {t for t in failed if not (flaky and t.startswith(flaky))}
