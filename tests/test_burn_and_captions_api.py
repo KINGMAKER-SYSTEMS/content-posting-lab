@@ -1918,3 +1918,75 @@ def test_extract_caption_raises_after_retries_exhausted(monkeypatch):
         asyncio.run(extract_caption(b"jpeg-bytes", _max_retries=2))
     assert client.chat.completions.calls == 3
     assert sleeps == [2, 4]
+
+
+def test_caption_facets_aggregates_sorted_and_deduplicated():
+    from services.captions import caption_facets
+
+    sources = [
+        {
+            # missing captions key entirely
+        },
+        {
+            "captions": [
+                {
+                    "creator": "Dana",
+                    "mood": "calm",
+                    "sound_id": "s3",
+                    "song": "Zephyr",
+                },
+                {
+                    # blank creator/song fields are ignored / mapped to ""
+                },
+            ]
+        },
+        {
+            "captions": [
+                {
+                    "creator": "Dana",  # duplicate creator
+                    "mood": "tense",
+                    "sound_id": "s1",
+                    "song": "Alpha",
+                },
+                {
+                    "creator": "bree",  # sorted lexicographically, uppercase first
+                    "mood": "calm",  # duplicate mood
+                    "sound_id": "s1",  # duplicate sound_id, blank song ignored
+                },
+                {
+                    "sound_id": "s2",
+                    "song": "Mango",
+                },
+            ]
+        },
+    ]
+
+    assert caption_facets(sources) == {
+        "creators": ["Dana", "bree"],
+        "sounds": [
+            {"sound_id": "s1", "song": "Alpha"},
+            {"sound_id": "s2", "song": "Mango"},
+            {"sound_id": "s3", "song": "Zephyr"},
+        ],
+        "moods": ["calm", "tense"],
+    }
+
+
+def test_caption_facets_empty_and_song_tie_breaks():
+    from services.captions import caption_facets
+
+    # No sources at all.
+    assert caption_facets([]) == {"creators": [], "sounds": [], "moods": []}
+
+    # Sounds sort by song; equal songs keep insertion order because the sort
+    # is stable (key is the song only, sound_id is not a tie-breaker).
+    sources = [
+        {"captions": [{"sound_id": "b2", "song": "Same"}]},
+        {"captions": [{"sound_id": "a1", "song": "Same"}]},
+        {"captions": [{"sound_id": "z9", "song": ""}]},  # blank song sorts first
+    ]
+    assert caption_facets(sources)["sounds"] == [
+        {"sound_id": "z9", "song": ""},
+        {"sound_id": "b2", "song": "Same"},
+        {"sound_id": "a1", "song": "Same"},
+    ]
