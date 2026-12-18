@@ -580,3 +580,313 @@ describe('ClipperPage process poller project switch', () => {
     ).toBe(false);
   });
 });
+
+describe('ClipperPage process-batch source-path confinement contract', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useWorkflowStore.setState({
+      activeProjectName: 'demo',
+      notifications: [],
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  function completedPollResponse(jobId: string, sourceName: string) {
+    return new Response(JSON.stringify({
+      job_id: jobId,
+      status: 'complete',
+      clip: 2,
+      total: 2,
+      ok_count: 2,
+      source: sourceName,
+      clips: [{
+        index: 0,
+        name: 'clip_001.mp4',
+        ok: true,
+        url: `/projects/demo/clips/${jobId}/clip_001.mp4`,
+        thumb_url: `/projects/demo/clips/${jobId}/thumb_001.jpg`,
+        start: 0,
+        duration: 7,
+      }],
+    }), { status: 200 });
+  }
+
+  function installFakeXhr(onSend: (xhr: {
+    method: string;
+    url: string;
+    status: number;
+    responseText: string;
+    onload: (() => void) | null;
+  }) => void) {
+    class FakeXHR {
+      method = '';
+      url = '';
+      status = 200;
+      responseText = '';
+      timeout = 0;
+      upload: { onprogress: ((e: ProgressEvent) => void) | null } = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      ontimeout: (() => void) | null = null;
+
+      open(method: string, url: string) {
+        this.method = method;
+        this.url = url;
+      }
+
+      setRequestHeader() {}
+
+      send() {
+        onSend(this);
+        this.onload?.();
+      }
+    }
+    vi.stubGlobal('XMLHttpRequest', FakeXHR);
+  }
+
+  it('sends only staged clips/ paths from download-url to process-batch', async () => {
+    const processPayloads: Array<{ project: string; batch_id: string; sources: Array<{ path: string }> }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/clipper/download-url')) {
+        return Promise.resolve(new Response(JSON.stringify(makeDownloadResponse('batch_url', 'remote.mp4', 15)), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/process-batch') && init?.method === 'POST') {
+        processPayloads.push(JSON.parse(String(init.body)));
+        return Promise.resolve(new Response(JSON.stringify({ job_id: 'job-url', total_clips: 2 }), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/process-batch/')) {
+        return Promise.resolve(completedPollResponse('job-url', 'remote.mp4'));
+      }
+      if (url.includes('/api/clipper/jobs')) {
+        return Promise.resolve(new Response(JSON.stringify({ jobs: [] }), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/cookies/status')) {
+        return Promise.resolve(new Response(JSON.stringify({ configured: false, source: null }), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+
+    render(
+      <MemoryRouter>
+        <ClipperPage />
+      </MemoryRouter>,
+    );
+
+    const input = screen.getByPlaceholderText('https://www.tiktok.com/...');
+    fireEvent.change(input, { target: { value: 'https://example.com/remote.mp4' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await screen.findByTitle('remote.mp4');
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue to Configure/ }));
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 Clips' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+
+    expect(processPayloads).toHaveLength(1);
+    expect(processPayloads[0].project).toBe('demo');
+    expect(processPayloads[0].batch_id).toBe('batch_url');
+    expect(processPayloads[0].sources.map((s) => s.path)).toEqual([
+      '/projects/demo/clips/_staging_batch_url/src_000.mp4',
+    ]);
+    expect(screen.getByText('Processed Clips')).toBeTruthy();
+  });
+
+  it('sends only staged clips/ paths from R2 upload-complete to process-batch', async () => {
+    const processPayloads: Array<{ project: string; batch_id: string; sources: Array<{ path: string }> }> = [];
+    installFakeXhr((xhr) => {
+      expect(xhr.method).toBe('PUT');
+      expect(xhr.url).toBe('https://r2.example/put-0');
+      xhr.status = 200;
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/clipper/r2/upload-init')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          batch_id: 'batch_r2',
+          items: [{ index: 0, filename: 'local.mp4', key: 'r2/batch_r2/local.mp4', put_url: 'https://r2.example/put-0' }],
+        }), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/r2/upload-complete')) {
+        return Promise.resolve(new Response(JSON.stringify(makeDownloadResponse('batch_r2', 'local.mp4', 15)), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/process-batch') && init?.method === 'POST') {
+        processPayloads.push(JSON.parse(String(init.body)));
+        return Promise.resolve(new Response(JSON.stringify({ job_id: 'job-r2', total_clips: 2 }), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/process-batch/')) {
+        return Promise.resolve(completedPollResponse('job-r2', 'local.mp4'));
+      }
+      if (url.includes('/api/clipper/jobs')) {
+        return Promise.resolve(new Response(JSON.stringify({ jobs: [] }), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/cookies/status')) {
+        return Promise.resolve(new Response(JSON.stringify({ configured: false, source: null }), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+
+    const { container } = render(
+      <MemoryRouter>
+        <ClipperPage />
+      </MemoryRouter>,
+    );
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(['video-bytes'], 'local.mp4', { type: 'video/mp4' });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+    await screen.findByTitle('local.mp4');
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue to Configure/ }));
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 Clips' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+
+    expect(processPayloads).toHaveLength(1);
+    expect(processPayloads[0].sources.map((s) => s.path)).toEqual([
+      '/projects/demo/clips/_staging_batch_r2/src_000.mp4',
+    ]);
+    expect(screen.getByText('Processed Clips')).toBeTruthy();
+  });
+
+  it('sends only staged clips/ paths from legacy stage-streamed fallback to process-batch', async () => {
+    const processPayloads: Array<{ project: string; batch_id: string; sources: Array<{ path: string }> }> = [];
+    installFakeXhr((xhr) => {
+      expect(xhr.method).toBe('POST');
+      expect(xhr.url).toContain('/api/clipper/stage-streamed');
+      xhr.status = 200;
+      xhr.responseText = JSON.stringify({
+        batch_id: 'batch_legacy',
+        file: {
+          index: 0,
+          original_name: 'streamed.mp4',
+          path: '/projects/demo/clips/_staging_batch_legacy/src_000.mp4',
+          url: '/projects/demo/clips/_staging_batch_legacy/src_000.mp4',
+          thumb_url: '/projects/demo/clips/_staging_batch_legacy/thumb_000.jpg',
+          duration: 15,
+          width: 1080,
+          height: 1920,
+        },
+      });
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/clipper/r2/upload-init')) {
+        return Promise.resolve(new Response('R2 not configured', { status: 503 }));
+      }
+      if (url.includes('/api/clipper/process-batch') && init?.method === 'POST') {
+        processPayloads.push(JSON.parse(String(init.body)));
+        return Promise.resolve(new Response(JSON.stringify({ job_id: 'job-legacy', total_clips: 2 }), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/process-batch/')) {
+        return Promise.resolve(completedPollResponse('job-legacy', 'streamed.mp4'));
+      }
+      if (url.includes('/api/clipper/jobs')) {
+        return Promise.resolve(new Response(JSON.stringify({ jobs: [] }), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/cookies/status')) {
+        return Promise.resolve(new Response(JSON.stringify({ configured: false, source: null }), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+
+    const { container } = render(
+      <MemoryRouter>
+        <ClipperPage />
+      </MemoryRouter>,
+    );
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(['video-bytes'], 'streamed.mp4', { type: 'video/mp4' });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+    await screen.findByTitle('streamed.mp4');
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue to Configure/ }));
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 Clips' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+
+    expect(processPayloads).toHaveLength(1);
+    expect(processPayloads[0].sources.map((s) => s.path)).toEqual([
+      '/projects/demo/clips/_staging_batch_legacy/src_000.mp4',
+    ]);
+    expect(screen.getByText('Processed Clips')).toBeTruthy();
+  });
+
+  it('surfaces a 400 confinement error from process-batch and returns to configure without polling', async () => {
+    localStorage.setItem('clipper:staging:demo', JSON.stringify({
+      stagedFiles: [{
+        id: 'src-outside',
+        index: 0,
+        original_name: 'escaped.mp4',
+        path: '../private/source.mp4',
+        url: '/projects/demo/clips/_staging_batch_bad/src_000.mp4',
+        thumbUrl: '',
+        duration: 20,
+        width: 1080,
+        height: 1920,
+        trimStart: 0,
+        trimEnd: 20,
+      }],
+      batchId: '0123456789ab',
+      stage: 'configure',
+      clipLength: 7,
+    }));
+
+    const pollUrls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/clipper/process-batch') && init?.method === 'POST') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ detail: 'Source path must be inside the clipper directory' }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url.includes('/api/clipper/process-batch/')) {
+        pollUrls.push(url);
+        return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/jobs')) {
+        return Promise.resolve(new Response(JSON.stringify({ jobs: [] }), { status: 200 }));
+      }
+      if (url.includes('/api/clipper/cookies/status')) {
+        return Promise.resolve(new Response(JSON.stringify({ configured: false, source: null }), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+
+    render(
+      <MemoryRouter>
+        <ClipperPage />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 Clips' }));
+
+    await waitFor(() => {
+      expect(
+        useWorkflowStore.getState().notifications.some(
+          (n) => n.type === 'error' && n.message.includes('Source path must be inside the clipper directory'),
+        ),
+      ).toBe(true);
+    });
+    expect(screen.getByRole('button', { name: 'Process 2 Clips' })).toBeTruthy();
+    expect(screen.queryByText('Processed Clips')).toBeNull();
+    expect(pollUrls).toEqual([]);
+  });
+});

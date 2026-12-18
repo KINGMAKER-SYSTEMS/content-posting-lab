@@ -1,11 +1,13 @@
 """Job management keeps current and legacy jobs within their clip directory."""
 
+import importlib.util
 import json
 import threading
 from pathlib import Path
 from urllib.parse import quote
 from zipfile import ZipFile
 
+import httpx
 import pytest
 
 from fastapi import FastAPI, HTTPException
@@ -13,6 +15,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from routers import clipper
+from services.fsutil import is_within
 
 
 def _client(monkeypatch, clipper_dir):
@@ -525,3 +528,161 @@ def test_process_batch_rejects_non_finite_or_small_clip_length(monkeypatch, tmp_
     })
 
     assert response.status_code == 400
+
+
+# ── Caller contract tests (send_to_lab.py and Clipper staging flows) ──
+
+def _load_send_to_lab():
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "send_to_lab_contract_test", root / "tools/blockout/send_to_lab.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _stub_staging_media(monkeypatch):
+    async def fake_faststart(_path):
+        return None
+
+    async def fake_thumb(_src, _dst):
+        return True
+
+    monkeypatch.setattr(clipper, "_faststart", fake_faststart)
+    monkeypatch.setattr(clipper, "_generate_thumbnail", fake_thumb)
+
+
+def test_send_to_lab_sends_only_confined_staged_paths_to_trim_batch(monkeypatch, tmp_path):
+    """send_to_lab.py stages via upload-batch and sends only clips/ paths to trim-batch."""
+    clipper_dir = tmp_path / "project" / "clips"
+    clipper_dir.mkdir(parents=True)
+    library_dir = tmp_path / "library" / "pov"
+    library_dir.mkdir(parents=True)
+    local_clips = [library_dir / "clip01.mp4", library_dir / "clip02.mp4"]
+    for idx, clip_file in enumerate(local_clips):
+        clip_file.write_bytes(f"mp4-bytes-{idx}".encode())
+
+    calls = _recording_ffmpeg(monkeypatch)
+    _stub_staging_media(monkeypatch)
+    mod = _load_send_to_lab()
+    monkeypatch.setattr(mod, "duration", lambda _p: 5.0)
+
+    raw_client = _client(monkeypatch, clipper_dir)
+    sent_trim_payloads = []
+
+    class RecordingClient:
+        def post(self, path, **kwargs):
+            if path == "/api/clipper/trim-batch":
+                sent_trim_payloads.append(kwargs["json"])
+            return raw_client.post(path, **kwargs)
+
+    recorded_batches = []
+    rows = mod.send(
+        RecordingClient(),
+        "http://lab.test",
+        "project",
+        local_clips,
+        on_batch=recorded_batches.append,
+    )
+
+    assert len(sent_trim_payloads) == 1
+    trims = sent_trim_payloads[0]["trims"]
+    assert len(trims) == 2
+    local_resolved = {p.resolve() for p in local_clips}
+    for trim in trims:
+        sent_path = Path(trim["path"])
+        assert is_within(sent_path, clipper_dir), f"sent path escaped clips/: {sent_path}"
+        assert sent_path.resolve() not in local_resolved
+    assert len(rows) == 2
+    assert all(row["ok"] for row in rows)
+    assert len(recorded_batches) == 1
+    assert len(recorded_batches[0]) == 2
+    assert [c[0] for c in calls].count("clip") == 2
+    assert not list(clipper_dir.glob("_staging_*"))
+
+
+def test_send_to_lab_aborts_on_trim_batch_400_without_recording_ledger(monkeypatch, tmp_path):
+    """If upload-batch returns a path outside clips/, real trim-batch returns 400 and send_to_lab aborts."""
+    clipper_dir = tmp_path / "project" / "clips"
+    clipper_dir.mkdir(parents=True)
+    private_source = _private_source(tmp_path)
+    library_dir = tmp_path / "library" / "pov"
+    library_dir.mkdir(parents=True)
+    local_clip = library_dir / "clip01.mp4"
+    local_clip.write_bytes(b"mp4-bytes-0")
+
+    calls = _recording_ffmpeg(monkeypatch)
+    mod = _load_send_to_lab()
+    monkeypatch.setattr(mod, "duration", lambda _p: 5.0)
+
+    raw_client = _client(monkeypatch, clipper_dir)
+
+    class EscapingUploadClient:
+        def post(self, path, **kwargs):
+            if path == "/api/clipper/upload-batch":
+                return httpx.Response(
+                    200,
+                    json={
+                        "batch_id": "0123456789ab",
+                        "files": [{"path": str(private_source)}],
+                        "errors": [],
+                    },
+                    request=httpx.Request("POST", "http://lab.test/api/clipper/upload-batch"),
+                )
+            return raw_client.post(path, **kwargs)
+
+    recorded_batches = []
+    with pytest.raises(httpx.HTTPStatusError) as exc_info:
+        mod.send(
+            EscapingUploadClient(),
+            "http://lab.test",
+            "project",
+            [local_clip],
+            on_batch=recorded_batches.append,
+        )
+
+    assert exc_info.value.response.status_code == 400
+    assert recorded_batches == []
+    assert calls == []
+    assert list(clipper_dir.iterdir()) == []
+
+
+def test_stage_streamed_path_passes_process_batch_confinement(monkeypatch, tmp_path):
+    """Clipper UI legacy upload stages under clips/ and its returned path passes process-batch."""
+    clipper_dir = tmp_path / "project" / "clips"
+    clipper_dir.mkdir(parents=True)
+    _recording_ffmpeg(monkeypatch)
+    _stub_staging_media(monkeypatch)
+    started = []
+
+    async def fake_batch(job_id, project, batch_id, clip_length, sources):
+        started.append((job_id, sources))
+
+    monkeypatch.setattr(clipper, "_run_batch_job", fake_batch)
+    client = _client(monkeypatch, clipper_dir)
+
+    stage_resp = client.post(
+        "/api/clipper/stage-streamed",
+        params={"project": "project", "filename": "clip.mp4", "index": "0"},
+        content=b"streamed-mp4-bytes",
+    )
+    assert stage_resp.status_code == 200, stage_resp.text
+    staged = stage_resp.json()
+    staged_path = Path(staged["file"]["path"])
+    assert is_within(staged_path, clipper_dir)
+
+    proc_resp = client.post("/api/clipper/process-batch", json={
+        "project": "project",
+        "batch_id": staged["batch_id"],
+        "clip_length": 5,
+        "sources": [{
+            "path": staged["file"]["path"],
+            "trim_start": 0.0,
+            "trim_end": 10.0,
+            "original_name": "clip.mp4",
+        }],
+    })
+    assert proc_resp.status_code == 200, proc_resp.text
+    assert len(started) == 1
+
