@@ -9,7 +9,7 @@ import logging
 import re
 import secrets as _secrets
 import shutil
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -28,8 +28,8 @@ from routers.control_plane_recipes import (
 from services import generation_budget, moderation_retry, qa_gate
 from services.content_engine_registry import job_profile_authority_matches
 from services.control_plane_generation import (
-    compose_prompt_combination,
     CROP_MODE_CLIPS,
+    compose_prompt_combination,
     dossier_clip_crop,
     dossier_clip_speed,
     dossier_filters_to_color_correction,
@@ -41,10 +41,10 @@ from services.control_plane_generation import (
 )
 from services.control_plane_image_video import IMAGE_VIDEO_FORMATS
 from services.control_plane_inventory import (
-    _claim_unique_generated_clip,
-    _claim_unique_slideshow_clip,
     TRUCK_CROP_COUNT,
     TRUCK_CROP_MODE,
+    _claim_unique_generated_clip,
+    _claim_unique_slideshow_clip,
 )
 from services.control_plane_job_media import (
     _generated_manifest,
@@ -57,9 +57,10 @@ from services.control_plane_job_media import (
     _video_geometry_for_delivery,
 )
 from services.control_plane_job_store import (
+    _GENERATION_RUNTIME_ID,
+    GENERATION_ACTIVE_STATUSES,
     _checkpointed_generation,
     _exception_failure_reason,
-    _GENERATION_RUNTIME_ID,
     _get_job_or_404,
     _get_job_or_404_async,
     _guarded_job_runner,
@@ -72,7 +73,6 @@ from services.control_plane_job_store import (
     _update_job,
     _update_slideshow_job,
     _update_truck_recovery_job,
-    GENERATION_ACTIVE_STATUSES,
 )
 from services.control_plane_slideshows import (
     CLEAN_VIDEO_FORMATS,
@@ -95,12 +95,11 @@ from services.ffmpeg import delivery_encode_args, run_color_correct
 from services.generation_recovery import (
     PredictionCheckpoint,
     runner_lock,
-    store_lock as lock_for,
 )
+from services.generation_recovery import store_lock as lock_for
 from services.json_store import atomic_save
-from services.page_frame import resolved_frame, VERTICAL_FRAME
+from services.page_frame import VERTICAL_FRAME, resolved_frame
 from services.source_treatment import derived_source_treatment, source_treatment_receipt
-
 
 log = logging.getLogger("control_plane")
 
@@ -152,7 +151,7 @@ def _verify_preserved_generation(job_root: Path, clips: list) -> None:
             if artifact is None:
                 continue
             if not isinstance(artifact, dict) or not isinstance(artifact.get("path"), str):
-                raise RuntimeError("generation_checkpoint_artifact_invalid")
+                raise RuntimeError("generation_checkpoint_artifact_invalid")  # noqa: TRY004
             path = (job_root / artifact["path"]).resolve()
             if (job_root not in path.parents or not path.is_file()
                     or path.stat().st_size != artifact.get("bytes")
@@ -200,7 +199,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
             job_id,
             status="failed",
             error="master_pages_strategy_changed",
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         return
     publication = load_registered_recipe(
@@ -231,7 +230,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
             job_id,
             status="failed",
             error="recipe_executor_unavailable",
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         return
 
@@ -284,7 +283,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
             job_id,
             status="failed",
             error="prompt_plan_invalid",
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         return
     await asyncio.to_thread(_update_job,job_id, status="running", resumePending=False,
@@ -295,7 +294,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                 or len(completed_calls) != len(set(completed_calls))):
             raise RuntimeError("generation_checkpoint_invalid")
         if not isinstance(attempts, dict):
-            raise RuntimeError("generation_checkpoint_invalid")
+            raise RuntimeError("generation_checkpoint_invalid")  # noqa: TRY004
 
         def prompt_provenance_ok(clip: dict[str, Any], index: int) -> bool:
             # The plan's prompt, or a variant whose exact hash a durable
@@ -336,11 +335,17 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
             group = [clip for clip in manifests if clip.get("generationIndex") == index]
             # A candidate the QA gate refused is accounted for, not missing: its
             # paid file stays as evidence and its row is in qaRefusedClips.
-            accounted = ({clip.get("delivery", {}).get("crop", {}).get("index", 0) for clip in group}
-                         | {row.get("candidateIndex") for row in qa_refused_clips
-                            if row.get("generationIndex") == index})
-            complete = (accounted == set(range(expected_crops))
-                        and all(prompt_provenance_ok(clip, index) for clip in group))
+            accounted = {
+                clip.get("delivery", {}).get("crop", {}).get("index", 0)
+                for clip in group
+            } | {
+                row.get("candidateIndex")
+                for row in qa_refused_clips
+                if row.get("generationIndex") == index
+            }
+            complete = accounted == set(range(expected_crops)) and all(
+                prompt_provenance_ok(clip, index) for clip in group
+            )
             if complete and group and index not in completed_calls:
                 # The last claim may have been committed immediately before
                 # death, without the subsequent completed-call counter write.
@@ -435,7 +440,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                             "errorDetail": None,
                             "costUsd": None,
                             "outcome": "pending",
-                            "at": datetime.now(timezone.utc).isoformat(),
+                            "at": datetime.now(UTC).isoformat(),
                         },
                     )
                     if not reserved:
@@ -448,7 +453,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                 if attempt == len(rows):
                     rows.append({"attempt": attempt, "promptHash": used_prompt_hash,
                                  "promptVariant": prompt_variant,
-                                 "at": datetime.now(timezone.utc).isoformat()})
+                                 "at": datetime.now(UTC).isoformat()})
                 row = rows[attempt]
                 if row.get("promptHash") != used_prompt_hash or row.get("promptVariant") != prompt_variant:
                     # A row reserved before its family was marked people-free
@@ -572,7 +577,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                     "generationIndex": call_index,
                     "providerRequestId": last.get("providerRequestId"),
                     "detail": provider_error,
-                    "at": datetime.now(timezone.utc).isoformat(),
+                    "at": datetime.now(UTC).isoformat(),
                 }
                 if terminal is not None:
                     failure["terminal"] = terminal
@@ -697,7 +702,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                                 "providerRequestId": None,
                                 "detail": blocked[0]["reason"],
                                 "terminal": blocked[0]["reason"],
-                                "at": datetime.now(timezone.utc).isoformat(),
+                                "at": datetime.now(UTC).isoformat(),
                             }
                             provider_failures.append(failure)
                             await asyncio.to_thread(_update_job, job_id,
@@ -832,10 +837,10 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
             job_id,
             status="failed",
             error="generation_cancelled",
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         raise
-    except Exception as error:  # provider and ffmpeg failures are job state
+    except Exception as error:  # provider and ffmpeg failures are job state  # noqa: BLE001
         complete_manifests = [clip for clip in manifests
                               if not durable or clip.get("generationIndex") in completed_calls]
         if str(error) == "generation_daily_budget_reached":
@@ -856,7 +861,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                 uncompletedGenerationClips=[clip for clip in manifests if clip not in complete_manifests],
                 providerCallsCompleted=len(completed_calls),
                 completedGenerationCalls=list(completed_calls),
-                completedAt=datetime.now(timezone.utc).isoformat(),
+                completedAt=datetime.now(UTC).isoformat(),
             )
             return
         if (str(error) == "provider_generation_failed" and complete_manifests
@@ -874,7 +879,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
                 providerCallsCompleted=len(completed_calls),
                 completedGenerationCalls=list(completed_calls),
                 error=str(error),
-                completedAt=datetime.now(timezone.utc).isoformat(),
+                completedAt=datetime.now(UTC).isoformat(),
             )
             return
         if not resuming:
@@ -883,7 +888,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
             job_id,
             status="failed",
             error=_exception_failure_reason(error),
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         return
 
@@ -892,7 +897,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
             job_id,
             status="failed",
             error="master_pages_strategy_changed",
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         return
     await asyncio.to_thread(_update_job,
@@ -902,7 +907,7 @@ async def _run_owned_dossier_generation(job_id: str) -> None:
         clips=manifests,
         providerCallsCompleted=len(completed_calls),
         completedGenerationCalls=list(completed_calls),
-        completedAt=datetime.now(timezone.utc).isoformat(),
+        completedAt=datetime.now(UTC).isoformat(),
         **({"qaRefusedClips": list(qa_refused_clips)} if qa_refused_clips else {}),
     )
 
@@ -929,7 +934,7 @@ async def _run_truck_master_recovery(job_id: str, expected_attempt: Any = _TRUCK
             await _settle_source_call(_update_truck_recovery_job, job_id, attempt, runtime,
                                       status="failed", error=("generation_cancelled"
                                       if isinstance(error, asyncio.CancelledError) else _exception_failure_reason(error)),
-                                      completedAt=datetime.now(timezone.utc).isoformat())
+                                      completedAt=datetime.now(UTC).isoformat())
             if not isinstance(error, Exception):
                 raise
 
@@ -948,7 +953,7 @@ async def _run_owned_truck_master_recovery(job_id: str, attempt: str, runtime: s
         await _settle_source_call(_update_truck_recovery_job, job_id, attempt, runtime,
             status="failed",
             error="master_pages_strategy_changed",
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         return
     publication = load_registered_recipe(
@@ -965,7 +970,7 @@ async def _run_owned_truck_master_recovery(job_id: str, attempt: str, runtime: s
         or not publication_matches_master_pages(publication, job["masterPages"], job["masterPagesHash"])
     ):
         await _settle_source_call(_update_truck_recovery_job, job_id, attempt, runtime, status="failed", error="truck_master_recipe_unavailable",
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         return
     job_root = Path(job["artifactRoot"]).resolve()
@@ -974,7 +979,7 @@ async def _run_owned_truck_master_recovery(job_id: str, attempt: str, runtime: s
     masters = job.get("recoveryMasters")
     if not isinstance(masters, list) or not masters:
         await _settle_source_call(_update_truck_recovery_job, job_id, attempt, runtime, status="failed", error="truck_master_recovery_empty",
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         return
     manifests: list[dict[str, Any]] = []
@@ -1050,14 +1055,14 @@ async def _run_owned_truck_master_recovery(job_id: str, attempt: str, runtime: s
         failed = await _settle_source_call(_update_truck_recovery_job, job_id, attempt, runtime,
             status="failed",
             error="generation_cancelled",
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         if failed is not None and not failed.get("clips"):
             shutil.rmtree(job_root, ignore_errors=True)
         raise
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         failed = await _settle_source_call(_update_truck_recovery_job, job_id, attempt, runtime, status="failed", error=_exception_failure_reason(error),
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         if failed is not None and not failed.get("clips"):
             shutil.rmtree(job_root, ignore_errors=True)
@@ -1066,12 +1071,12 @@ async def _run_owned_truck_master_recovery(job_id: str, attempt: str, runtime: s
         await _settle_source_call(_update_truck_recovery_job, job_id, attempt, runtime,
             status="failed",
             error="master_pages_strategy_changed",
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         return
     await _settle_source_call(_update_truck_recovery_job, job_id, attempt, runtime,
         status="completed", progress=100, clips=manifests,
-        completedAt=datetime.now(timezone.utc).isoformat(),
+        completedAt=datetime.now(UTC).isoformat(),
     )
 
 
@@ -1097,7 +1102,7 @@ async def _run_syzygy_slideshow(job_id: str, expected_attempt: Any = _SLIDESHOW_
             await _settle_source_call(_update_slideshow_job, job_id, attempt, runtime,
                                       status="failed", error=("slideshow_render_cancelled"
                                       if isinstance(error, asyncio.CancelledError) else _exception_failure_reason(error)),
-                                      completedAt=datetime.now(timezone.utc).isoformat())
+                                      completedAt=datetime.now(UTC).isoformat())
             if not isinstance(error, Exception):
                 raise
 
@@ -1109,7 +1114,7 @@ async def _run_owned_syzygy_slideshow(job_id: str, attempt: str, runtime: str) -
         await _settle_source_call(_update_slideshow_job, job_id, attempt, runtime,
             status="failed",
             error="master_pages_strategy_changed",
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         return
     publication = load_registered_recipe(
@@ -1146,7 +1151,7 @@ async def _run_owned_syzygy_slideshow(job_id: str, attempt: str, runtime: str) -
         await _settle_source_call(_update_slideshow_job, job_id, attempt, runtime,
             status="failed",
             error="slideshow_recipe_executor_unavailable",
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         return
 
@@ -1156,7 +1161,7 @@ async def _run_owned_syzygy_slideshow(job_id: str, attempt: str, runtime: str) -
             validate_managed_lyric_job(job, publication, recipe.recipe_spec)
         except (KeyError, TypeError, ValueError):
             await _settle_source_call(_update_slideshow_job, job_id, attempt, runtime, status="failed",
-                error="lyric_recipe_authority_mismatch", completedAt=datetime.now(timezone.utc).isoformat())
+                error="lyric_recipe_authority_mismatch", completedAt=datetime.now(UTC).isoformat())
             return
 
     job_root = Path(job["artifactRoot"]).resolve()
@@ -1176,7 +1181,7 @@ async def _run_owned_syzygy_slideshow(job_id: str, attempt: str, runtime: str) -
         await _settle_source_call(_update_slideshow_job, job_id, attempt, runtime,
             status="failed",
             error="slideshow_recipe_selection_missing",
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         return
     templates = {template.slug: template for template in recipe.templates}
@@ -1192,7 +1197,7 @@ async def _run_owned_syzygy_slideshow(job_id: str, attempt: str, runtime: str) -
             if not _job_matches_current_master_pages(job):
                 raise RuntimeError("master_pages_strategy_changed")
             if not isinstance(plan, dict):
-                raise RuntimeError("slideshow_plan_invalid")
+                raise RuntimeError("slideshow_plan_invalid")  # noqa: TRY004
             template_slug = plan.get("templateSlug")
             media_keys = plan.get("mediaKeys")
             signature = plan.get("signature")
@@ -1418,28 +1423,28 @@ async def _run_owned_syzygy_slideshow(job_id: str, attempt: str, runtime: str) -
         await _settle_source_call(_update_slideshow_job, job_id, attempt, runtime,
             status="failed",
             error="slideshow_render_cancelled",
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         raise
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         await _settle_source_call(_update_slideshow_job, job_id, attempt, runtime,
             status="failed",
             error=_exception_failure_reason(error),
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         return
     if not _job_matches_current_master_pages(job):
         await _settle_source_call(_update_slideshow_job, job_id, attempt, runtime,
             status="failed",
             error="master_pages_strategy_changed",
-            completedAt=datetime.now(timezone.utc).isoformat(),
+            completedAt=datetime.now(UTC).isoformat(),
         )
         return
     await _settle_source_call(_update_slideshow_job, job_id, attempt, runtime,
         status="completed",
         progress=100,
         clips=manifests,
-        completedAt=datetime.now(timezone.utc).isoformat(),
+        completedAt=datetime.now(UTC).isoformat(),
     )
 
 
