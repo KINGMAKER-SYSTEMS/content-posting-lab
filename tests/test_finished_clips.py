@@ -20,6 +20,7 @@ When FINISHED_CLIP_CUSTODY_DIR is set, a missing directory or missing clip fails
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -287,6 +288,261 @@ def test_replay_different_bytes_and_media_failure(client, monkeypatch):
     assert submit(client, b'changed!', data).status_code == 422
     monkeypatch.setattr(finished_clips, '_probe', lambda path, audio: (_ for _ in ()).throw(HTTPException(422, 'media_video_mismatch')))
     assert submit(client, b'new body', booking(b'new body')).status_code == 422
+
+
+_VALID_VIDEO_STREAM = {'codec_type': 'video', 'codec_name': 'h264', 'width': 1080, 'height': 1920}
+_AUDIO_STREAM = {'codec_type': 'audio', 'codec_name': 'aac'}
+
+
+def _ffprobe_payload(
+    *,
+    format_name: str | None = 'mov,mp4,m4a,3gp,3g2,mj2',
+    duration: str | None = '10.0',
+    streams: list[dict] | None = None,
+) -> dict:
+    fmt: dict[str, object] = {}
+    if format_name is not None:
+        fmt['format_name'] = format_name
+    if duration is not None:
+        fmt['duration'] = duration
+    return {
+        'format': fmt,
+        'streams': [dict(_VALID_VIDEO_STREAM)] if streams is None else streams,
+    }
+
+
+def _stub_ffprobe(monkeypatch, payload: dict | bytes, calls: list[tuple[list[str], dict]] | None = None) -> None:
+    stdout = payload if isinstance(payload, bytes) else json.dumps(payload).encode('utf-8')
+
+    def fake_run(cmd, **kwargs):
+        if calls is not None:
+            calls.append((cmd, kwargs))
+        return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr=b'')
+
+    monkeypatch.setattr(finished_clips.subprocess, 'run', fake_run)
+
+
+@pytest.mark.parametrize('format_name,duration,streams,declared_audio', [
+    ('mov,mp4,m4a,3gp,3g2,mj2', '5.0', [_VALID_VIDEO_STREAM, {'codec_type': 'data', 'codec_name': 'bin_data'}], False),
+    ('mp4', '30.0', [_VALID_VIDEO_STREAM], False),
+    ('mov,mp4,m4a,3gp,3g2,mj2', '12.5', [_VALID_VIDEO_STREAM, _AUDIO_STREAM], True),
+], ids=['min_duration_silent', 'max_duration_silent', 'audio_declared_present'])
+def test_probe_accepts_valid_synthetic_ffprobe_json(monkeypatch, tmp_path, format_name, duration, streams, declared_audio):
+    clip = tmp_path / 'clip.mp4'
+    calls: list[tuple[list[str], dict]] = []
+    _stub_ffprobe(monkeypatch, _ffprobe_payload(format_name=format_name, duration=duration, streams=streams), calls)
+
+    media = finished_clips._probe(clip, declared_audio)
+
+    assert media == {
+        'width': 1080,
+        'height': 1920,
+        'codec': 'h264',
+        'durationSeconds': float(duration),
+        'hasAudio': declared_audio,
+    }
+    assert len(calls) == 1
+    cmd, kwargs = calls[0]
+    assert cmd == ['ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(clip)]
+    assert kwargs == {'capture_output': True, 'timeout': 20, 'check': True}
+
+
+@pytest.mark.parametrize('behavior', [
+    pytest.param(subprocess.CalledProcessError(1, ['ffprobe']), id='called_process_error'),
+    pytest.param(subprocess.TimeoutExpired(['ffprobe'], 20), id='timeout_expired'),
+    pytest.param(FileNotFoundError('ffprobe'), id='missing_ffprobe'),
+    pytest.param(b'not-json', id='invalid_json'),
+    pytest.param({'format': {'format_name': 'mp4', 'duration': '10.0'}}, id='missing_streams'),
+    pytest.param({'streams': [_VALID_VIDEO_STREAM]}, id='missing_format'),
+    pytest.param(_ffprobe_payload(duration=None), id='missing_duration'),
+    pytest.param(_ffprobe_payload(duration='N/A'), id='non_numeric_duration'),
+])
+def test_probe_refuses_subprocess_and_parse_failures(monkeypatch, tmp_path, behavior):
+    if isinstance(behavior, BaseException):
+        def fake_run(cmd, **kwargs):
+            raise behavior
+        monkeypatch.setattr(finished_clips.subprocess, 'run', fake_run)
+    else:
+        _stub_ffprobe(monkeypatch, behavior)
+
+    with pytest.raises(HTTPException) as exc:
+        finished_clips._probe(tmp_path / 'clip.mp4', False)
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail == 'media_probe_failed'
+
+
+@pytest.mark.parametrize('format_name', [
+    'matroska,webm',
+    'avi',
+    'mp42',
+    '',
+    None,
+], ids=['matroska_webm', 'avi', 'substring_mp42', 'empty', 'missing_format_name'])
+def test_probe_refuses_non_iso_container(monkeypatch, tmp_path, format_name):
+    _stub_ffprobe(monkeypatch, _ffprobe_payload(format_name=format_name))
+
+    with pytest.raises(HTTPException) as exc:
+        finished_clips._probe(tmp_path / 'clip.mp4', False)
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail == 'media_container_mismatch'
+
+
+@pytest.mark.parametrize('streams', [
+    pytest.param([], id='no_video_stream'),
+    pytest.param([_AUDIO_STREAM], id='audio_only'),
+    pytest.param([_VALID_VIDEO_STREAM, _VALID_VIDEO_STREAM], id='multiple_video_streams'),
+    pytest.param([{**_VALID_VIDEO_STREAM, 'codec_name': 'hevc'}], id='hevc_codec'),
+    pytest.param([{**_VALID_VIDEO_STREAM, 'codec_name': 'vp9'}], id='vp9_codec'),
+    pytest.param([{'codec_type': 'video', 'width': 1080, 'height': 1920}], id='missing_codec'),
+    pytest.param([{**_VALID_VIDEO_STREAM, 'width': 720}], id='wrong_width'),
+    pytest.param([{**_VALID_VIDEO_STREAM, 'height': 1918}], id='wrong_height'),
+    pytest.param([{**_VALID_VIDEO_STREAM, 'width': 1920, 'height': 1080}], id='landscape'),
+])
+def test_probe_refuses_video_stream_mismatch(monkeypatch, tmp_path, streams):
+    _stub_ffprobe(monkeypatch, _ffprobe_payload(streams=streams))
+
+    with pytest.raises(HTTPException) as exc:
+        finished_clips._probe(tmp_path / 'clip.mp4', False)
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail == 'media_video_mismatch'
+
+
+@pytest.mark.parametrize('duration,has_audio,declared_audio', [
+    ('4.99', False, False),
+    ('0.0', False, False),
+    ('30.01', False, False),
+    ('nan', False, False),
+    ('10.0', True, False),
+    ('10.0', False, True),
+], ids=[
+    'too_short',
+    'zero_duration',
+    'too_long',
+    'nan_duration',
+    'unexpected_audio',
+    'missing_declared_audio',
+])
+def test_probe_refuses_duration_or_audio_mismatch(monkeypatch, tmp_path, duration, has_audio, declared_audio):
+    streams = [_VALID_VIDEO_STREAM, _AUDIO_STREAM] if has_audio else [_VALID_VIDEO_STREAM]
+    _stub_ffprobe(monkeypatch, _ffprobe_payload(duration=duration, streams=streams))
+
+    with pytest.raises(HTTPException) as exc:
+        finished_clips._probe(tmp_path / 'clip.mp4', declared_audio)
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail == 'media_duration_or_audio_mismatch'
+
+
+def _generate_clip(path: Path, *ffmpeg_args: str) -> bytes:
+    subprocess.run(
+        ['ffmpeg', '-nostdin', '-y', '-hide_banner', '-loglevel', 'error', *ffmpeg_args, str(path)],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize('filename,ffmpeg_args,expected_detail', [
+    pytest.param(
+        'corrupt.mp4',
+        None,
+        'media_probe_failed',
+        id='probe_failed_non_media',
+    ),
+    pytest.param(
+        'container.mkv',
+        (
+            '-f', 'lavfi', '-i', 'color=c=black:s=1080x1920:r=1:d=6',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '51', '-pix_fmt', 'yuv420p',
+            '-an', '-f', 'matroska',
+        ),
+        'media_container_mismatch',
+        id='non_iso_container',
+    ),
+    pytest.param(
+        'non_h264.mp4',
+        (
+            '-f', 'lavfi', '-i', 'color=c=black:s=1080x1920:r=1:d=6',
+            '-c:v', 'mpeg4', '-q:v', '31', '-pix_fmt', 'yuv420p',
+            '-an', '-movflags', '+faststart', '-f', 'mp4',
+        ),
+        'media_video_mismatch',
+        id='non_h264_codec',
+    ),
+    pytest.param(
+        'wrong_dimensions.mp4',
+        (
+            '-f', 'lavfi', '-i', 'color=c=black:s=1920x1080:r=1:d=6',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '51', '-pix_fmt', 'yuv420p',
+            '-an', '-movflags', '+faststart', '-f', 'mp4',
+        ),
+        'media_video_mismatch',
+        id='non_1080x1920_dimensions',
+    ),
+    pytest.param(
+        'too_short.mp4',
+        (
+            '-f', 'lavfi', '-i', 'color=c=black:s=1080x1920:r=1:d=2',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '51', '-pix_fmt', 'yuv420p',
+            '-an', '-movflags', '+faststart', '-f', 'mp4',
+        ),
+        'media_duration_or_audio_mismatch',
+        id='duration_under_5s',
+    ),
+    pytest.param(
+        'too_long.mp4',
+        (
+            '-f', 'lavfi', '-i', 'color=c=black:s=1080x1920:r=1:d=31',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '51', '-pix_fmt', 'yuv420p',
+            '-an', '-movflags', '+faststart', '-f', 'mp4',
+        ),
+        'media_duration_or_audio_mismatch',
+        id='duration_over_30s',
+    ),
+    pytest.param(
+        'with_audio.mp4',
+        (
+            '-f', 'lavfi', '-i', 'color=c=black:s=1080x1920:r=1:d=6',
+            '-f', 'lavfi', '-t', '6', '-i', 'anullsrc=r=44100:cl=mono',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '51', '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac', '-b:a', '32k', '-shortest', '-movflags', '+faststart', '-f', 'mp4',
+        ),
+        'media_duration_or_audio_mismatch',
+        id='audio_present_when_silent',
+    ),
+])
+def test_real_ffmpeg_generated_clip_refusals(client, monkeypatch, tmp_path, filename, ffmpeg_args, expected_detail):
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
+        pytest.skip('ffmpeg and ffprobe are required to generate real refusal clips')
+    monkeypatch.setattr(finished_clips, '_probe', REAL_PROBE)
+    stage_dir = tmp_path / '_generated'
+    stage_dir.mkdir()
+    clip = stage_dir / filename
+    if ffmpeg_args is None:
+        body = b'not a real media container'
+        clip.write_bytes(body)
+    else:
+        body = _generate_clip(clip, *ffmpeg_args)
+    if filename == 'with_audio.mp4':
+        # Confirm container, video and duration are valid so the refusal is specifically the audio stream.
+        probed = REAL_PROBE(clip, True)
+        assert probed['hasAudio'] is True
+        assert 5 <= probed['durationSeconds'] <= 30
+
+    response = submit(client, body, booking(body))
+
+    assert response.status_code == 422, response.text
+    assert response.json()['detail'] == expected_detail
+    # Ensure no clip, receipt or partial file was left in custody storage (only the store lock may remain).
+    custody_files = [
+        p for p in tmp_path.rglob('*')
+        if p.is_file() and stage_dir not in p.parents and p.suffix != '.lock'
+    ]
+    assert custody_files == []
 
 
 def _post(client, content, data, headers=None):
