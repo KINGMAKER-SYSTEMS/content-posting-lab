@@ -505,7 +505,9 @@ def test_ws_rejects_invalid_clip_bounds_with_error_event(monkeypatch, tmp_path, 
 
     message = {"action": action, "project": "project", **bounds}
     if action == "start":
-        message["video_url"] = "https://example.com/video.mp4"
+        # A global IP literal: the public-host check must not need DNS under the
+        # offline guard. The bounds, not the URL, are what this test exercises.
+        message["video_url"] = "https://93.184.216.34/video.mp4"
     else:
         message["source_path"] = str(job_dir / "source.mp4")
     with client.websocket_connect(f"/api/clipper/ws/{job_id}") as ws:
