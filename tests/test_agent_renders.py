@@ -791,6 +791,23 @@ async def test_a_failed_render_reports_the_error(client, monkeypatch):
     assert failed["output_path"] is None
 
 
+async def test_a_done_entry_without_an_output_file_fails_the_job(client, monkeypatch):
+    async def fake_generate_one(
+        job_id, index, provider, prompt, aspect_ratio, resolution,
+        duration, image_data_uri, jobs, **kwargs,
+    ):
+        jobs[job_id]["videos"][0]["status"] = "done"
+        jobs[job_id]["videos"][0]["file"] = "missing.mp4"
+
+    monkeypatch.setattr("providers.base.generate_one", fake_generate_one)
+    response = await client.post("/api/agent/renders", headers=AUTH, json=_shot())
+    assert response.status_code == 202, response.text
+    failed = await _until(client, response.json()["id"])
+    assert failed["state"] == "failed"
+    assert failed["error"] == "render finished without an output file"
+    assert failed["output_path"] is None
+
+
 async def test_each_call_is_one_log_line_and_the_secret_stays_out(client, tmp_path, monkeypatch):
     _stub_file(tmp_path, monkeypatch)
     sentinel = "SENTINEL_IMAGE_BYTES"
