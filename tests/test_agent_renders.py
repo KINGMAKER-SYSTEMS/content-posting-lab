@@ -581,6 +581,32 @@ async def test_daily_cap_rejects_after_the_day_is_full(client, tmp_path, monkeyp
     assert _log_lines()[-1]["result"] == "rate_limited"
 
 
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("AGENT_RENDER_MAX_ACTIVE", "abc"),
+        ("AGENT_RENDER_MAX_ACTIVE", "-1"),
+        ("AGENT_RENDER_DAILY", "abc"),
+        ("AGENT_RENDER_DAILY", "-1"),
+    ],
+)
+async def test_malformed_or_negative_cap_answers_503(client, monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    response = await client.post("/api/agent/renders", headers=AUTH, json=_shot())
+    assert response.status_code == 503, response.text
+    detail = response.json()["detail"]
+    assert name in detail, detail
+    line = _log_lines()[-1]
+    assert line["result"] == "unconfigured"
+    assert line["id"] is None
+    assert renders._jobs == {}
+    assert renders._active("rt-ops") == 0
+    assert renders._accepted_today("rt-ops") == 0
+    listed = await client.get("/api/agent/renders?requester=rt-ops", headers=AUTH)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["jobs"] == []
+
+
 _UNREAD = b"SENTINEL_UNREAD_BODY"
 
 
