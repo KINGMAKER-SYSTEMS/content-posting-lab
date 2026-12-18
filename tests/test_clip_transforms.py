@@ -25,6 +25,18 @@ def _clip(path: Path, seconds: float = 6.0) -> None:
     ], check=True, capture_output=True)
 
 
+def _silent_clip(path: Path, seconds: float = 6.0) -> None:
+    """The same picture with no audio track: the transforms' `has_audio=False` paths."""
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg is required")
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-y", "-v", "error",
+        "-f", "lavfi", "-i", f"color=c=black:s=1080x1920:r=30:d={seconds},format=gray,"
+        "geq=lum='clip(X*255/W*0.5+T*20,0,255)'",
+        "-an", *ENCODE, str(path),
+    ], check=True, capture_output=True)
+
+
 def _pixel(path: Path, at: float, x: int, y: int = 960) -> int:
     raw = subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-ss", f"{at}", "-i", str(path), "-frames:v", "1",
@@ -89,6 +101,28 @@ def test_reverse_keeps_audio_in_step_with_the_picture(tmp_path):
     video, audio = streams["video"], streams["audio"]
     assert abs(float(audio["start_time"]) - float(video["start_time"])) <= 0.001
     assert abs(float(audio["duration"]) - float(video["duration"])) <= 0.034, "within one frame"
+
+
+@pytest.mark.parametrize("transforms", [
+    CutTransforms(reverse=True), CutTransforms(loop_swap=True),
+    CutTransforms(loop_swap=True, reverse=True),
+], ids=lambda value: "+".join(name for name, on in value.manifest().items() if on) or "none")
+def test_reverse_and_loop_swap_keep_a_silent_clip_silent(tmp_path, transforms):
+    """`_reverse_chunked` and `_loop_swap` branch on `has_audio`; their concat
+    and video-only paths must preserve the clip without adding an audio stream."""
+    source = tmp_path / "cut.mp4"
+    _silent_clip(source)
+    before = _probe(source)
+    assert before[3] is False, "the fixture has no audio track"
+    target = tmp_path / "out.mp4"
+    shutil.copy(source, target)
+    apply_transforms(target, transforms, ENCODE)
+    after = _probe(target)
+    assert after[1:3] == before[1:3], "1080x1920 kept"
+    assert after[3] is False, "no audio stream is added"
+    assert after[0] == pytest.approx(before[0], abs=0.1), "length is kept"
+    assert "audio" not in _streams(target)
+    assert not list(tmp_path.glob(".*transforms")), "work files are removed"
 
 
 def test_transforms_keep_the_cut_colour_tags(tmp_path):
