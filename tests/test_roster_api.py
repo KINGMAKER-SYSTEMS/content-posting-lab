@@ -350,3 +350,24 @@ def test_update_page_sanitizes_existing_project_and_allows_unassign(sync_client)
     assert r_clear.status_code == 200
     assert r_clear.json()["page"]["project"] is None
     assert roster.get_page("acct1")["project"] is None
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "not a url at all",
+        "https://example.com/docs/some-page",
+    ],
+)
+def test_update_page_rejects_unparseable_drive_folder_url(sync_client, bad_url):
+    _add_page("acct1", "Alpha")
+    before = roster.ROSTER_PATH.read_bytes()
+
+    r = sync_client.put("/api/roster/acct1", json={"drive_folder_url": bad_url})
+
+    assert r.status_code == 400
+    assert r.json()["detail"] == "Could not parse Google Drive folder ID from URL"
+    assert roster.ROSTER_PATH.read_bytes() == before
+    row = roster.get_page("acct1")
+    assert not row.get("drive_folder_url")
+    assert not row.get("drive_folder_id")
