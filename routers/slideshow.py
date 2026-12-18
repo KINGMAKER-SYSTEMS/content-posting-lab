@@ -443,7 +443,7 @@ class RenderV2Request(BaseModel):
     block1: BlockOneConfig
     block2: BlockTwoConfig
     audio: str | None = None
-    fps: int = 30
+    fps: int = Field(default=30, ge=1, le=MAX_RENDER_FPS)
 
 
 MAX_BLOCK_DURATION_S = 120.0
@@ -906,7 +906,7 @@ class MemeRenderRequest(BaseModel):
     audio: str | None = None  # legacy: per-project uploaded audio
     sound_id: str | None = None  # NEW: TikTok sound_id from /sounds/prepare
     beats: list[float] | None = None  # NEW: beat timestamps for on-beat cuts
-    fps: int = 30
+    fps: int = Field(default=30, ge=1, le=MAX_RENDER_FPS)
 
 
 def _mux_audio(

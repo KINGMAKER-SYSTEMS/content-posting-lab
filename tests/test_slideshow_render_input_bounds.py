@@ -126,3 +126,48 @@ def test_render_rejects_infinite_duration_with_422(client):
     )
     assert resp.status_code == 422
     assert client.queued == []
+
+
+@pytest.fixture
+def render_client(monkeypatch):
+    started = []
+    monkeypatch.setattr(slideshow, "jobs", {})
+    monkeypatch.setattr(slideshow, "_run_render_v2", lambda *args: started.append(args))
+    monkeypatch.setattr(slideshow, "_run_meme_batch", lambda *args: started.append(args))
+    app = FastAPI()
+    app.include_router(slideshow.router, prefix="/api/slideshow")
+    test_client = TestClient(app)
+    test_client.started = started
+    return test_client
+
+
+def _v2_body(fps):
+    return {
+        "project": "p",
+        "block1": {"images": ["a.jpg"], "duration": 2.0},
+        "block2": {"source": "b.jpg", "source_type": "image", "duration": 2.0},
+        "fps": fps,
+    }
+
+
+def _meme_body(fps):
+    return {
+        "project": "p",
+        "images": ["a.jpg"],
+        "batch_size": 1,
+        "duration": 2.0,
+        "fps": fps,
+    }
+
+
+@pytest.mark.parametrize("path,make_body", [
+    ("/api/slideshow/render-v2", _v2_body),
+    ("/api/slideshow/render-meme", _meme_body),
+])
+@pytest.mark.parametrize("fps", [0, -1, 61, 10000])
+def test_v2_and_meme_reject_out_of_range_fps(render_client, path, make_body, fps):
+    resp = render_client.post(path, json=make_body(fps))
+    assert resp.status_code == 422
+    assert "job_id" not in resp.json()
+    assert slideshow.jobs == {}
+    assert render_client.started == []
