@@ -164,6 +164,29 @@ def test_recent_videos_returns_newest_across_projects(sync_client):
     assert payload["videos"][0]["url"] == "/projects/newer-project/videos/hailuo/newer.mp4"
 
 
+def test_recent_videos_project_filter_accepts_display_name(sync_client):
+    sync_client.post("/api/projects", json={"name": "Newer Project"})
+    sync_client.post("/api/projects", json={"name": "Older Project"})
+
+    newer_dir = get_project_video_dir("newer-project") / "hailuo"
+    older_dir = get_project_video_dir("older-project") / "wan"
+    newer_dir.mkdir(parents=True)
+    older_dir.mkdir(parents=True)
+    (newer_dir / "newer.mp4").write_bytes(b"newer")
+    (older_dir / "older.mp4").write_bytes(b"older")
+
+    response = sync_client.get("/api/projects/videos/recent?project=Newer Project")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["count"] == 1
+    assert [v["name"] for v in payload["videos"]] == ["newer.mp4"]
+    assert payload["videos"][0]["project"] == "newer-project"
+
+    unknown = sync_client.get("/api/projects/videos/recent?project=No Such Project")
+    assert unknown.status_code == 200
+    assert unknown.json() == {"count": 0, "videos": []}
+
+
 # ── pipeline._mint_random_alias — CF email alias minting ──────────────────────
 #
 # Covers the three previously-untested branches of _mint_random_alias:
