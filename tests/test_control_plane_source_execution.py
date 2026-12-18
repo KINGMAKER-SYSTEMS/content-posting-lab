@@ -2878,3 +2878,127 @@ async def test_runner_fails_a_job_whose_page_seed_history_is_unknown(lab, monkey
     await cp._run_dossier_source(known_id)
     known = cp._load_jobs()["jobs"][known_id]
     assert known["status"] == "completed", known.get("error")
+
+
+# --- _legacy_source_cut_freshness_refusal: direct fail-closed branches -------
+
+def _freshness_store(master, *, live=(), archived=(), current="current-job"):
+    """Synthetic job store: the current job plus other jobs' cuts for `master`."""
+    from services import job_store_compaction as compaction
+
+    def cut(start, duration):
+        return {"masterSha256": master.sha256, "startMs": start, "durationMs": duration}
+
+    jobs = {current: {"sourceKind": "dossier_source_dna", "status": "queued", "sourceCuts": []}}
+    for number, cuts in enumerate(live):
+        jobs[f"prior-{number}"] = {
+            "sourceKind": "dossier_source_dna", "status": "completed", "sourceCuts": [cuts],
+        }
+    index = compaction.empty_index()
+    index["sourceDnaCuts"].extend(archived)
+    return {"jobs": jobs, compaction.ARCHIVE_INDEX_KEY: index}, cut
+
+
+@pytest.fixture
+def freshness_env(monkeypatch, tmp_path):
+    recipe, master = _page_master_recipe(120_000)
+    holder = {}
+    monkeypatch.setattr(cp, "_jobs_path", lambda: tmp_path / "jobs.json")
+    monkeypatch.setattr(cp, "_load_jobs", lambda: holder["store"])
+    return recipe, master, holder
+
+
+@pytest.mark.parametrize("bad_bounds", [
+    {"startMs": None}, {"startMs": "10000"}, {"startMs": True}, {"startMs": 1.5},
+    {"durationMs": None}, {"durationMs": 0}, {"durationMs": False},
+    {"startMs": -1}, {"startMs": 115_000},  # 115_000 + 6_000 > 120_000
+    {"durationMs": 10**9},
+])
+@pytest.mark.parametrize("where", ["archived", "live"])
+def test_legacy_freshness_unknown_for_bad_prior_cut_bounds(freshness_env, bad_bounds, where):
+    recipe, master, holder = freshness_env
+    store, cut = _freshness_store(master)
+    broken = {**cut(10_000, 6_000), **bad_bounds}
+    if where == "archived":
+        store["archiveIndex"]["sourceDnaCuts"].append(broken)
+    else:
+        store["jobs"]["prior-0"] = {
+            "sourceKind": "dossier_source_dna", "status": "completed", "sourceCuts": [broken],
+        }
+    holder["store"] = store
+    assert cp._legacy_source_cut_freshness_refusal(
+        "current-job", recipe, master, 40_000, 6_000,
+    ) == "source_freshness_history_unknown"
+
+
+def test_legacy_freshness_missing_bounds_key_is_unknown(freshness_env):
+    recipe, master, holder = freshness_env
+    store, _cut = _freshness_store(master)
+    store["archiveIndex"]["sourceDnaCuts"].append({"masterSha256": master.sha256})
+    holder["store"] = store
+    assert cp._legacy_source_cut_freshness_refusal(
+        "current-job", recipe, master, 40_000, 6_000,
+    ) == "source_freshness_history_unknown"
+
+
+def test_legacy_freshness_ignores_bad_bounds_of_another_master(freshness_env):
+    recipe, master, holder = freshness_env
+    store, cut = _freshness_store(master)
+    other = {**cut(10_000, 6_000), "masterSha256": "f" * 64, "startMs": None}
+    store["archiveIndex"]["sourceDnaCuts"].append(other)
+    holder["store"] = store
+    assert cp._legacy_source_cut_freshness_refusal(
+        "current-job", recipe, master, 40_000, 6_000,
+    ) is None
+
+
+def test_legacy_freshness_missing_job_raises_runtime_error(freshness_env):
+    recipe, master, holder = freshness_env
+    store, _cut = _freshness_store(master)
+    holder["store"] = store
+    with pytest.raises(RuntimeError, match="source_freshness_history_unknown"):
+        cp._legacy_source_cut_freshness_refusal(
+            "absent-job", recipe, master, 40_000, 6_000,
+        )
+
+
+def test_legacy_freshness_disjoint_window_is_fresh(freshness_env):
+    recipe, master, holder = freshness_env
+    store, cut = _freshness_store(master)
+    store["jobs"]["prior-0"] = {
+        "sourceKind": "dossier_source_dna", "status": "completed",
+        "sourceCuts": [cut(10_000, 6_000)],
+    }
+    store["archiveIndex"]["sourceDnaCuts"].append(cut(70_000, 6_000))
+    holder["store"] = store
+    assert cp._legacy_source_cut_freshness_refusal(
+        "current-job", recipe, master, 40_000, 6_000,
+    ) is None
+    # Touching edges are not an overlap.
+    assert cp._legacy_source_cut_freshness_refusal(
+        "current-job", recipe, master, 16_000, 6_000,
+    ) is None
+
+
+@pytest.mark.parametrize("start_ms", [8_000, 10_000, 15_999])
+def test_legacy_freshness_overlap_needs_a_fresh_cut(freshness_env, start_ms):
+    recipe, master, holder = freshness_env
+    store, cut = _freshness_store(master)
+    store["jobs"]["prior-0"] = {
+        "sourceKind": "dossier_source_dna", "status": "completed",
+        "sourceCuts": [cut(10_000, 6_000)],
+    }
+    holder["store"] = store
+    assert cp._legacy_source_cut_freshness_refusal(
+        "current-job", recipe, master, start_ms, 6_000,
+    ) == "source_fresh_cut_needed"
+
+
+def test_legacy_freshness_current_job_own_cuts_do_not_block_itself(freshness_env):
+    recipe, master, holder = freshness_env
+    store, cut = _freshness_store(master)
+    store["jobs"]["current-job"]["sourceCuts"] = [cut(40_000, 6_000)]
+    holder["store"] = store
+    assert cp._legacy_source_cut_freshness_refusal(
+        "current-job", recipe, master, 40_000, 6_000,
+    ) is None
