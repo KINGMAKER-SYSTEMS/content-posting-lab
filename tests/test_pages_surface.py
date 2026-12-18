@@ -86,6 +86,30 @@ def test_page_content_returns_clips_and_captions(lab):
     assert body["captions"][0]["batch"] == "batch1"
 
 
+def test_page_content_non_ascii_digit_views_keeps_all_caption_rows(lab):
+    projects = tmp_projects(lab)
+    csv_path = projects / "trucks" / "captions" / "batch1" / "captions.csv"
+    csv_path.write_text(
+        "video_id,video_url,caption,mood,views,error\n"
+        'v1,http://x,"first caption",happy,1500,\n'
+        'v2,http://x,"superscript views",happy,²,\n'
+        'v3,http://x,"arabic-indic views",happy,١٢٣,\n'
+        'v4,http://x,"after bad views",happy,500,\n',
+        encoding="utf-8",
+    )
+
+    res = lab.get("/api/pages/acct:truck-page/content")
+    assert res.status_code == 200
+    captions = res.json()["captions"]
+    assert len(captions) == 4
+    by_video = {c["videoId"]: c for c in captions}
+    assert set(by_video) == {"v1", "v2", "v3", "v4"}
+    assert by_video["v1"]["views"] == 1500
+    assert by_video["v2"]["views"] is None
+    assert by_video["v3"]["views"] is None
+    assert by_video["v4"]["views"] == 500
+
+
 def test_page_with_no_project_is_an_honest_empty_state(lab):
     res = lab.get("/api/pages/acct:no-project/content")
     assert res.status_code == 200
