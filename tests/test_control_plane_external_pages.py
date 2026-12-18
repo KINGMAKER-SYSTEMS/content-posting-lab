@@ -9,6 +9,7 @@ capability read goes through. Notion is never hit: sync gets a stub fetch.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 
 from fastapi import FastAPI
@@ -17,6 +18,7 @@ import pytest
 
 import routers.control_plane as cp
 import routers.control_plane_external_pages as external
+import routers.control_plane_recipes as recipes
 import services.notion_pages as notion_pages
 import services.roster as roster
 from services import json_store
@@ -347,6 +349,83 @@ def test_capabilities_resolve_the_registered_page_intent(lab):
         headers={"Authorization": f"Bearer {TOKEN}", "X-RT-Page-Id": PAGE_ID},
     )
     assert response.status_code == 200
+
+
+def _publication_body(intent, revision, *, recipe_version):
+    spec = json.dumps(
+        {
+            "schema": "dossier.recipe-spec.v2",
+            "masterPages": intent,
+            "masterPagesHash": revision,
+            "renderTreatment": {
+                "stylePreset": None,
+                "filters": {},
+                "captionStyle": {},
+                "clipSpeed": 1.0,
+            },
+            "demand": {"formatMix": {"truck-scenic": 1}},
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return {
+        "schema": recipes.REQUEST_SCHEMA,
+        "pageId": intent["pageId"],
+        "lane": recipes.LANE,
+        "recipeId": "trucks",
+        "engine": intent["contentEngine"],
+        "recipeVersion": recipe_version,
+        "dossierRevision": "rev-1",
+        "recipeSpecHash": "sha256:" + hashlib.sha256(spec.encode("utf-8")).hexdigest(),
+        "recipeSpecCanonical": spec,
+    }
+
+
+def test_ambiguous_publication_identities_fail_closed_for_capabilities(lab, monkeypatch, tmp_path):
+    """Two publications for one migrated page id that resolve to two intents.
+
+    The capability route must advertise nothing rather than guess which of
+    the two current intents this operational id means.
+    """
+    client, _ = lab
+    monkeypatch.setenv("CONTENT_LAB_RECIPE_ROOT", str(tmp_path / "dossier-recipes"))
+    recipes._recipe_cache.clear()
+    identities = (
+        ("pilot.page.one", "11110000aaaabbbbccccddddeeeeffff"),
+        ("pilot.page.two", "22220000aaaabbbbccccddddeeeeffff"),
+    )
+    _seed(*(_notion_row(name, notion_id) for name, notion_id in identities))
+    # No roster row owns this operational id directly; only the asserted
+    # Notion identities reach the roster.
+    assert cp._current_master_pages_intent(PAGE_ID) is None
+
+    resolved = []
+    for name, notion_id in identities:
+        current = cp._current_master_pages_intent(
+            PAGE_ID, {"notionPageId": notion_id, "handle": name},
+        )
+        assert current is not None
+        resolved.append(current)
+    assert len({revision for _, revision in resolved}) == 2
+
+    for index, (intent, revision) in enumerate(resolved):
+        recipes.register_recipe(
+            _publication_body(
+                intent, revision, recipe_version=f"dossier-ambiguous-000{index}",
+            ),
+            lane=recipes.LANE,
+            page_id=PAGE_ID,
+            idempotency_key=f"dossier:ambiguous:{index}",
+        )
+    assert len(recipes.list_registered_recipes(PAGE_ID)) == 2
+
+    assert cp._current_intent_for_capabilities(PAGE_ID) is None
+    response = client.get(
+        "/api/control-plane/v1/capabilities",
+        headers={"Authorization": f"Bearer {TOKEN}", "X-RT-Page-Id": PAGE_ID},
+    )
+    assert response.status_code == 200
+    assert response.json()["capabilities"] == []
 
 
 # ── Notion sync and the fleet projection leave the page alone ───────────────
