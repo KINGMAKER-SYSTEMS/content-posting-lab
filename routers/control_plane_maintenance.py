@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import shutil
 import threading
 import time
@@ -23,6 +22,7 @@ from services import (
     archived_media_retention,
     generated_media_retention,
     job_store_compaction as compaction,
+    json_store,
 )
 from services.control_plane_job_media import _generation_root
 from services.control_plane_job_store import (
@@ -51,29 +51,16 @@ log = logging.getLogger("control_plane")
 _COMPACTION_THREAD: threading.Thread | None = None
 _COMPACTION_STOP = threading.Event()
 _COMPACTION_INTERVAL_SECONDS = 6 * 60 * 60  # re-check at least every 6 h
-_COMPACTION_TMP_RE = re.compile(r"\.(\d+)\.\d+\.tmp$")
 
 
 def _sweep_stale_compaction_tmps(path: Path) -> int:
-    """Reap *.tmp sidecars older than 1 h that aren't the live writer's own."""
-    now = time.time()
-    try:
-        siblings = list(path.parent.glob(f"{path.name}.*.tmp"))
-    except OSError:
-        return 0
-    removed = 0
-    for tmp in siblings:
-        m = _COMPACTION_TMP_RE.search(tmp.name)
-        if not m or int(m.group(1)) == os.getpid():
-            continue
-        try:
-            if now - tmp.stat().st_mtime < 3600:
-                continue
-            tmp.unlink()
-            removed += 1
-        except OSError:
-            pass
-    return removed
+    """Reap *.tmp sidecars whose writer is gone (see services.json_store).
+
+    Never unlinks a live other process's sidecar, and reaps this process's own
+    sidecar only when its thread is dead and the file is old, so a PID 1
+    restart reaps the previous container's ``jobs.json.1.<tid>.tmp`` leftovers.
+    """
+    return json_store.sweep_orphan_tmps(path, own_dead_tid_min_age_seconds=3600.0)
 
 
 def run_compaction_once(
