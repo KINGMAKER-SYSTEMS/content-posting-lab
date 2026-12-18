@@ -158,12 +158,36 @@ async def delete_email_rule(rule_id: str, integration_id: str | None = None):
     page = None
     if integration_id:
         page = get_page(integration_id)
-        if page and page.get("email_rule_id") not in (None, "", rule_id):
-            # Generic on purpose: never echo the page's linked rule id.
-            raise HTTPException(
-                status_code=409,
-                detail="rule_id does not belong to this page; nothing was deleted",
-            )
+        if page:
+            recorded_rule = page.get("email_rule_id")
+            if recorded_rule not in (None, "", rule_id):
+                # Generic on purpose: never echo the page's linked rule id.
+                raise HTTPException(
+                    status_code=409,
+                    detail="rule_id does not belong to this page; nothing was deleted",
+                )
+            if not recorded_rule:
+                # No recorded rule id (alias minted in step 1, or a
+                # Notion-hydrated row): check the live CF rule against the
+                # page's recorded alias before deleting anything.
+                with _cf_upstream():
+                    rules = await list_rules()
+                rule = next(
+                    (r for r in rules if isinstance(r, dict) and r.get("id") == rule_id),
+                    None,
+                )
+                alias = (page.get("email_alias") or "").strip().lower()
+                matchers = (rule or {}).get("matchers") or []
+                matches_alias = bool(alias) and any(
+                    (m.get("value") or "").strip().lower() == alias
+                    for m in matchers
+                    if isinstance(m, dict)
+                )
+                if not matches_alias:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="rule_id does not belong to this page; nothing was deleted",
+                    )
 
     with _cf_upstream():
         await delete_rule(rule_id)
