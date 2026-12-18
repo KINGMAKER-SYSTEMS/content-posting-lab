@@ -3,6 +3,8 @@ import time
 import zipfile
 from io import BytesIO
 
+import pytest
+
 from project_manager import get_project_video_dir
 from routers import video as video_router
 
@@ -296,6 +298,47 @@ def test_load_jobs_corrupted_json_swallows_error(isolated_projects_root):
     # Must not raise despite the malformed file.
     video_router._load_jobs("corrupt-proj")
     # Nothing got loaded from the unparseable file.
+    assert video_router.jobs == {}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "[]",
+        "null",
+        json.dumps({"j": []}),
+        json.dumps({"j": {"videos": ["not-an-object"]}}),
+    ],
+)
+def test_load_jobs_non_object_payload_is_ignored(isolated_projects_root, payload):
+    """Valid JSON whose shape is not a job map is logged and ignored, not raised."""
+    proj_dir = isolated_projects_root / "bad-shape-proj"
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    (proj_dir / "jobs.json").write_text(payload, encoding="utf-8")
+
+    video_router.jobs.clear()
+    video_router._load_jobs("bad-shape-proj")
+    assert video_router.jobs == {}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    ["[]", "null", json.dumps({"j": []})],
+)
+def test_jobs_endpoints_survive_non_object_jobs_json(isolated_projects_root, sync_client, payload):
+    """GET /api/video/jobs and /api/video/jobs/{id} do not 500 on a bad-shape store."""
+    proj_dir = isolated_projects_root / "bad-shape-http"
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    (proj_dir / "jobs.json").write_text(payload, encoding="utf-8")
+
+    video_router.jobs.clear()
+    listing = sync_client.get("/api/video/jobs", params={"project": "bad-shape-http"})
+    assert listing.status_code == 200
+    assert listing.json() == []
+    assert video_router.jobs == {}
+
+    single = sync_client.get("/api/video/jobs/j")
+    assert single.status_code == 404
     assert video_router.jobs == {}
 
 
