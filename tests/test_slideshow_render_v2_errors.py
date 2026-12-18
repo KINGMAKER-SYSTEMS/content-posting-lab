@@ -566,7 +566,10 @@ def test_broll_url_passes_max_filesize_and_validates_curl_redirects(patched_dirs
         cmds.append(cmd)
         if cmd[0] == "yt-dlp":
             return _FakeProc(1, stderr=b"yt-dlp failed")
-        # Simulate curl receiving a redirect to metadata IP
+        if "-I" in cmd:
+            # HEAD redirect probe of the validated public URL settles cleanly.
+            return _FakeProc(0, stdout=b"200 ")
+        # Simulate curl GET receiving a redirect to metadata IP
         return _FakeProc(0, stdout=b"302 http://169.254.169.254/latest/meta-data/")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -575,8 +578,10 @@ def test_broll_url_passes_max_filesize_and_validates_curl_redirects(patched_dirs
     with pytest.raises(ValueError, match="public"):
         slideshow._resolve_broll(req, tmp_path)
 
-    assert len(cmds) == 2
-    ytdlp_cmd, curl_cmd = cmds
+    assert len(cmds) == 3
+    probe_cmd, ytdlp_cmd, curl_cmd = cmds
+    assert probe_cmd[0] == "curl" and "-I" in probe_cmd
+    assert "-sL" not in probe_cmd and "-L" not in probe_cmd
     assert ytdlp_cmd[0] == "yt-dlp"
     assert "--max-filesize" in ytdlp_cmd
     assert "--no-check-certificates" not in ytdlp_cmd
@@ -584,6 +589,57 @@ def test_broll_url_passes_max_filesize_and_validates_curl_redirects(patched_dirs
     assert "--max-filesize" in curl_cmd
     assert "-sL" not in curl_cmd and "-L" not in curl_cmd
     assert not any("169.254.169.254" in str(tok) for cmd in cmds for tok in cmd)
+
+
+@pytest.mark.parametrize(
+    "redirect_target",
+    [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://127.0.0.1:8000/projects/p/videos/clip.mp4",
+    ],
+)
+def test_broll_url_redirect_hop_to_internal_is_refused_before_ytdlp(
+    patched_dirs, tmp_path, monkeypatch, redirect_target
+):
+    """A public URL 302ing to loopback/link-local is refused before yt-dlp runs."""
+    import socket as _socket
+
+    monkeypatch.setattr(
+        _socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [
+            (_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+        ],
+    )
+
+    cmds = []
+
+    class _FakeProc:
+        def __init__(self, returncode, stdout=b"", stderr=b""):
+            self.returncode = returncode
+            self.stdout = stdout
+            self.stderr = stderr
+
+    def fake_run(cmd, *a, **k):
+        cmds.append(cmd)
+        if "-I" in cmd:
+            return _FakeProc(0, stdout=f"302 {redirect_target}".encode())
+        pytest.fail("no fetch may run after an invalid redirect hop")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    req = BrollMontageRequest(project="p", images=["a.jpg"], broll_url="https://cdn.example/clip.mp4")
+    with pytest.raises(ValueError, match="public"):
+        slideshow._resolve_broll(req, tmp_path)
+
+    assert not any(cmd[0] == "yt-dlp" for cmd in cmds)
+    assert len(cmds) == 1
+    assert not any(
+        target in str(tok)
+        for cmd in cmds
+        for tok in cmd
+        for target in ("169.254.169.254", "127.0.0.1")
+    )
 
 
 def test_broll_url_curl_fallback_follows_public_redirect_and_sanitizes_errors(
@@ -611,6 +667,10 @@ def test_broll_url_curl_fallback_follows_public_redirect_and_sanitizes_errors(
     def fake_run_redirect_ok(cmd, *a, **k):
         if cmd[0] == "yt-dlp":
             return _FakeProc(1, stderr=b"no extractor")
+        if "-I" in cmd:
+            if cmd[-1] == "https://cdn.example/clip.mp4":
+                return _FakeProc(0, stdout=b"302 https://edge.example/final.mp4")
+            return _FakeProc(0, stdout=b"200 ")
         hop["n"] += 1
         if hop["n"] == 1:
             return _FakeProc(0, stdout=b"302 https://edge.example/final.mp4")
@@ -632,6 +692,8 @@ def test_broll_url_curl_fallback_follows_public_redirect_and_sanitizes_errors(
                 1,
                 stderr=b"ERROR: https://user:secretpass@cdn.example/v.mp4?token=abc123&sig=xyz Authorization: Bearer supersecretvalue",
             )
+        if "-I" in cmd:
+            return _FakeProc(0, stdout=b"200 ")
         return _FakeProc(22, stdout=b"403 ")
 
     monkeypatch.setattr(subprocess, "run", fake_run_fail)

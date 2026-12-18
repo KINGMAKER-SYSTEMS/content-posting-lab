@@ -1263,6 +1263,52 @@ def _validate_broll_url(url: str, *, resolver=None) -> str:
     return url
 
 
+def _probe_broll_redirect_chain(url: str, *, resolver=None) -> str | None:
+    """Follow and validate broll_url redirect hops with HEAD probes.
+
+    Returns the validated final URL, or ``None`` when the probe cannot prove a
+    settled non-redirecting target (the caller then uses the hop-validated GET
+    path instead). Any redirect to a non-public address raises before a fetcher
+    such as yt-dlp is invoked.
+    """
+    current = _validate_broll_url(url, resolver=resolver)
+    for _ in range(_MAX_BROLL_REDIRECTS + 1):
+        try:
+            probe = subprocess.run(
+                [
+                    "curl", "-sS", "-I",
+                    "--proto", "=http,https",
+                    "--max-time", "20",
+                    "-A", "Mozilla/5.0",
+                    "-o", "/dev/null",
+                    "-w", "%{http_code} %{redirect_url}",
+                    "--", current,
+                ],
+                capture_output=True, timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        stdout_raw = getattr(probe, "stdout", b"")
+        if isinstance(stdout_raw, bytes):
+            stdout_text = stdout_raw.decode("utf-8", errors="replace").strip()
+        else:
+            stdout_text = str(stdout_raw or "").strip()
+        lines = [line for line in stdout_text.splitlines() if line.strip()]
+        status_code, _, redirect_target = (lines[-1] if lines else "").partition(" ")
+        redirect_target = redirect_target.strip()
+        if (
+            probe.returncode == 0
+            and status_code in {"301", "302", "303", "307", "308"}
+            and redirect_target
+        ):
+            current = _validate_broll_url(urljoin(current, redirect_target), resolver=resolver)
+            continue
+        if probe.returncode == 0 and status_code.startswith("2"):
+            return current
+        return None
+    raise ValueError("broll_url exceeded maximum redirects")
+
+
 def _sanitize_error_text(text: str, max_len: int = 400) -> str:
     """Strip credentials, query strings, and key-like tokens before surfacing errors."""
     cleaned = re.sub(r"(https?://)[^/\s@]+@", r"\1[redacted]@", text)
@@ -1318,32 +1364,41 @@ def _resolve_broll(req: BrollMontageRequest, tmp: Path) -> Path:
         url = _validate_broll_url(req.broll_url)
         out_stub = tmp / "broll_src"
 
-        # yt-dlp path (cookies if configured, TLS verified, filesize bounded)
-        ytdlp_cmd = [
-            "yt-dlp",
-            "--no-warnings",
-            "--no-playlist",
-            "--max-filesize", str(_MAX_BROLL_DOWNLOAD_BYTES),
-            "-f", "bv*+ba/b",
-            "-o", f"{out_stub}.%(ext)s",
-        ]
-        try:
-            from scraper.frame_extractor import get_cookies_path
-            cookies = get_cookies_path()
-            if cookies:
-                ytdlp_cmd += ["--cookies", str(cookies)]
-        except Exception:
-            pass
-        ytdlp_cmd += ["--", url]
+        # Resolve and validate redirect hops ourselves first: yt-dlp's generic
+        # extractor follows redirects on its own and would otherwise bypass the
+        # per-hop SSRF check. When the probe cannot settle a safe target, skip
+        # yt-dlp and let the curl path validate each hop of the actual GET.
+        ytdlp_url = _probe_broll_redirect_chain(url)
 
-        r = subprocess.run(ytdlp_cmd, capture_output=True, timeout=180)
-        if r.returncode == 0:
-            files = [p for p in tmp.iterdir() if p.stem == "broll_src" and p.is_file()]
-            if files:
-                if files[0].stat().st_size > _MAX_BROLL_DOWNLOAD_BYTES:
-                    safe_unlink(files[0])
-                    raise ValueError("broll_url download exceeds maximum allowed size")
-                return files[0]
+        # yt-dlp path (cookies if configured, TLS verified, filesize bounded)
+        ytdlp_err = ""
+        if ytdlp_url is not None:
+            ytdlp_cmd = [
+                "yt-dlp",
+                "--no-warnings",
+                "--no-playlist",
+                "--max-filesize", str(_MAX_BROLL_DOWNLOAD_BYTES),
+                "-f", "bv*+ba/b",
+                "-o", f"{out_stub}.%(ext)s",
+            ]
+            try:
+                from scraper.frame_extractor import get_cookies_path
+                cookies = get_cookies_path()
+                if cookies:
+                    ytdlp_cmd += ["--cookies", str(cookies)]
+            except Exception:
+                pass
+            ytdlp_cmd += ["--", ytdlp_url]
+
+            r = subprocess.run(ytdlp_cmd, capture_output=True, timeout=180)
+            if r.returncode == 0:
+                files = [p for p in tmp.iterdir() if p.stem == "broll_src" and p.is_file()]
+                if files:
+                    if files[0].stat().st_size > _MAX_BROLL_DOWNLOAD_BYTES:
+                        safe_unlink(files[0])
+                        raise ValueError("broll_url download exceeds maximum allowed size")
+                    return files[0]
+            ytdlp_err = r.stderr.decode(errors="replace")
 
         # Direct download fallback (plain CDN mp4 links).
         # Validate every redirect hop before following so redirects cannot pivot
@@ -1397,7 +1452,7 @@ def _resolve_broll(req: BrollMontageRequest, tmp: Path) -> Path:
             safe_unlink(dl)
             raise ValueError("broll_url exceeded maximum redirects")
 
-        err = _sanitize_error_text(r.stderr.decode(errors="replace"))
+        err = _sanitize_error_text(ytdlp_err)
         raise ValueError(f"Could not fetch broll_url via yt-dlp or direct download. {err}")
 
     raise ValueError("Provide one of: broll_filename, broll_path, broll_url")
