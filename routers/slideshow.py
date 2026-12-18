@@ -449,6 +449,14 @@ class RenderV2Request(BaseModel):
 MAX_BLOCK_DURATION_S = 120.0
 MIN_SHUFFLE_SPEED_S = 0.02
 MAX_BLOCK1_SEGMENTS = 400
+# Beat-synced block 1 keeps at most this many beat cuts, plus one tail segment.
+# Longer input lists fail ffmpeg (too many open files) or time out, so the beat
+# list is thinned by halving until it fits.
+MAX_BLOCK1_BEAT_SEGMENTS = 100
+# Accepted length of a request's `beats` list: the route answers 400 above this.
+MAX_REQUEST_BEATS = 1000
+# Parse-time ceiling, so an unbounded list is refused before it is decoded (422).
+MAX_REQUEST_BEATS_PAYLOAD = 5000
 
 
 def _check_duration(name: str, value: float) -> None:
@@ -466,9 +474,12 @@ def _check_shuffle_speed(value: float) -> None:
 def _validate_block1_timing(duration: float, shuffle_speed: float, beats: list[float] | None = None) -> None:
     """Refuse timing that would build an unbounded or non-terminating segment list."""
     _check_duration("duration", duration)
-    if not beats:
-        _check_shuffle_speed(shuffle_speed)
-        if math.ceil(duration / shuffle_speed) > MAX_BLOCK1_SEGMENTS:
+    if beats:
+        if len(beats) > MAX_REQUEST_BEATS:
+            raise ValueError(f"beats may carry at most {MAX_REQUEST_BEATS} timestamps")
+        return
+    _check_shuffle_speed(shuffle_speed)
+    if math.ceil(duration / shuffle_speed) > MAX_BLOCK1_SEGMENTS:
             raise ValueError(
                 f"duration / shuffle_speed would need more than {MAX_BLOCK1_SEGMENTS} slide segments"
             )
@@ -530,10 +541,11 @@ def _build_block1_cmd(
     if beats:
         # Beat-synced mode: one photo per beat interval
         # If there are more beats than photos, photos cycle via modulo.
-        # Safety cap: merge adjacent beats if total > 100 (ffmpeg filter_complex
-        # starts getting unwieldy beyond that).
+        # Safety cap: thin the beat list by halving until it fits
+        # MAX_BLOCK1_BEAT_SEGMENTS (ffmpeg filter_complex starts getting
+        # unwieldy beyond that, and one -i per segment exhausts open files).
         usable_beats = [t for t in beats if 0.0 < t <= duration]
-        if len(usable_beats) > 100:
+        while len(usable_beats) > MAX_BLOCK1_BEAT_SEGMENTS:
             # Keep every other beat
             usable_beats = usable_beats[::2]
 
@@ -905,7 +917,7 @@ class MemeRenderRequest(BaseModel):
     shuffle_speed: float = 0.4  # ignored when beats provided
     audio: str | None = None  # legacy: per-project uploaded audio
     sound_id: str | None = None  # NEW: TikTok sound_id from /sounds/prepare
-    beats: list[float] | None = None  # NEW: beat timestamps for on-beat cuts
+    beats: list[float] | None = Field(default=None, max_length=MAX_REQUEST_BEATS_PAYLOAD)  # NEW: beat timestamps for on-beat cuts
     fps: int = 30
 
 
