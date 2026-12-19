@@ -261,6 +261,38 @@ def test_local_jobs_get_a_longer_stuck_window(monkeypatch):
     assert paid["videos"][0]["status"] == "error"
 
 
+def test_sweep_keeps_a_processing_entry_that_already_has_a_file(monkeypatch):
+    """Completed bytes waiting on a durable receipt must not become an error."""
+    from datetime import datetime, timedelta, timezone
+
+    saved = []
+    monkeypatch.setattr(video_router, "_save_jobs", lambda project: saved.append(project) or True)
+    created = (datetime.now(timezone.utc) - timedelta(minutes=45)).isoformat()
+    kept = {"status": "processing", "file": "clip.mp4"}
+    job = {
+        "provider": "wan-t2v",
+        "project": "quick-test",
+        "created_at": created,
+        "videos": [dict(kept), {"status": "polling"}],
+    }
+    video_router._sweep_stuck_entries(job)
+    assert job["videos"][0] == kept
+    assert job["videos"][1]["status"] == "error"
+    assert saved == ["quick-test"]
+
+
+@pytest.mark.parametrize("created_at", [None, "not-a-date"], ids=["absent", "unparseable"])
+def test_sweep_skips_a_job_with_a_missing_or_bad_created_at(created_at, monkeypatch):
+    saved = []
+    monkeypatch.setattr(video_router, "_save_jobs", lambda project: saved.append(project) or True)
+    job = {"provider": "wan-t2v", "project": "quick-test", "videos": [{"status": "polling"}]}
+    if created_at is not None:
+        job["created_at"] = created_at
+    video_router._sweep_stuck_entries(job)
+    assert job["videos"][0] == {"status": "polling"}
+    assert saved == []
+
+
 def _h3(**params) -> dict:
     return comfyui.build_workflow("a calm sea", {"model_id": comfyui.H3_FL2VA, **params})
 
