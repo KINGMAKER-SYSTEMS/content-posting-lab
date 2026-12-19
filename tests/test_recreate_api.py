@@ -214,6 +214,73 @@ async def test_generate_prompt_non_data_uri_returns_400(monkeypatch):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "bad_mime",
+    [
+        "data:text/plain;base64,aGVsbG8=",
+        "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+        "data:image/gif;base64,R0lGODlhAQABAAAAACw=",
+    ],
+)
+async def test_generate_prompt_rejects_non_image_mime_returns_400(monkeypatch, bad_mime):
+    """Only png/jpeg/webp data URIs are accepted, before any OpenAI call."""
+    monkeypatch.setattr(
+        recreate_router, "_get_openai",
+        lambda: (_ for _ in ()).throw(AssertionError("OpenAI should not be reached")),
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        r = await client.post(
+            "/api/recreate/generate-prompt",
+            json={"first_frame": bad_mime, "last_frame": _PNG_DATA_URI},
+        )
+    assert r.status_code == 400
+    assert "data:image" in r.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_generate_prompt_invalid_base64_returns_400(monkeypatch):
+    """A data URI whose payload is not valid base64 is rejected with 400."""
+    monkeypatch.setattr(
+        recreate_router, "_get_openai",
+        lambda: (_ for _ in ()).throw(AssertionError("OpenAI should not be reached")),
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        r = await client.post(
+            "/api/recreate/generate-prompt",
+            json={
+                "first_frame": "data:image/png;base64,not base64!!!",
+                "last_frame": _PNG_DATA_URI,
+            },
+        )
+    assert r.status_code == 400
+    assert "base64" in r.json()["detail"].lower()
+
+
+@pytest.mark.anyio
+async def test_generate_prompt_oversized_frame_returns_413(monkeypatch):
+    """A frame data URI past the cap is refused with 413 before any OpenAI call."""
+    monkeypatch.setattr(
+        recreate_router, "_get_openai",
+        lambda: (_ for _ in ()).throw(AssertionError("OpenAI should not be reached")),
+    )
+
+    oversized = "data:image/png;base64," + ("A" * recreate_router._MAX_FRAME_DATA_URI_CHARS)
+    assert len(oversized) > recreate_router._MAX_FRAME_DATA_URI_CHARS
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        r = await client.post(
+            "/api/recreate/generate-prompt",
+            json={"first_frame": oversized, "last_frame": _PNG_DATA_URI},
+        )
+    assert r.status_code == 413
+
+
+@pytest.mark.anyio
 async def test_generate_prompt_client_init_failure_returns_500(monkeypatch):
     """If the OpenAI client can't initialize (e.g. missing key), the route
     surfaces a 500 with the RuntimeError message — not an unhandled 502."""

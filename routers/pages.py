@@ -107,6 +107,16 @@ def _clips_for(project: str) -> list[dict[str, Any]]:
     return clips
 
 
+def _parse_views(raw: str | None) -> int | None:
+    value = raw.strip() if isinstance(raw, str) else ""
+    if not (value.isascii() and value.isdigit()):
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
 def _captions_for(project: str) -> list[dict[str, Any]]:
     """Flattened caption banks for the project, with their source batch."""
     caption_dir = PROJECTS_DIR / sanitize_project_name(project) / "captions"
@@ -130,7 +140,7 @@ def _captions_for(project: str) -> list[dict[str, Any]]:
                         "mood": row.get("mood") or None,
                         "videoId": row.get("video_id") or None,
                         "batch": user_dir.name,
-                        "views": int(row["views"]) if (row.get("views") or "").isdigit() else None,
+                        "views": _parse_views(row.get("views")),
                     })
         except Exception:
             log.warning("unreadable caption CSV: %s", csv_path, exc_info=True)
