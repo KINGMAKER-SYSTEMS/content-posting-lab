@@ -18,6 +18,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import string
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -117,6 +118,11 @@ def _today_utc_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
+def _has_ascii_alnum(value: str) -> bool:
+    """True when at least one ASCII letter or digit survives in ``value``."""
+    return any(c in string.ascii_letters or c in string.digits for c in value)
+
+
 def _slug_alias(username: str) -> str:
     s = username.lower().strip()
     cleaned = "".join(c if c.isalnum() or c in "-_." else "-" for c in s).strip("-.")
@@ -156,6 +162,15 @@ async def _mint_random_alias(
       - Else if pipeline is "King Maker Tech" → EMAIL_HANDOFF_TO_KING_MAKER
       - Else fall back to the first verified destination on the account
     """
+    # Refuse a symbol-only name before any Cloudflare call: `_slug_alias`
+    # floors such names to "unknown", which would otherwise mint a real
+    # unknown@ rule (and the next symbol-only name would then 409 as taken).
+    if desired_local and desired_local.strip() and not _has_ascii_alnum(desired_local):
+        raise HTTPException(
+            status_code=400,
+            detail="Email name must contain at least one alphanumeric character",
+        )
+
     cfg = cf_get_config()
     if not cfg["configured"]:
         raise HTTPException(
@@ -216,11 +231,6 @@ async def _mint_random_alias(
     # else generate a random one with retry-on-collision.
     if desired_local and desired_local.strip():
         alias_local = _slug_alias(desired_local)
-        if not alias_local:
-            raise HTTPException(
-                status_code=400,
-                detail="Email name must contain at least one alphanumeric character",
-            )
         full_alias = f"{alias_local}@{cfg['domain']}"
         if full_alias in existing_aliases:
             raise HTTPException(
