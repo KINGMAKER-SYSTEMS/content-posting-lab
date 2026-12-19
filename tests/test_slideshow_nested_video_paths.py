@@ -34,6 +34,27 @@ def test_listed_duplicate_basenames_select_exact_video_bytes(tmp_path, monkeypat
         assert source.read_bytes() == expected[video["path"]]
 
 
+def test_listing_hides_only_render_output_names_not_folder_names(tmp_path, monkeypatch):
+    video_dir = tmp_path / "project" / "videos"
+    expected = {
+        "prov/slideshow-prompt/a.mp4": b"prompt clip under a folder containing the word",
+    }
+    hidden = {
+        "slideshow_ab12.mp4": b"slideshow render",
+        "meme_ab12_001.mp4": b"meme render",
+        "broll_montage_ab12.mp4": b"broll montage render",
+    }
+    for relative, content in {**expected, **hidden}.items():
+        path = video_dir / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    monkeypatch.setattr(slideshow, "get_project_video_dir", lambda _: video_dir)
+
+    videos = asyncio.run(slideshow.list_project_videos("project"))["videos"]
+
+    assert {v["path"] for v in videos} == set(expected)
+
+
 @pytest.mark.parametrize("source", [
     "../clip.mp4", "provider/../clip.mp4", "provider/../../clip.mp4",
     "./clip.mp4", "provider/./clip.mp4", "/clip.mp4", "provider//clip.mp4",
