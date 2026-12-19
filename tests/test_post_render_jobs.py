@@ -1,5 +1,6 @@
 import concurrent.futures
 import json
+import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -470,6 +471,24 @@ def test_all_job_and_artifact_routes_require_auth_and_preserve_readiness(tmp_pat
     worker.artifact(job["id"], "final").write_bytes(b"tampered")
     assert client.get(final_url, headers=headers).status_code == 409
     assert "only-this-test-service-token" not in client.get(path + "/" + job["id"], headers=headers).text
+
+
+@pytest.mark.parametrize("page_header,status", [
+    (None, 400), (" acct:x", 400), ("x" * 513, 400), ("acct:x", 404),
+], ids=["missing", "padded", "too-long", "mismatched-body-page"])
+def test_submit_page_id_header_refusals_enqueue_nothing(tmp_path, monkeypatch, page_header, status):
+    worker = service(tmp_path)
+    client = client_for(worker, monkeypatch)
+    path = "/api/control-plane/v1/post-renders"
+    headers = {"Authorization": "Bearer only-this-test-service-token", "Idempotency-Key": "page-header-refusal"}
+    if page_header is not None:
+        headers["X-RT-Page-Id"] = page_header
+    payload = submission().model_dump(by_alias=True)
+    response = client.post(path, json=payload, headers=headers)
+    assert response.status_code == status
+    with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
+        assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 0
+    assert worker.run_one() is False
 
 
 def source_response(data=b"source", **headers):
