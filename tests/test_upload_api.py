@@ -18,6 +18,7 @@ CWD). We point it at a tmp dir per-test so the suite neither reads real
 import asyncio
 import builtins
 import json
+import logging
 import os
 import sys
 import threading
@@ -402,6 +403,91 @@ def test_cancelled_submit_request_still_wakes_persisted_queue(monkeypatch):
     finally:
         release.set()
     assert calls == ["persisted"]
+
+
+def test_wake_task_exception_is_logged_and_set_empties(cookie_dir, monkeypatch, caplog):
+    _write_cookie(cookie_dir, "linked")
+    monkeypatch.setattr(upload_svc.importlib, "import_module", lambda name: _FAKE_UPLOADER)
+    monkeypatch.setattr(upload_router, "_queue_tasks", set())
+
+    async def exercise():
+        failed = asyncio.Event()
+
+        async def boom():
+            try:
+                raise RuntimeError("queue wake boom")
+            finally:
+                failed.set()
+
+        monkeypatch.setattr(upload_router, "process_queue", boom)
+        request = upload_router.SubmitRequest(video_path="/tmp/fail.mp4", account_name="linked")
+        result = await upload_router.submit_upload(request)
+        assert result["job"]["status"] == "queued"
+        await asyncio.wait_for(failed.wait(), 1)
+        pending = list(upload_router._queue_tasks)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        await asyncio.sleep(0)
+        assert upload_router._queue_tasks == set()
+
+    with caplog.at_level(logging.ERROR, logger="routers.upload"):
+        asyncio.run(exercise())
+
+    error_records = [
+        record for record in caplog.records
+        if record.levelno == logging.ERROR and "queue wake boom" in record.getMessage()
+    ]
+    assert len(error_records) == 1
+    assert error_records[0].exc_info is not None
+    assert isinstance(error_records[0].exc_info[1], RuntimeError)
+
+
+def test_wake_task_held_in_set_while_pending(cookie_dir, monkeypatch):
+    _write_cookie(cookie_dir, "linked")
+    monkeypatch.setattr(upload_svc.importlib, "import_module", lambda name: _FAKE_UPLOADER)
+    monkeypatch.setattr(upload_router, "_queue_tasks", set())
+
+    async def exercise():
+        started = asyncio.Event()
+        second_started = asyncio.Event()
+        release = asyncio.Event()
+        wake_tasks = []
+
+        async def slow_wake():
+            wake_tasks.append(asyncio.current_task())
+            if len(wake_tasks) == 1:
+                started.set()
+            else:
+                second_started.set()
+            await release.wait()
+
+        monkeypatch.setattr(upload_router, "process_queue", slow_wake)
+        first = upload_router.SubmitRequest(video_path="/tmp/pending-1.mp4", account_name="linked")
+        result = await upload_router.submit_upload(first)
+        assert result["job"]["status"] == "queued"
+        await asyncio.wait_for(started.wait(), 1)
+
+        assert len(wake_tasks) == 1
+        assert wake_tasks[0] in upload_router._queue_tasks
+        assert not wake_tasks[0].done()
+
+        # A second submission while the first wake is pending still schedules
+        # process_queue() so idempotent wake semantics are preserved.
+        second = upload_router.SubmitRequest(video_path="/tmp/pending-2.mp4", account_name="linked")
+        result2 = await upload_router.submit_upload(second)
+        assert result2["job"]["status"] == "queued"
+        await asyncio.wait_for(second_started.wait(), 1)
+
+        assert len(wake_tasks) == 2
+        assert set(wake_tasks) <= upload_router._queue_tasks
+        assert all(not task.done() for task in wake_tasks)
+
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*wake_tasks), 1)
+        await asyncio.sleep(0)
+        assert upload_router._queue_tasks == set()
+
+    asyncio.run(exercise())
 
 
 def test_queue_wake_during_active_runner_survives_empty_read(monkeypatch):
