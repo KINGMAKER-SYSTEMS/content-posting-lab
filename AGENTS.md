@@ -640,6 +640,11 @@ read the relevant one before changing a service.
   compaction/retention threads but skips its forced floor pass and answers
   `paused: true` with no `summary`, so the Lab adds no Control Plane D1 reads
   and deletes nothing while the operator holds the switch off.
+  `start_compaction_scheduler` holds one lock across the alive check, the
+  stop-event clear, and both thread starts, and does not clear that event
+  while a thread that was asked to exit is still alive, so overlapping
+  startup and remedy calls cannot leave two compaction loops and two
+  retention loops running.
 - Advertised origin recipes describe the active render lane's actual loop draw:
   Scrambler uses `split_swap`, Layer B uses `loop_swap`. Preserve default-off
   origin advertising, nonloop null metadata and existing treatment receipts.
@@ -1399,7 +1404,10 @@ read the relevant one before changing a service.
   request hash match and the saved status is queued, running, completed, or
   failed. Missing, foreign, archived, mismatched, or legacy-unhashed jobs
   require reconciliation; malformed saved statuses fail as unavailable. The
-  lookup must not start or resume work.
+  lookup must not start or resume work. JSON true reconciles only when that
+  exact body is already the stored original (jobs saved while true still
+  passed the old isinstance check). A true that matches no stored job is a
+  400 and creates no row.
 - Application shutdown pauses checkpointed generation instead of deleting its
   paid artifacts. Authenticated, exact-page status/idempotency reads resume the
   same active job after replacement. A kernel-held per-job lock prevents two

@@ -19,6 +19,7 @@ import math
 import os
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -93,7 +94,7 @@ def _encode(data: Any, default: Callable[[Any], Any] | None) -> bytes:
 
 # Matches the tmp sidecars atomic_save creates: ``<name>.<pid>.<tid>.tmp``.
 # Used to find orphans left by a crash between fsync and os.replace.
-_TMP_RE = re.compile(r"\.(\d+)\.\d+\.tmp$")
+_TMP_RE = re.compile(r"\.(\d+)\.(\d+)\.tmp$")
 
 # Per-path reentrant locks so a load-modify-save transaction can be serialized.
 # atomic_save only atomizes the write; it does NOT stop two concurrent
@@ -156,30 +157,91 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _sweep_orphan_tmps(p: Path) -> None:
-    """Remove tmp sidecars of ``p`` whose owning process is no longer alive.
+# Sidecars this process left behind for a thread that has exited are only
+# reaped once they are this old: a tid can be reused by a new thread, whose own
+# fresh sidecar must never be unlinked out from under its os.replace.
+OWN_DEAD_TID_MIN_AGE_SECONDS = 3600.0
 
-    A crash between fsync and ``os.replace`` orphans a ``<name>.<pid>.<tid>.tmp``.
-    atomic_load never reads it (it reads ``path``), so it's not a correctness bug,
-    but on the long-lived Railway volume the orphans accumulate and waste space.
-    We only reap tmps whose pid is dead, so an in-flight concurrent writer's tmp
-    is never touched. Best-effort: any error here is swallowed.
+
+def _tid_alive_in_this_process(tid: int) -> bool:
+    """True when ``tid`` may still be a live writer thread of this process.
+
+    ``atomic_save`` names its sidecar with ``threading.get_ident()``, so a live
+    Python thread with that ident means the writer can still rename it. A
+    kernel task id under /proc/self/task counts too, in case a sidecar was
+    named by native id. Where /proc is missing a tid that matches no live
+    Python thread is a finished thread's ident.
     """
+    try:
+        if any(thread.ident == tid for thread in threading.enumerate()):
+            return True
+    except Exception:  # pragma: no cover - defensive: never reap on doubt
+        return True
+    tasks = Path("/proc/self/task")
+    try:
+        if not tasks.is_dir():
+            return False
+        return (tasks / str(tid)).exists()
+    except OSError:
+        return True
+
+
+def sweep_orphan_tmps(
+    p: Path,
+    *,
+    own_dead_tid_min_age_seconds: float = OWN_DEAD_TID_MIN_AGE_SECONDS,
+) -> int:
+    """Remove ``<name>.<pid>.<tid>.tmp`` sidecars whose writer cannot be running.
+
+    A sidecar is reaped only when:
+      * its pid is dead (``_pid_alive`` false), so no writer can still rename
+        it — an in-flight sidecar of a live other process is never unlinked;
+      * or its pid is this process and its tid is no longer a live task here,
+        and the sidecar is older than ``own_dead_tid_min_age_seconds``.
+
+    A restarted container process is PID 1 again, so "pid == os.getpid()" alone
+    would keep yesterday's sidecars forever; the tid tells our own live writers
+    apart from the previous run's leftovers. Best-effort: errors are swallowed.
+    """
+    now = time.time()
+    removed = 0
     try:
         siblings = list(p.parent.glob(f"{p.name}.*.tmp"))
     except OSError:
-        return
+        return 0
     for tmp in siblings:
         m = _TMP_RE.search(tmp.name)
         if not m:
             continue
-        pid = int(m.group(1))
-        if pid == os.getpid() or _pid_alive(pid):
+        pid, tid = int(m.group(1)), int(m.group(2))
+        if pid == os.getpid():
+            if _tid_alive_in_this_process(tid):
+                continue
+            try:
+                if now - tmp.stat().st_mtime < own_dead_tid_min_age_seconds:
+                    continue
+            except OSError:
+                continue
+        elif _pid_alive(pid):
             continue
         try:
             tmp.unlink()
+            removed += 1
         except OSError:
             pass
+    return removed
+
+
+def _sweep_orphan_tmps(p: Path) -> None:
+    """Remove tmp sidecars of ``p`` whose owning writer is gone.
+
+    A crash between fsync and ``os.replace`` orphans a ``<name>.<pid>.<tid>.tmp``.
+    atomic_load never reads it (it reads ``path``), so it's not a correctness bug,
+    but on the long-lived Railway volume the orphans accumulate and waste space.
+    ``sweep_orphan_tmps`` only reaps tmps whose writer cannot still be running,
+    so an in-flight concurrent writer's tmp is never touched.
+    """
+    sweep_orphan_tmps(p)
 
 
 def atomic_load(path: Path | str, *, default: Any = None) -> Any:
