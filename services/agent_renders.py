@@ -481,8 +481,11 @@ def accept(requester: str, payload: Any) -> tuple[dict[str, Any], dict[str, Any]
             "last_image_data_uri": prepared["last_image_data_uri"],
             "output_dir": str(output_dir),
         }
-        _jobs[job_id] = job
+        # Write the audit line before recording the job: a failed append must
+        # not leave a queued job that no runner will ever start, holding an
+        # active-cap slot and a daily-cap read nobody can see.
         _append_unlocked(requester, engine, reason, job_id, "accepted")
+        _jobs[job_id] = job
     return job, snapshot
 
 
