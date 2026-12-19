@@ -288,6 +288,21 @@ describe('Slideshow render polling ends on a lost or failing job', () => {
     expect(polls).toBe(pollsAtStop);
   });
 
+  it('ends the meme poll and shows an error when the job poll rejects', async () => {
+    useWorkflowStore.setState({ activeProjectName: 'project', notifications: [] });
+    let polls = 0;
+    stubRenderFetch({ poll: () => { polls += 1; throw new Error('network failure'); } });
+    await renderMemeReady();
+    fireEvent.click(screen.getByRole('button', { name: /^Render \d+ Meme/ }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Render \d+ Meme/ }).hasAttribute('disabled')).toBe(false);
+    }, { timeout: 4000 });
+    expect(errorNotifications()).toContain('Batch status check failed');
+    const pollsAtStop = polls;
+    await act(async () => { await new Promise((r) => setTimeout(r, 1200)); });
+    expect(polls).toBe(pollsAtStop);
+  });
+
   it('does not leave memeRendering true when the project changes before the POST resolves', async () => {
     useWorkflowStore.setState({ activeProjectName: 'first-project', notifications: [] });
     let release: (() => void) | null = null;

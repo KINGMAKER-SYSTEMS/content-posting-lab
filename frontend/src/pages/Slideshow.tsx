@@ -260,6 +260,10 @@ export function SlideshowPage() {
 
   useEffect(() => {
     return () => {
+      // Invalidate in-flight render requests and poll ticks before clearing
+      // intervals, so late rejections after navigation cannot notify elsewhere.
+      fanRenderSeqRef.current += 1;
+      memeRenderSeqRef.current += 1;
       if (pollingRef.current) clearInterval(pollingRef.current);
       if (memePollingRef.current) clearInterval(memePollingRef.current);
     };
@@ -435,7 +439,13 @@ export function SlideshowPage() {
             else if (pollData.status === 'error') { addNotification('error', pollData.message || 'Render failed'); }
             else { addNotification('error', 'Render job not found; the server may have restarted. Please render again.'); }
           }
-        } catch { /* ignore */ }
+        } catch {
+          if (activeProjectRef.current !== renderProject || fanRenderSeqRef.current !== renderSeq || tick > latestTick) return;
+          latestTick += 1;
+          setJob(null);
+          stopFanPagePolling();
+          addNotification('error', 'Render status check failed');
+        }
       }, 1000);
     } catch (err) {
       if (activeProjectRef.current !== renderProject || fanRenderSeqRef.current !== renderSeq) return;
@@ -519,7 +529,13 @@ export function SlideshowPage() {
               addNotification('error', 'Batch render job not found; the server may have restarted. Please render again.');
             }
           }
-        } catch { /* ignore */ }
+        } catch {
+          if (activeProjectRef.current !== renderProject || memeRenderSeqRef.current !== renderSeq || tick > latestTick) return;
+          latestTick += 1;
+          setBatchJob(null);
+          stopMemePolling();
+          addNotification('error', 'Batch status check failed');
+        }
       }, 1000);
     } catch (err) {
       if (activeProjectRef.current !== renderProject || memeRenderSeqRef.current !== renderSeq) return;
