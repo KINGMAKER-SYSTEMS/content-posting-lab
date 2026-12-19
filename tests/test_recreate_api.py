@@ -1,3 +1,8 @@
+import asyncio
+import os
+import pathlib
+import threading
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from app import app
@@ -209,6 +214,73 @@ async def test_generate_prompt_non_data_uri_returns_400(monkeypatch):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "bad_mime",
+    [
+        "data:text/plain;base64,aGVsbG8=",
+        "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+        "data:image/gif;base64,R0lGODlhAQABAAAAACw=",
+    ],
+)
+async def test_generate_prompt_rejects_non_image_mime_returns_400(monkeypatch, bad_mime):
+    """Only png/jpeg/webp data URIs are accepted, before any OpenAI call."""
+    monkeypatch.setattr(
+        recreate_router, "_get_openai",
+        lambda: (_ for _ in ()).throw(AssertionError("OpenAI should not be reached")),
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        r = await client.post(
+            "/api/recreate/generate-prompt",
+            json={"first_frame": bad_mime, "last_frame": _PNG_DATA_URI},
+        )
+    assert r.status_code == 400
+    assert "data:image" in r.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_generate_prompt_invalid_base64_returns_400(monkeypatch):
+    """A data URI whose payload is not valid base64 is rejected with 400."""
+    monkeypatch.setattr(
+        recreate_router, "_get_openai",
+        lambda: (_ for _ in ()).throw(AssertionError("OpenAI should not be reached")),
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        r = await client.post(
+            "/api/recreate/generate-prompt",
+            json={
+                "first_frame": "data:image/png;base64,not base64!!!",
+                "last_frame": _PNG_DATA_URI,
+            },
+        )
+    assert r.status_code == 400
+    assert "base64" in r.json()["detail"].lower()
+
+
+@pytest.mark.anyio
+async def test_generate_prompt_oversized_frame_returns_413(monkeypatch):
+    """A frame data URI past the cap is refused with 413 before any OpenAI call."""
+    monkeypatch.setattr(
+        recreate_router, "_get_openai",
+        lambda: (_ for _ in ()).throw(AssertionError("OpenAI should not be reached")),
+    )
+
+    oversized = "data:image/png;base64," + ("A" * recreate_router._MAX_FRAME_DATA_URI_CHARS)
+    assert len(oversized) > recreate_router._MAX_FRAME_DATA_URI_CHARS
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        r = await client.post(
+            "/api/recreate/generate-prompt",
+            json={"first_frame": oversized, "last_frame": _PNG_DATA_URI},
+        )
+    assert r.status_code == 413
+
+
+@pytest.mark.anyio
 async def test_generate_prompt_client_init_failure_returns_500(monkeypatch):
     """If the OpenAI client can't initialize (e.g. missing key), the route
     surfaces a 500 with the RuntimeError message — not an unhandled 502."""
@@ -349,3 +421,89 @@ async def test_recreate_valid_uuid_job_still_lists_and_deletes(monkeypatch, tmp_
     assert listing.json()["jobs"][0]["job_id"] == job_id
     assert deletion.status_code == 200
     assert not job.exists()
+
+
+# ── /jobs bounded, newest-first, off-loop scan ─────────────────────────
+
+
+def _touch_job(root, name: str, when: float) -> None:
+    """Create one visible incomplete job with a fixed directory mtime."""
+    job = root / name
+    job.mkdir()
+    (job / "first_frame_original.jpg").write_bytes(b"orig")
+    os.utime(job, (when, when))
+
+
+@pytest.mark.anyio
+async def test_list_recreate_jobs_limit_returns_newest_first(monkeypatch, tmp_path):
+    """With more visible jobs than ``limit``, the newest ``limit`` by directory
+    mtime are returned, oldest first dropped."""
+    root = tmp_path / "project" / "recreate"
+    root.mkdir(parents=True)
+    monkeypatch.setattr(recreate_router, "get_project_recreate_dir", lambda _: root)
+    for index in range(6):
+        _touch_job(root, f"job-{index}", when=1_000_000.0 + index)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        r = await client.get("/api/recreate/jobs?project=fixture&limit=4")
+    assert r.status_code == 200
+    returned = [job["job_id"] for job in r.json()["jobs"]]
+    assert returned == ["job-5", "job-4", "job-3", "job-2"], (
+        "limit keeps exactly the newest jobs, newest first"
+    )
+
+
+@pytest.mark.anyio
+async def test_list_recreate_jobs_rejects_bad_limit():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        r = await client.get("/api/recreate/jobs?project=fixture&limit=0")
+        assert r.status_code == 422
+        r = await client.get("/api/recreate/jobs?project=fixture&limit=201")
+        assert r.status_code == 422
+
+
+@pytest.mark.anyio
+async def test_list_recreate_jobs_scan_runs_off_event_loop(monkeypatch, tmp_path):
+    """The file-bound scan runs in a worker thread: the thread that runs the
+    scan and the frame reads must differ from the event loop's thread (the
+    thread this test coroutine itself is running on)."""
+    loop_thread = threading.get_ident()
+    seen_threads: list[int] = []
+
+    real_to_thread = asyncio.to_thread
+
+    async def recording_to_thread(func, *args, **kwargs):
+        marker_thread: list[int] = []
+
+        def instrumented(*a, **kw):
+            # Runs inside the worker thread asyncio.to_thread chose.
+            marker_thread.append(threading.get_ident())
+            return func(*a, **kw)
+
+        result = await real_to_thread(instrumented, *args, **kwargs)
+        if func is recreate_router._scan_recreate_jobs:
+            seen_threads.extend(marker_thread)
+        return result
+
+    def recording_read_bytes(self):
+        seen_threads.append(threading.get_ident())
+        return b"orig"
+
+    monkeypatch.setattr(asyncio, "to_thread", recording_to_thread)
+    monkeypatch.setattr(pathlib.Path, "read_bytes", recording_read_bytes)
+
+    root = tmp_path / "project" / "recreate"
+    root.mkdir(parents=True)
+    (root / "job-0").mkdir()
+    (root / "job-0" / "first_frame_original.jpg").write_bytes(b"orig")
+    monkeypatch.setattr(recreate_router, "get_project_recreate_dir", lambda _: root)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        r = await client.get("/api/recreate/jobs?project=fixture")
+    assert r.status_code == 200
+    assert r.json()["jobs"][0]["job_id"] == "job-0"
+    assert seen_threads, "scan or frame read never ran"
+    assert all(tid != loop_thread for tid in seen_threads), (
+        "file-bound work happened on the event loop thread"
+    )

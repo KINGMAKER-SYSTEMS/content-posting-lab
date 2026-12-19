@@ -9,7 +9,12 @@ on a deployed (Railway) environment. The router-level `_gate_debug` dependency e
   - key unset + local dev      → open.
 """
 
+import hmac
+
 import pytest
+from fastapi import HTTPException
+
+import routers.debug
 
 
 @pytest.fixture(autouse=True)
@@ -156,3 +161,49 @@ def test_stream_serializes_non_json_extra_data(monkeypatch):
     second = json.loads(chunks[2].removeprefix("data: "))
     assert second["message"] == "with tuple-key extra"
     assert "tuple-key-value" in second["extra"]
+
+
+def test_debug_key_compare_is_constant_time(sync_client, monkeypatch):
+    """The debug key guards the log ring buffer, tracebacks and job traces, so it must
+    not be the weakest check for MINIAPP_AGENT_KEY: miniapp and telegram compare it with
+    `hmac.compare_digest`, and so must the debug gate."""
+    monkeypatch.setenv("MINIAPP_AGENT_KEY", "s3cret")
+    calls = []
+    real_compare = hmac.compare_digest
+
+    def _spy(a, b):
+        calls.append((a, b))
+        return real_compare(a, b)
+
+    monkeypatch.setattr(routers.debug.hmac, "compare_digest", _spy)
+
+    assert sync_client.get(
+        "/api/debug/logs", headers={"X-Agent-Key": "s3cret"}
+    ).status_code == 200
+    assert calls == [(b"s3cret", b"s3cret")]
+
+
+def test_debug_logs_wrong_and_correct_key(sync_client, monkeypatch):
+    monkeypatch.setenv("MINIAPP_AGENT_KEY", "s3cret")
+
+    assert sync_client.get("/api/debug/logs").status_code == 401
+    assert sync_client.get(
+        "/api/debug/logs", headers={"X-Agent-Key": "wrong"}
+    ).status_code == 401
+    ok = sync_client.get("/api/debug/logs", headers={"X-Agent-Key": "s3cret"})
+    assert ok.status_code == 200
+    assert ok.json()["entries"] == [] or ok.json()["count"] >= 0
+
+
+@pytest.mark.parametrize("supplied", ["wrong", "\u94a5\u5319\U0001f511", None, 7])
+def test_debug_odd_supplied_key_is_refused_not_a_server_error(monkeypatch, supplied):
+    """A wrong or odd key is refused with 401. `hmac.compare_digest` on `str` raises
+    TypeError for non-ASCII input (a 500 from the gate), so the gate compares UTF-8
+    bytes and never lets the exception escape. HTTP headers cannot carry non-ASCII
+    (the test client refuses to send it), so this exercises the gate directly."""
+    monkeypatch.setenv("MINIAPP_AGENT_KEY", "s3cret")
+    with pytest.raises(HTTPException) as excinfo:
+        routers.debug._gate_debug(supplied)
+    assert excinfo.value.status_code == 401
+
+    routers.debug._gate_debug(" s3cret ")
