@@ -66,3 +66,52 @@ def test_recent_fingerprints_cover_the_page_for_thirty_days_only():
     }
     now = datetime(2026, 10, 22, tzinfo=timezone.utc)
     assert clip_similarity.recent_fingerprints(jobs, "p", "running", now) == [("fresh/0", fp)]
+
+
+def test_recent_fingerprints_include_valid_archived_entries_inside_the_window():
+    fp = [["0" * 16, "0" * 16]]
+    archived = [
+        {"clipId": "archived-job/0", "completedAt": "2026-10-01T00:00:00+00:00", "fingerprint": fp},
+        {"clipId": "archived-old/0", "completedAt": "2026-09-01T00:00:00+00:00", "fingerprint": fp},
+    ]
+    now = datetime(2026, 10, 22, tzinfo=timezone.utc)
+    found = clip_similarity.recent_fingerprints({}, "p", "running", now, archived=archived)
+    assert found == [("archived-job/0", fp)]
+
+
+def test_recent_fingerprints_archived_entries_follow_live_entries():
+    fp_live = [["1" * 16, "1" * 16]]
+    fp_arch = [["2" * 16, "2" * 16]]
+    jobs = {"live": {"pageId": "p", "status": "completed", "completedAt": "2026-10-20T00:00:00+00:00",
+                     "clips": [{"similarity": {"fingerprint": fp_live}}]}}
+    archived = [{"clipId": "archived/0", "completedAt": "2026-10-10T00:00:00+00:00", "fingerprint": fp_arch}]
+    now = datetime(2026, 10, 22, tzinfo=timezone.utc)
+    assert clip_similarity.recent_fingerprints(jobs, "p", "running", now, archived=archived) == [
+        ("live/0", fp_live), ("archived/0", fp_arch)]
+
+
+def test_recent_fingerprints_empty_archive_adds_nothing():
+    now = datetime(2026, 10, 22, tzinfo=timezone.utc)
+    assert clip_similarity.recent_fingerprints({}, "p", "running", now, archived=[]) == []
+
+
+@pytest.mark.parametrize("archived", [
+    "not-a-list",
+    {"clipId": "x/0", "completedAt": "2026-10-01T00:00:00+00:00", "fingerprint": [["0" * 16, "0" * 16]]},
+    ["not-a-dict"],
+    [None],
+    [{"clipId": "x/0", "completedAt": "2026-10-01T00:00:00+00:00"}],
+    [{"clipId": "x/0", "completedAt": "2026-10-01T00:00:00+00:00", "fingerprint": []}],
+    [{"clipId": "x/0", "completedAt": "2026-10-01T00:00:00+00:00", "fingerprint": "0000"}],
+    [{"clipId": "x/0", "fingerprint": [["0" * 16, "0" * 16]]}],
+    [{"clipId": "x/0", "completedAt": "", "fingerprint": [["0" * 16, "0" * 16]]}],
+    [{"completedAt": "2026-10-01T00:00:00+00:00", "fingerprint": [["0" * 16, "0" * 16]]}],
+    [{"clipId": "", "completedAt": "2026-10-01T00:00:00+00:00", "fingerprint": [["0" * 16, "0" * 16]]}],
+    [{"clipId": 7, "completedAt": "2026-10-01T00:00:00+00:00", "fingerprint": [["0" * 16, "0" * 16]]}],
+])
+def test_recent_fingerprints_malformed_archive_fails_closed(archived):
+    from services.job_store_compaction import ArchiveIndexUnreadable
+
+    now = datetime(2026, 10, 22, tzinfo=timezone.utc)
+    with pytest.raises(ArchiveIndexUnreadable):
+        clip_similarity.recent_fingerprints({}, "p", "running", now, archived=archived)
