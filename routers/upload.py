@@ -31,6 +31,17 @@ logger = logging.getLogger(__name__)
 
 # A task reserves its account before it starts the child and owns it until reaped.
 _login_tasks: dict[str, asyncio.Task] = {}
+# Strong references to in-flight queue wake tasks so the loop cannot GC them mid-run.
+_queue_tasks: set[asyncio.Task] = set()
+
+
+def _on_queue_task_done(task: asyncio.Task) -> None:
+    _queue_tasks.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("Upload queue wake task failed: %s", exc, exc_info=exc)
 
 
 # ── Job submission ───────────────────────────────────────────────────────────
@@ -98,7 +109,9 @@ async def submit_upload(req: SubmitRequest):
                 return
             # The worker can finish after its request disconnects. Schedule
             # the durable queue once the job is actually persisted.
-            asyncio.create_task(process_queue())
+            task = asyncio.create_task(process_queue())
+            _queue_tasks.add(task)
+            task.add_done_callback(_on_queue_task_done)
 
         submit_task.add_done_callback(wake_queued_job)
         job = await asyncio.shield(submit_task)
