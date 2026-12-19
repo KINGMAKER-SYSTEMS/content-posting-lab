@@ -1918,3 +1918,110 @@ def test_extract_caption_raises_after_retries_exhausted(monkeypatch):
         asyncio.run(extract_caption(b"jpeg-bytes", _max_retries=2))
     assert client.chat.completions.calls == 3
     assert sleeps == [2, 4]
+
+
+# --- analyze_mood unit tests (issue #1034) -------------------------------
+# Every pipeline test above stubs `analyze_mood` itself, so none of the
+# function's own branches ran under test. These drive it directly with
+# `_get_client` and `asyncio.sleep` monkeypatched: no network, no real wait.
+# Named apart from the caption extractor's `_FakeClient` above: both fakes
+# stand in for AsyncOpenAI, but they record calls in different places.
+
+
+class _MoodMessage:
+    def __init__(self, content):
+        self.content = content
+
+
+class _MoodChoice:
+    def __init__(self, content):
+        self.message = _MoodMessage(content)
+
+
+class _MoodResponse:
+    def __init__(self, content):
+        self.choices = [_MoodChoice(content)]
+
+
+class _MoodFakeClient:
+    """Stands in for AsyncOpenAI: `client.chat.completions.create` is awaited.
+
+    `replies` is consumed one per call; an exception instance is raised
+    instead of returned.
+    """
+
+    def __init__(self, replies):
+        self.chat = self
+        self.completions = self
+        self._replies = list(replies)
+        self.calls = 0
+
+    async def create(self, **kwargs):
+        self.calls += 1
+        reply = self._replies.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        return _MoodResponse(reply)
+
+
+def _patch_mood_client(monkeypatch, replies):
+    import scraper.sentiment_analyzer as sa
+
+    client = _MoodFakeClient(replies)
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(sa, "_get_client", lambda: client)
+    monkeypatch.setattr(sa.asyncio, "sleep", fake_sleep)
+    return client, sleeps
+
+
+async def test_analyze_mood_accepts_markdown_fenced_json(monkeypatch):
+    """A model that wraps its JSON in ```json fences still yields the tag."""
+    import scraper.sentiment_analyzer as sa
+
+    client, sleeps = _patch_mood_client(
+        monkeypatch, ['```json\n{"mood": "hype"}\n```']
+    )
+
+    assert await sa.analyze_mood("we are SO back") == "hype"
+    assert client.calls == 1
+    assert sleeps == []
+
+
+async def test_analyze_mood_unknown_tag_falls_back_to_chill(monkeypatch):
+    """A well-formed answer naming a tag outside MOOD_TAGS is `chill`."""
+    import scraper.sentiment_analyzer as sa
+
+    client, sleeps = _patch_mood_client(monkeypatch, ['{"mood": "melancholy"}'])
+
+    assert await sa.analyze_mood("a caption") == "chill"
+    assert client.calls == 1
+    assert sleeps == []
+
+
+async def test_analyze_mood_malformed_json_falls_back_to_chill(monkeypatch):
+    """Text that is not JSON gives `chill` on the first attempt, without retry."""
+    import scraper.sentiment_analyzer as sa
+
+    client, sleeps = _patch_mood_client(monkeypatch, ["not json at all"])
+
+    assert await sa.analyze_mood("a caption") == "chill"
+    assert client.calls == 1
+    assert sleeps == []
+
+
+async def test_analyze_mood_retries_rate_limit_then_succeeds(monkeypatch):
+    """A RateLimitError on the first call waits once, then returns the mood."""
+    import scraper.sentiment_analyzer as sa
+
+    client, sleeps = _patch_mood_client(
+        monkeypatch, [_rate_limit_error(), '{"mood": "sad"}']
+    )
+
+    assert await sa.analyze_mood("missing you") == "sad"
+    assert client.calls == 2
+    assert len(sleeps) == 1
+    assert sleeps[0] == 2
