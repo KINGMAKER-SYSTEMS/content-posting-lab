@@ -5,6 +5,7 @@ No model files or GPU are required — recognition-rule tests use a fake engine,
 and routing tests import the module in a subprocess with the env set.
 """
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -44,6 +45,116 @@ def test_verify_models_happy_path_and_bad_digest(tmp_path, monkeypatch):
     (tmp_path / ocr_engine.DET_NAME).write_bytes(b"tampered")
     with pytest.raises(RuntimeError, match="sha256_mismatch"):
         ocr_engine.verify_models()
+
+
+# ---- model fetch script (scripts/fetch_ppocr_models.py) ----
+
+def _load_fetch_script():
+    spec = importlib.util.spec_from_file_location(
+        "fetch_ppocr_models", str(Path(_REPO) / "scripts" / "fetch_ppocr_models.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class _FakeResponse:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def read(self):
+        return self._payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_fetch_script_skips_existing_matching_file(tmp_path, monkeypatch):
+    fetch = _load_fetch_script()
+    data = b"already there"
+    digest = hashlib.sha256(data).hexdigest()
+    (tmp_path / "a.bin").write_bytes(data)
+    fetched = []
+
+    def _fail_urlopen(url, timeout=600):
+        fetched.append(url)
+        raise AssertionError("urlopen must not be called for a matching file")
+
+    monkeypatch.setattr(fetch.sys, "argv", ["fetch_ppocr_models.py"])
+    monkeypatch.setattr(fetch, "FILES", [("u", "a.bin", digest)])
+    monkeypatch.setattr(fetch.ocr, "model_dir", lambda: tmp_path)
+    monkeypatch.setattr(fetch.urllib.request, "urlopen", _fail_urlopen)
+    fetch.main()
+    assert fetched == []
+
+
+def test_fetch_script_skips_all_matching_without_downloading(tmp_path, monkeypatch):
+    fetch = _load_fetch_script()
+    data = b"model bytes"
+    digest = hashlib.sha256(data).hexdigest()
+    monkeypatch.setattr(fetch, "FILES", [("u1", "a.bin", digest), ("u2", "b.bin", digest)])
+    monkeypatch.setattr(fetch.ocr, "model_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        fetch.urllib.request, "urlopen",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no download expected")))
+    monkeypatch.setattr(fetch.sys, "argv", ["fetch_ppocr_models.py"])
+    for name in ("a.bin", "b.bin"):
+        (tmp_path / name).write_bytes(data)
+    fetch.main()
+
+
+def test_fetch_script_mismatch_raises_without_writing(tmp_path, monkeypatch):
+    fetch = _load_fetch_script()
+    monkeypatch.setattr(fetch, "FILES", [("u", "bad.bin", "6" * 64)])
+    monkeypatch.setattr(fetch.ocr, "model_dir", lambda: tmp_path)
+    monkeypatch.setattr(fetch.urllib.request, "urlopen",
+                        lambda url, timeout=600: _FakeResponse(b"tampered bytes"))
+    monkeypatch.setattr(fetch.sys, "argv", ["fetch_ppocr_models.py"])
+    with pytest.raises(SystemExit, match="sha256 mismatch"):
+        fetch.main()
+    assert not (tmp_path / "bad.bin").exists()
+    assert not (tmp_path / "bad.bin.tmp").exists()
+
+
+def test_fetch_script_good_download_replaces_through_tmp(tmp_path, monkeypatch):
+    fetch = _load_fetch_script()
+    data = b"fresh model bytes"
+    digest = hashlib.sha256(data).hexdigest()
+    events = []
+
+    monkeypatch.setattr(fetch, "FILES", [("u", "good.bin", digest)])
+    monkeypatch.setattr(fetch.sys, "argv", ["fetch_ppocr_models.py"])
+    monkeypatch.setattr(fetch.ocr, "model_dir", lambda: tmp_path)
+    monkeypatch.setattr(fetch.urllib.request, "urlopen",
+                        lambda url, timeout=600: _FakeResponse(data))
+    real_replace = fetch.Path.replace
+
+    def _tracked_replace(self, target):
+        events.append(("replace", self.name, Path(target).name))
+        return real_replace(self, target)
+
+    monkeypatch.setattr(fetch.Path, "replace", _tracked_replace)
+    fetch.main()
+    assert (tmp_path / "good.bin").read_bytes() == data
+    assert not (tmp_path / "good.bin.tmp").exists()
+    assert ("replace", "good.bin.tmp", "good.bin") in events
+
+
+def test_fetch_script_replaces_existing_mismatched_file(tmp_path, monkeypatch):
+    fetch = _load_fetch_script()
+    data = b"correct bytes"
+    digest = hashlib.sha256(data).hexdigest()
+    (tmp_path / "stale.bin").write_bytes(b"stale bytes")
+    monkeypatch.setattr(fetch, "FILES", [("u", "stale.bin", digest)])
+    monkeypatch.setattr(fetch.sys, "argv", ["fetch_ppocr_models.py"])
+    monkeypatch.setattr(fetch.ocr, "model_dir", lambda: tmp_path)
+    monkeypatch.setattr(fetch.urllib.request, "urlopen",
+                        lambda url, timeout=600: _FakeResponse(data))
+    fetch.main()
+    assert (tmp_path / "stale.bin").read_bytes() == data
+    assert not (tmp_path / "stale.bin.tmp").exists()
 
 
 # ---- recognition rule (identical to tesseract word rule) ----
