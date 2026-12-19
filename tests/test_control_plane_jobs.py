@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import threading
 
 import pytest
 from fastapi import FastAPI
@@ -158,6 +159,156 @@ def test_status_omits_error_for_active_or_successful_jobs(lab, status):
 
     assert response.status_code == 200
     assert "error" not in response.json()
+
+
+def _store_stale_runtime_job(source_kind, **claim_fields):
+    """Seed one active job that looks owned by a dead previous runtime."""
+    job_id = "cpl-a1b2c3d4e5f60718"
+    job = {
+        "jobId": job_id,
+        "pageId": PAGE_ID,
+        "sourceKind": source_kind,
+        "status": "running",
+        "runtimeId": "dead-runtime",
+        "error": None,
+        "progress": 0,
+        "clips": [],
+        "createdAt": "2026-08-30T00:00:00+00:00",
+    }
+    job.update(claim_fields)
+    store = cp._empty_jobs()
+    store["jobs"][job_id] = job
+    cp._save_jobs(store)
+    return job_id
+
+
+def _hold_runner_lock(job_id):
+    """Hold the job's runner lock exactly as a live runner would."""
+    from services.generation_recovery import runner_lock
+
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        with runner_lock(cp._jobs_path(), job_id) as got:
+            assert got
+            acquired.set()
+            assert release.wait(30)
+
+    thread = threading.Thread(target=hold, daemon=True)
+    thread.start()
+    assert acquired.wait(10)
+
+    def stop():
+        release.set()
+        thread.join(10)
+
+    return stop
+
+
+_STALE_RUNTIME_CLAIMS = [
+    ("page_source_import", {
+        "sourceImportClaimVersion": 1,
+        "sourceImportAttemptId": "a" * 32,
+    }, "source_import_runtime_restarted"),
+    ("truck_master_recovery", {
+        "truckRecoveryClaimVersion": 1,
+        "truckRecoveryAttemptId": "attempt-truck",
+    }, "generation_runtime_restarted"),
+    ("syzygy_slideshow", {
+        "slideshowClaimVersion": 1,
+        "slideshowAttemptId": "attempt-slideshow",
+    }, "generation_runtime_restarted"),
+    ("dossier_source_dna", {"sourceClaimVersion": 1,
+                            "sourceCuts": [{"scrambler": {"cut": 1}}]},
+     "generation_runtime_restarted"),
+]
+
+
+@pytest.mark.parametrize("source_kind,claim,expected_error", _STALE_RUNTIME_CLAIMS)
+def test_stale_runtime_with_held_runner_lock_leaves_job_active(lab, source_kind, claim, expected_error):
+    client = lab[0]
+    job_id = _store_stale_runtime_job(source_kind, **claim)
+    stop = _hold_runner_lock(job_id)
+    try:
+        response = client.get(f"/api/control-plane/v1/jobs/{job_id}", headers=HEADERS)
+        assert response.status_code == 200
+        body = response.json()
+        assert body["status"] == "running"
+        assert "error" not in body
+        stored = cp._load_jobs()["jobs"][job_id]
+        assert stored["status"] == "running"
+        assert stored["error"] is None
+    finally:
+        stop()
+
+
+@pytest.mark.parametrize("source_kind,claim,expected_error", _STALE_RUNTIME_CLAIMS)
+def test_stale_runtime_with_free_runner_lock_fails_job(lab, monkeypatch, source_kind, claim, expected_error):
+    import routers.control_plane_jobs as jobs_module
+
+    client = lab[0]
+    job_id = _store_stale_runtime_job(source_kind, **claim)
+    released = []
+
+    def record_release(page_id, released_job_id, *, reason, **_kwargs):
+        released.append((page_id, released_job_id, reason))
+
+    monkeypatch.setattr(jobs_module, "release_job_reservations", record_release)
+    response = client.get(f"/api/control-plane/v1/jobs/{job_id}", headers=HEADERS)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "failed"
+    assert body["error"] == expected_error
+    stored = cp._load_jobs()["jobs"][job_id]
+    assert stored["status"] == "failed"
+    assert stored["error"] == expected_error
+    if source_kind == "dossier_source_dna":
+        assert released == [(PAGE_ID, job_id, "generation_runtime_restarted")]
+    else:
+        assert released == []
+
+
+def test_stale_runtime_page_source_import_without_claim_fails_job(lab):
+    """A legacy page_source_import row holds no claim; the lock alone does
+    not prove the runner stopped, and expiry leaves the attempt for the
+    explicit reconciliation path instead of failing the job here."""
+    client = lab[0]
+    job_id = _store_stale_runtime_job("page_source_import")
+    assert "sourceImportClaimVersion" not in cp._load_jobs()["jobs"][job_id]
+    response = client.get(f"/api/control-plane/v1/jobs/{job_id}", headers=HEADERS)
+    assert response.status_code == 200
+    assert response.json()["status"] == "running"
+    assert cp._load_jobs()["jobs"][job_id]["status"] == "running"
+
+
+def test_stale_runtime_truck_recovery_without_claim_fails_job(lab):
+    client = lab[0]
+    job_id = _store_stale_runtime_job("truck_master_recovery")
+    response = client.get(f"/api/control-plane/v1/jobs/{job_id}", headers=HEADERS)
+    assert response.status_code == 200
+    assert response.json()["status"] == "failed"
+    assert response.json()["error"] == "generation_runtime_restarted"
+
+
+def test_stale_runtime_syzygy_slideshow_without_claim_fails_job(lab):
+    client = lab[0]
+    job_id = _store_stale_runtime_job("syzygy_slideshow")
+    response = client.get(f"/api/control-plane/v1/jobs/{job_id}", headers=HEADERS)
+    assert response.status_code == 200
+    assert response.json()["status"] == "failed"
+    assert response.json()["error"] == "generation_runtime_restarted"
+
+
+def test_stale_runtime_dossier_source_dna_without_claim_stays_active(lab):
+    """Pre-claim dossier_source_dna owners stay reserved until explicitly
+    reconciled; expiry must not fail them."""
+    client = lab[0]
+    job_id = _store_stale_runtime_job("dossier_source_dna")
+    response = client.get(f"/api/control-plane/v1/jobs/{job_id}", headers=HEADERS)
+    assert response.status_code == 200
+    assert response.json()["status"] == "running"
+    assert cp._load_jobs()["jobs"][job_id]["status"] == "running"
 
 
 def test_message_less_generation_failure_writer_records_named_reason(lab):
