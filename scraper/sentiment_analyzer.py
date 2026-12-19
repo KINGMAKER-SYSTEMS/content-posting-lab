@@ -122,11 +122,14 @@ async def analyze_moods_batch(captions: list[str]) -> list[MoodTag]:
     if len(captions) <= 3:
         return list(await asyncio.gather(*[analyze_mood(c) for c in captions]))
 
-    # For larger batches, use a single prompt with numbered captions
+    # For larger batches, use a single prompt with numbered captions.
+    # Only non-blank captions are sent, so track their original indices to map
+    # the answers back onto the right positions.
     client = _get_client()
-    numbered = "\n".join(f"{i+1}. \"{c.strip()}\"" for i, c in enumerate(captions) if c.strip())
-    if not numbered:
+    non_blank = [(i, c.strip()) for i, c in enumerate(captions) if c.strip()]
+    if not non_blank:
         return ["chill"] * len(captions)
+    numbered = "\n".join(f"{n}. \"{c}\"" for n, (_, c) in enumerate(non_blank, start=1))
 
     messages = [
         {"role": "system", "content": _SYSTEM_PROMPT},
@@ -151,12 +154,10 @@ async def analyze_moods_batch(captions: list[str]) -> list[MoodTag]:
             text = text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
         data = json.loads(text)
         moods = data.get("moods", [])
-        result: list[MoodTag] = []
-        for i in range(len(captions)):
-            if i < len(moods) and moods[i] in MOOD_TAGS:
-                result.append(moods[i])
-            else:
-                result.append("chill")
+        result: list[MoodTag] = ["chill"] * len(captions)
+        for n, (idx, _) in enumerate(non_blank):
+            if n < len(moods) and moods[n] in MOOD_TAGS:
+                result[idx] = moods[n]
         return result
     except Exception:
         # Fallback to individual analysis
