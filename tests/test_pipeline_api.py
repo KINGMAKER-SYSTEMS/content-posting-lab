@@ -1489,3 +1489,201 @@ def test_valid_new_intake_password_is_written(monkeypatch, raw, expected):
     out = _run(pipeline.mint_random_alias_endpoint(pipeline.MintAliasRequest()))
     assert out.notion_page_id == "notion-v"
     assert seen["password"] == expected
+
+
+# ── submit_intake: CF rule lifecycle across Notion / sync failures ────────────
+# A rule minted by /intake must not be orphaned in Cloudflare when the Notion
+# write fails, and its id must reach the roster row even when the follow-up
+# roster sync fails (Run Setup skips a remint only when it sees email_rule_id).
+
+
+def _mint_result(alias_local, rule_id):
+    async def _mint(pipeline=None, destination_override=None, desired_local=None):
+        return {
+            "alias": f"{alias_local}@risingtidesviral.com",
+            "destination": "d@x.com",
+            "rule_id": rule_id,
+        }
+
+    return _mint
+
+
+def test_submit_intake_deletes_minted_rule_when_notion_create_fails(monkeypatch):
+    monkeypatch.setattr(pipeline, "notion_configured", lambda: True)
+    monkeypatch.setattr(pipeline, "list_all_pages", lambda: [])
+    monkeypatch.setattr(pipeline, "get_page", lambda iid: None)
+
+    async def _boom(**kwargs):
+        raise RuntimeError("notion create 500")
+
+    deleted = []
+
+    async def _delete(rule_id):
+        deleted.append(rule_id)
+        return True
+
+    def _no_set_page(*a, **k):
+        raise AssertionError("roster must not change for a failed Notion write")
+
+    monkeypatch.setattr(pipeline, "_mint_random_alias", _mint_result("acct-o", "rule-orphan-1"))
+    monkeypatch.setattr(pipeline, "create_intake_page", _boom)
+    monkeypatch.setattr(pipeline, "update_intake_page", _forbid("update_intake_page"))
+    monkeypatch.setattr(pipeline, "sync_into_roster", _forbid("sync_into_roster"))
+    monkeypatch.setattr(pipeline, "cf_delete_rule", _delete)
+
+    import services.roster as roster_service
+
+    monkeypatch.setattr(roster_service, "set_page", _no_set_page)
+
+    req = pipeline.IntakeRequest(account_username="orphanhandle")
+    with pytest.raises(HTTPException) as ei:
+        _run(pipeline.submit_intake(req))
+    assert ei.value.status_code == 500
+    assert deleted == ["rule-orphan-1"]
+
+
+def test_submit_intake_deletes_minted_rule_when_notion_update_fails(monkeypatch):
+    monkeypatch.setattr(pipeline, "notion_configured", lambda: True)
+    monkeypatch.setattr(pipeline, "list_all_pages", lambda: [])
+    monkeypatch.setattr(pipeline, "get_page", lambda iid: None)
+    monkeypatch.setattr(pipeline, "has_control_plane_credential", lambda *a: True)
+
+    async def _boom(*a, **k):
+        raise httpx.HTTPStatusError(
+            "notion patch 502",
+            request=httpx.Request("PATCH", "http://notion.test/pages/x"),
+            response=httpx.Response(502, request=httpx.Request("PATCH", "http://notion.test/pages/x")),
+        )
+
+    deleted = []
+
+    async def _delete(rule_id):
+        deleted.append(rule_id)
+        return True
+
+    monkeypatch.setattr(pipeline, "_mint_random_alias", _mint_result("acct-u", "rule-orphan-2"))
+    monkeypatch.setattr(pipeline, "update_intake_page", _boom)
+    monkeypatch.setattr(pipeline, "create_intake_page", _forbid("create_intake_page"))
+    monkeypatch.setattr(pipeline, "sync_into_roster", _forbid("sync_into_roster"))
+    monkeypatch.setattr(pipeline, "cf_delete_rule", _delete)
+
+    import services.roster as roster_service
+
+    def _no_set_page(*a, **k):
+        raise AssertionError("roster must not change for a failed Notion write")
+
+    monkeypatch.setattr(roster_service, "set_page", _no_set_page)
+
+    req = pipeline.IntakeRequest(
+        account_username="updatehandle",
+        notion_page_id="0123456789abcdef0123456789abcdef",
+    )
+    with pytest.raises(HTTPException) as ei:
+        _run(pipeline.submit_intake(req))
+    assert ei.value.status_code == 502
+    assert deleted == ["rule-orphan-2"]
+
+
+def test_submit_intake_delete_failure_does_not_mask_notion_error(monkeypatch):
+    monkeypatch.setattr(pipeline, "notion_configured", lambda: True)
+    monkeypatch.setattr(pipeline, "list_all_pages", lambda: [])
+    monkeypatch.setattr(pipeline, "get_page", lambda iid: None)
+
+    async def _boom(**kwargs):
+        raise RuntimeError("notion create 500")
+
+    async def _delete(rule_id):
+        raise RuntimeError("cf down")
+
+    monkeypatch.setattr(pipeline, "_mint_random_alias", _mint_result("acct-d", "rule-orphan-3"))
+    monkeypatch.setattr(pipeline, "create_intake_page", _boom)
+    monkeypatch.setattr(pipeline, "cf_delete_rule", _delete)
+
+    req = pipeline.IntakeRequest(account_username="deletefailhandle")
+    with pytest.raises(HTTPException) as ei:
+        _run(pipeline.submit_intake(req))
+    assert ei.value.status_code == 500
+
+
+def test_submit_intake_persists_rule_when_sync_fails(monkeypatch):
+    monkeypatch.setattr(pipeline, "notion_configured", lambda: True)
+    monkeypatch.setattr(pipeline, "list_all_pages", lambda: [])
+    monkeypatch.setattr(pipeline, "get_page", lambda iid: None)
+
+    async def _create(**kwargs):
+        return {"id": "notion-s"}
+
+    async def _sync():
+        raise RuntimeError("notion sync 500")
+
+    async def _no_delete(rule_id):
+        raise AssertionError("a persisted rule must not be deleted")
+
+    saved = {}
+
+    def _set_page(iid, data):
+        saved.setdefault(iid, {}).update(data)
+        return saved[iid]
+
+    monkeypatch.setattr(pipeline, "_mint_random_alias", _mint_result("acct-s", "rule-keep-1"))
+    monkeypatch.setattr(pipeline, "create_intake_page", _create)
+    monkeypatch.setattr(pipeline, "update_intake_page", _forbid("update_intake_page"))
+    monkeypatch.setattr(pipeline, "sync_into_roster", _sync)
+    monkeypatch.setattr(pipeline, "cf_delete_rule", _no_delete)
+
+    import services.roster as roster_service
+
+    monkeypatch.setattr(roster_service, "set_page", _set_page)
+
+    # A handle with a dot: the Notion sync keys rows on mint_integration_id.
+    req = pipeline.IntakeRequest(account_username="new.artist")
+    out = _run(pipeline.submit_intake(req))
+    assert out["ok"] is True
+    assert out["synced"] is False
+    row = saved.get(pipeline.mint_integration_id("new.artist"))
+    assert row is not None
+    assert row["email_alias"] == "acct-s@risingtidesviral.com"
+    assert row["email_rule_id"] == "rule-keep-1"
+    assert row["fwd_destination"] == "d@x.com"
+
+
+def test_submit_intake_step1_alias_keeps_stored_rule_id(monkeypatch):
+    """An alias minted in step 1 carries no rule id here; intake must not
+    write a blank email_rule_id over the id Run Setup needs to skip a remint."""
+    monkeypatch.setattr(pipeline, "notion_configured", lambda: True)
+    monkeypatch.setattr(pipeline, "list_all_pages", lambda: [])
+    monkeypatch.setattr(pipeline, "get_page", lambda iid: None)
+    monkeypatch.setattr(pipeline, "_mint_random_alias", _forbid("_mint_random_alias"))
+
+    async def _create(**kwargs):
+        return {"id": "notion-k"}
+
+    async def _sync():
+        return {"added": 1, "updated": 0}
+
+    written = {}
+
+    def _set_page(iid, data):
+        written.setdefault(iid, {}).update(data)
+        return written[iid]
+
+    monkeypatch.setattr(pipeline, "create_intake_page", _create)
+    monkeypatch.setattr(pipeline, "update_intake_page", _forbid("update_intake_page"))
+    monkeypatch.setattr(pipeline, "sync_into_roster", _sync)
+
+    import services.roster as roster_service
+
+    monkeypatch.setattr(roster_service, "set_page", _set_page)
+
+    req = pipeline.IntakeRequest(
+        account_username="step1handle",
+        email_alias="acct-step1@risingtidesviral.com",
+        fwd_destination="Jay <jay@x.com>",
+    )
+    out = _run(pipeline.submit_intake(req))
+    assert out["ok"] is True and out["synced"] is True
+    row = written.get(pipeline.mint_integration_id("step1handle"))
+    assert row is not None
+    assert row["email_alias"] == "acct-step1@risingtidesviral.com"
+    assert row["fwd_destination"] == "Jay <jay@x.com>"
+    assert "email_rule_id" not in row
