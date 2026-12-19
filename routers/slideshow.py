@@ -1006,6 +1006,9 @@ def _run_meme_batch(job_id: str, body: MemeRenderRequest):
                     "status": "error",
                     "error": str(e),
                 }
+                # ffmpeg can leave a half-written final mp4 in the persistent
+                # output dir; GET /renders lists every *.mp4 there, so remove it.
+                safe_unlink(final_path)
             finally:
                 safe_rmtree(tmp_dir)
                 tmp_dir = None
@@ -1518,6 +1521,7 @@ def _build_broll_montage_cmd(
 def _run_broll_montage(job_id: str, req: BrollMontageRequest):
     """Synchronous render — runs in thread pool."""
     tmp_dir = None
+    output_path = None
     try:
         jobs[job_id] = {"status": "running", "progress": 5, "message": "Resolving inputs..."}
         tmp_dir = tempfile.mkdtemp(prefix="broll_montage_")
@@ -1594,8 +1598,14 @@ def _run_broll_montage(job_id: str, req: BrollMontageRequest):
         }
     except (ValueError, RuntimeError) as e:
         jobs[job_id] = {"status": "error", "progress": 0, "message": str(e)}
+        # Remove any partial mp4 ffmpeg left in the persistent output dir;
+        # GET /renders lists every *.mp4 there as a finished render.
+        if output_path is not None:
+            safe_unlink(output_path)
     except Exception as e:  # noqa: BLE001 — surface anything to the agent
         jobs[job_id] = {"status": "error", "progress": 0, "message": f"Unexpected: {e}"}
+        if output_path is not None:
+            safe_unlink(output_path)
     finally:
         if tmp_dir:
             safe_rmtree(tmp_dir)
