@@ -8,6 +8,12 @@ attachment responses. These tests pin the same latin-1 failure mode there.
 import re
 from urllib.parse import unquote
 
+from services.content_disposition import (
+    _DISPOSITION_MAX_STEM_CHARS,
+    ascii_attachment_name,
+    attachment_content_disposition,
+    fold_ascii,
+)
 from routers import video as video_router
 
 
@@ -125,3 +131,40 @@ def test_color_correct_bulk_header_is_ascii(sync_client):
         r'attachment; filename="videolab_cc_[0-9-]+_[0-9]+videos\.zip"',
         disposition,
     )
+
+
+# Direct unit coverage of `services.content_disposition`. The router tests
+# above only ever send short real names, so the stem bound, the fallback chain
+# and the character folding are pinned here.
+
+def _quoted_filename(disposition: str) -> str:
+    match = re.search(r'filename="([^"]*)"', disposition)
+    assert match, disposition
+    return match.group(1)
+
+
+def test_long_stem_is_truncated_to_the_header_bound():
+    disposition = attachment_content_disposition("a" * 300, "fallback")
+    filename = _quoted_filename(disposition)
+    assert filename == "a" * _DISPOSITION_MAX_STEM_CHARS + ".zip"
+    assert len(filename) == _DISPOSITION_MAX_STEM_CHARS + len(".zip")
+    # The truncated ASCII stem is byte-identical to `filename`, so no extra
+    # RFC 5987 parameter is emitted.
+    assert "filename*=" not in disposition
+
+
+def test_emoji_only_stem_and_fallback_fall_back_to_file():
+    disposition = attachment_content_disposition("\U0001f600\U0001f680", "\U0001f525")
+    assert 'filename="file.zip"' in disposition
+    assert _quoted_filename(disposition) == "file.zip"
+    assert ascii_attachment_name("\U0001f600", "\U0001f525") == "file"
+
+
+def test_fold_ascii_drops_quotes_backslashes_and_control_characters():
+    assert fold_ascii('he said "hi"\\ok;done\x00\x7f') == "he said hiokdone"
+
+
+def test_fold_ascii_strips_newlines_and_leading_dots():
+    folded = fold_ascii("..clip\r\nname..")
+    assert folded == "clipname"
+    assert "\n" not in folded and "\r" not in folded
