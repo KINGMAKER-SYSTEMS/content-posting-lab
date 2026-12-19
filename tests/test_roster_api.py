@@ -308,6 +308,30 @@ def test_dedup_preserves_external_owner_and_never_merges_its_inventory(sync_clie
 # ── update_page project validation ──────────────────────────────────────────
 
 
+def test_update_page_rejects_unknown_integration_with_404(sync_client):
+    (project_manager.PROJECTS_DIR / "quick-test").mkdir(parents=True, exist_ok=True)
+    _add_page("acct:joy-to-the-world", "Joy")
+    before_pages = roster.load_roster()["pages"]
+    before_bytes = roster.ROSTER_PATH.read_bytes()
+
+    r = sync_client.put(
+        "/api/roster/acct:joy-to-the-wrld",
+        json={"project": "quick-test"},
+    )
+    assert r.status_code == 404
+    assert roster.load_roster()["pages"] == before_pages
+    assert roster.ROSTER_PATH.read_bytes() == before_bytes
+
+
+def test_update_page_rejects_unknown_integration_with_empty_roster(sync_client):
+    r = sync_client.put(
+        "/api/roster/acct:ghost",
+        json={"drive_folder_url": "https://drive.google.com/drive/folders/abc123"},
+    )
+    assert r.status_code == 404
+    assert roster.load_roster()["pages"] == {}
+
+
 @pytest.mark.parametrize(
     "bad_project",
     ["../x", "!!!", "_post_render", "control_plane_generated"],
