@@ -333,3 +333,41 @@ def test_assignment_endpoint_requires_main_bot(sync_client, monkeypatch):
     monkeypatch.setattr(tg_bot, "_bot", None)
     response = sync_client.post("/api/telegram/sound-assignments/send/poster")
     assert response.status_code == 503
+
+
+def test_assignment_endpoint_404_for_unknown_poster(sync_client, monkeypatch):
+    monkeypatch.setattr(tg_bot, "_bot", object())
+
+    response = sync_client.post("/api/telegram/sound-assignments/send/ghost")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Poster not found"
+
+
+def test_assignment_endpoint_400_without_chat_id_skips_bot(sync_client, monkeypatch):
+    async def _unexpected(*args, **kwargs):
+        raise AssertionError("bot must not be called without a chat_id")
+
+    monkeypatch.setattr(tg_bot, "_bot", object())
+    monkeypatch.setattr(tg_bot, "send_sound_assignments", _unexpected)
+    tg.set_poster("poster", {"name": "Poster", "page_ids": ["page-1"]})
+
+    response = sync_client.post("/api/telegram/sound-assignments/send/poster")
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Poster has no chat_id"
+
+
+def test_assignment_endpoint_502_when_topic_creation_fails(sync_client, monkeypatch):
+    calls = []
+
+    async def _failed(poster_id, poster, page_names):
+        calls.append(poster_id)
+        return {"sent": False, "reason": "topic_create_failed"}
+
+    monkeypatch.setattr(tg_bot, "_bot", object())
+    monkeypatch.setattr(tg_bot, "send_sound_assignments", _failed)
+    tg.set_poster("poster", {"name": "Poster", "chat_id": -100, "page_ids": ["page-1"]})
+
+    response = sync_client.post("/api/telegram/sound-assignments/send/poster")
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Failed to create Campaign Sounds topic"
+    assert calls == ["poster"]
