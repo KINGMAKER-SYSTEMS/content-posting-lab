@@ -559,6 +559,32 @@ async def submit_intake(
             "sync_error": str(exc),
         }
 
+    # Also persist the CF rule_id locally so Run Setup can skip remint.
+    # Update only a row the sync already created: minting a new one under
+    # _slug_alias would add a ghost page whenever the two id forms differ.
+    try:
+        target = None
+        if created_id:
+            target = next(
+                (p for p in list_all_pages() if p.get("notion_page_id") == created_id),
+                None,
+            )
+        minted_id = mint_integration_id(req.account_username)
+        if target is None:
+            target = get_page(minted_id)
+        if target:
+            from services.roster import set_page
+            patch = {
+                "email_alias": email_alias,
+                "fwd_destination": fwd_destination or email_alias,
+            }
+            if rule_id:
+                patch["email_rule_id"] = rule_id
+            set_page(target.get("integration_id") or minted_id, patch)
+    except Exception:
+        # Non-fatal — Notion has the email, sync will hydrate the rest
+        pass
+
     return {
         "ok": True,
         "notion_page_id": created_id,

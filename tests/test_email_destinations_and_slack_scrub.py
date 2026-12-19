@@ -218,8 +218,19 @@ def test_intake_for_live_handle_with_control_plane_token_proceeds(client, intake
     assert store["acct:samb-truck-04"]["email_alias"] == "ops-new@alias.example"
 
 
-def test_anonymous_intake_for_new_handle_is_unchanged(client, intake_env):
+def test_anonymous_intake_for_new_handle_is_unchanged(client, intake_env, monkeypatch):
     store, calls = intake_env
+
+    # The Notion sync mints the slugified id; the intake must update that row
+    # and never add a second one under the dotted form.
+    async def _sync():
+        store["acct:brand-new-handle"] = {
+            "integration_id": "acct:brand-new-handle",
+            "notion_page_id": "notion-new",
+        }
+        return {"added": 1, "updated": 0}
+
+    monkeypatch.setattr(pipeline, "sync_into_roster", _sync)
     resp = client.post("/api/pipeline/intake", json={"account_username": "brand.new_handle"})
     assert resp.status_code == 200, resp.text
     assert calls["mint"] == 1 and calls["create"] == 1

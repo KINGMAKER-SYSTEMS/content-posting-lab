@@ -1311,6 +1311,44 @@ def test_submit_intake_create_path_writes_configured_intake_password(monkeypatch
     assert seen["password"] == TEST_INTAKE_PASSWORD
 
 
+def test_submit_intake_updates_synced_slugified_row_without_ghost(monkeypatch, tmp_path):
+    """A dotted/underscored handle must update the Notion-synced slugified row, not mint a second one."""
+    from services.notion_pages import mint_integration_id
+    import services.roster as roster_service
+
+    monkeypatch.setattr(pipeline, "notion_configured", lambda: True)
+    monkeypatch.setattr(roster_service, "ROSTER_PATH", tmp_path / "page_roster.json")
+    page_id = "a" * 32
+    synced_id = mint_integration_id("a.b_c")
+    assert synced_id == "acct:a-b-c"
+
+    async def _create(**kwargs):
+        return {"id": page_id}
+
+    async def _sync():
+        roster_service.set_page(
+            synced_id,
+            {"name": "A B", "provider": "tiktok", "notion_page_id": page_id, "source": "notion"},
+        )
+        return {"added": 1, "updated": 0}
+
+    monkeypatch.setattr(pipeline, "create_intake_page", _create)
+    monkeypatch.setattr(pipeline, "update_intake_page", _forbid("update_intake_page"))
+    monkeypatch.setattr(pipeline, "sync_into_roster", _sync)
+    req = pipeline.IntakeRequest(
+        account_username="a.b_c",
+        email_alias="acct-x@risingtidesviral.com",
+    )
+    out = _run(pipeline.submit_intake(req))
+    assert out["ok"] is True
+    pages = roster_service.list_all_pages()
+    assert [p["integration_id"] for p in pages] == ["acct:a-b-c"]
+    page = pages[0]
+    assert page["email_alias"] == "acct-x@risingtidesviral.com"
+    assert page["fwd_destination"] == "acct-x@risingtidesviral.com"
+    assert page["notion_page_id"] == page_id
+
+
 def test_backend_has_no_intake_password_fallback():
     """No getenv/environ.get of DEFAULT_INTAKE_PASSWORD may carry a default."""
     import ast
