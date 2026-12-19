@@ -146,11 +146,18 @@ async def list_recent_project_videos(
     if not PROJECTS_DIR.exists():
         return {"count": 0, "videos": []}
 
+    sanitized_project = None
+    if project:
+        try:
+            sanitized_project = sanitize_project_name(project)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     items: list[dict] = []
     for project_dir in PROJECTS_DIR.iterdir():
         if not project_dir.is_dir() or is_reserved_volume_dir(project_dir.name):
             continue
-        if project and project_dir.name != project:
+        if sanitized_project and project_dir.name != sanitized_project:
             continue
         items.extend(_iter_project_video_items(project_dir.name, project_dir))
 
