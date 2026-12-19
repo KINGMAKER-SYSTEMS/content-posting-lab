@@ -146,24 +146,80 @@ RETIRED_MASTER_SHAS = frozenset({
     "4f287f3bdbc84810536675404541895ad89d4f98fa55441b4dba0dfafd576bcf",
     "df207359064e8f06aab8dc8bc893b1a3a99c0d8c100b611fa0f602c21ed2037c",
     "feb3c8b24a80723d346b62fc33880408474ca8f5dd52cdb04c62b0b5d77f45f7",
-})
-
-# Held masters: paused, not retired. Each one waits on the owner's decision
-# (here: whether a crop that keeps a source watermark out of frame is enough).
-# The Lab never cuts a held master, exactly like a retired one, but a held
-# master is NOT refused at manifest parse time, so lifting a hold is one step:
-# delete its line here. Kept apart from RETIRED_MASTER_SHAS on purpose.
-HELD_MASTER_SHAS = frozenset({
-    # healing-in-the-hills, YouTube Owz-bv6s6oM: "Nomadic Ambience" watermark; a crop keeps it out (owner crop decision pending).
-    # Healing's only clean master is d9f9752e..., which is not held.
+    # healing.in.the.hills and izzyfliessolo (owner ruling 12-14: footage another
+    # channel marked is avoided, never cropped to hide the mark). These five were
+    # held while that was decided. The crop leaves the mark out of their frames
+    # (four checked by eye; d7a0a245's stored file could not be fetched).
+    # YouTube Owz-bv6s6oM, channel "Nomadic Ambience":
     "53baa32e55ce5b3632d7f920b99558151cc97431c958771bc443b78914e5cc36",
     "9bae04e71f5159c1ecf340cb504df561b014a278ac386a17588ca170bfe1bb57",
     "d7a0a245d5da371217c132f403bed902ffc2dc836d0f2b062630a8c79d3102ca",
     "7511cfa8a719736ac2d3fda73495f63003c67303e1e2e80219d6258d5d8c3fa2",
-    # 8752f50f = izzyfliessolo: a cropped copy of 8dfafbc2 (retired, "Beautiful World 4K & Film Music" mark); the crop
-    # cuts the mark out of frame (owner crop decision pending).
+    # YouTube a-8XiE7W7u4, "Beautiful World 4K & Film Music": a cropped copy of 8dfafbc2 above.
     "8752f50fb137ec50ffc04fef142730599d9adc737b733aa8b1c0b6b51b7a334b",
+    # Every other master cut from a video where another channel's mark is in the
+    # picture (lead 12-14 ruling). Each one's stretch of
+    # the uncropped video was sampled and shows the mark, except where noted and
+    # for Walking Viking (ruled on the whole video):
+    # YouTube Owz-bv6s6oM, "Nomadic Ambience", bottom left:
+    # 4e1ee5cb = healing.in.the.hills, 1790-2170 s.
+    "4e1ee5cb7d34dfd473382fc51c2180b7b45a9aeab4495741ac5e79785a6ecaf0",
+    # f341e499 = healing.in.the.hills, 120-599 s.
+    "f341e4995bb7173d865eed59b3c18ac50e0c08a0f7fefe2233f5f26c6d6e55e5",
+    # 1316ec4a and d9f9752e = healing.in.the.hills, 7.5 s pool clips. Their place
+    # in the video is not known; the mark shows at all four places sampled.
+    "1316ec4a1d7bd43ee8aacbe8485eae3bb922062c6add4f5818d2dccaa2481923",
+    "d9f9752eee4c6c30095a35947ca31a1c66edcf9ef7c8a77f832943d389e34186",
+    # 882ea386 = thingsleftunsaid52, 2520-3120 s.
+    "882ea386ab19c1e1297068d1e71bfc6e9d147e63320c2ca91372b5c22a6879f0",
+    # cd6988f8 = thingsleftunsaid52, 2520-3120 s.
+    "cd6988f8dddb68faec4df2d924a8c62e06db8121430b18cf70d6a914caed2dbe",
+    # YouTube KXkkKm4AwBg, "Nomadic Ambience", bottom left:
+    # ea72b757 = lovenightwalks, 0-1519 s.
+    "ea72b757093442f6a54d08aeedc3366c78b87de2b82a5daffbcac62192c6cb48",
+    # 1486b7bd = fog.line72, 660-1260 s.
+    "1486b7bd25343340d1d42f6483bfcdf1de074a841986892fd71c28bdc9fbda51",
+    # YouTube LQuLAbG62vY, "Scenic Relaxation", bottom left:
+    # 6f8e9a57 = ellie.dayze, 660-1260 s.
+    "6f8e9a578b2d556fc04976179e009d63964e286f162f8388f2894c41b9791864",
+    # e0ffaada = ellie.dayze, 60-660 s.
+    "e0ffaadaf91481abe150ab3af0fab589476a2a3821f073b33838b610f22bca15",
+    # YouTube LyHqZnwqYqo, "AdventureEveryDay", bottom left:
+    # 067a25a7 = dashboardconfessions0, 1900-2500 s.
+    "067a25a7f096ea099e5a705f38cdde07c3fd4bb463924da314055f34f99ad0a8",
+    # 1472b2e2 = dashboardconfessions0, 1260-1870 s.
+    "1472b2e22a8797a2f9f6a8e3a71c557dcf1e10109d7faf4088e58424d100a070",
+    # 759101af = dashboardconfessions0, 612-1250 s.
+    "759101af6ea673f9a1388d231def2b65f49fc7a03a641492e3ae88c4d11e0dd4",
+    # 8785a4ea = dashboardconfessions0, 600-1260 s.
+    "8785a4ea1a33e4bd1438f5023064037be6673f5e1cbe8a1bc35b142c2b54930d",
+    # e02051a0 = dashboardconfessions0, 5789-6400 s.
+    "e02051a0164e5b7a0f5be6ed33931658f5f308ad63c97ec507e402d25d99b7e1",
+    # YouTube NR-EBbfqplM, a channel logo, bottom right:
+    # 2129ed36 = friend.tech11, 1400-2000 s.
+    "2129ed36828a401d9e73b25c548d016ead5c5c8427c9775bb66a7d335fb0a255",
+    # 69681095 = friend.tech11, 0-600 s.
+    "696810955160b6b634e80c71bc6f054c684e80118fe5d20823766bec32aba7a1",
+    # f78294dc = friend.tech11, 700-1300 s.
+    "f78294dc0cc29e9d076b0c0669ac84f96ff2369f4d1e1671fcf20501dfecac1b",
+    # YouTube Zol5q17UFHE, "BushcraftImprovisation", top right:
+    # 80ab0f4b = tinroof.lou, 60-660 s.
+    "80ab0f4b80315b44169e11b3a23eb685e0fb7be1ffad949386b96e283f9e118f",
+    # YouTube 2QOjh8-ggKY, "Walking Viking", the same video as 6eb9ef4a above:
+    # 4de042dd = lovenightwalks.
+    "4de042ddd5d0f6e3eaafc59d533238bdbd128ba36e7269bdd5871d8182851626",
+    # 7c411311 = lovenightwalks.
+    "7c41131175e4b244b6a67dec15e6f902b6b3645ea77715419491ef534bd1ba55",
+    # 9fe8f933 = lovenightwalks.
+    "9fe8f9335d685a2402e4287f862fff758d05bbf788d46853ce99058d8dcd4839",
 })
+
+# Held masters: paused, not retired. Each one waits on the owner's decision.
+# The Lab never cuts a held master, exactly like a retired one, but a held
+# master is NOT refused at manifest parse time, so lifting a hold is one step:
+# delete its line here. Kept apart from RETIRED_MASTER_SHAS on purpose.
+# Empty since 12-14: every master that waited here is retired above.
+HELD_MASTER_SHAS: frozenset[str] = frozenset()
 
 
 class SourceDnaError(ValueError):
