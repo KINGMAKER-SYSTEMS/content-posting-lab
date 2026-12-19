@@ -404,6 +404,30 @@ class GeneratePromptRequest(BaseModel):
     last_frame: str
 
 
+_MAX_FRAME_DATA_URI_CHARS = 10 * 1024 * 1024
+_FRAME_DATA_URI = re.compile(r"data:image/(png|jpeg|webp);base64,", re.IGNORECASE)
+
+
+def _validate_frame_data_uri(label: str, uri: str) -> None:
+    """Bound and type-check one frame data URI before any paid vision call."""
+    if len(uri) > _MAX_FRAME_DATA_URI_CHARS:
+        log.warning("generate-prompt: %s too large (%d chars)", label, len(uri))
+        raise HTTPException(413, f"{label} must be at most {_MAX_FRAME_DATA_URI_CHARS} characters")
+    match = _FRAME_DATA_URI.match(uri)
+    if not match:
+        log.error("generate-prompt: %s is not an allowed data URI (starts with %r)", label, uri[:60])
+        raise HTTPException(
+            400,
+            f"{label} must be a data:image/(png|jpeg|webp);base64,... URI, got: {uri[:60]}...",
+        )
+    payload = uri[match.end():]
+    try:
+        base64.b64decode(payload, validate=True)
+    except Exception:
+        log.error("generate-prompt: %s has invalid base64 (%d chars)", label, len(payload))
+        raise HTTPException(400, f"{label} must be valid base64")
+
+
 @router.post("/generate-prompt")
 async def generate_prompt(request: Request, req: GeneratePromptRequest):
     """Use GPT-4o vision to write a video generation prompt from clean frames."""
@@ -417,11 +441,9 @@ async def generate_prompt(request: Request, req: GeneratePromptRequest):
         log.warning("generate-prompt: empty frames")
         raise HTTPException(400, "Both first_frame and last_frame are required")
 
-    # Validate data URI format
+    # Validate data URI format, MIME, size and base64 before any provider work
     for label, uri in [("first_frame", req.first_frame), ("last_frame", req.last_frame)]:
-        if not uri.startswith("data:image/"):
-            log.error("generate-prompt: %s is not a data URI (starts with %r)", label, uri[:60])
-            raise HTTPException(400, f"{label} must be a data:image/... URI, got: {uri[:60]}...")
+        _validate_frame_data_uri(label, uri)
 
     try:
         client = _get_openai()
