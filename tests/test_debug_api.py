@@ -207,3 +207,39 @@ def test_debug_odd_supplied_key_is_refused_not_a_server_error(monkeypatch, suppl
     assert excinfo.value.status_code == 401
 
     routers.debug._gate_debug(" s3cret ")
+
+
+def test_health_lists_active_jobs_and_skips_malformed_rows(sync_client, monkeypatch):
+    import routers.burn as burn
+    import routers.clipper as clipper
+    import routers.video as video
+
+    monkeypatch.setattr(video, "jobs", {
+        "v-active": {"provider": "p", "project": "proj",
+                     "videos": [{"status": "done"}, {"status": "running"}]},
+        "v-done": {"videos": [{"status": "done"}, {"status": "error"}]},
+        "v-bad-row": {"videos": [{"provider": "no-status-key"}]},
+        "v-bad-type": {"videos": [None]},
+    })
+    monkeypatch.setattr(clipper, "_batch_jobs", {
+        "c-active": {"status": "running", "clip": "a.mp4", "total": 3},
+        "c-done": {"status": "done", "clip": "b.mp4", "total": 1},
+        "c-bad": "not-a-dict",
+    })
+    monkeypatch.setattr(burn, "_burn_jobs", {
+        "b-active": {0: {"status": "done"}, 1: {"status": "burning"}},
+        "b-done": {0: {"status": "done"}},
+        "b-bad": "not-a-dict",
+        "b-bad-item": {0: "oops"},
+    })
+
+    r = sync_client.get("/api/debug/health")
+    assert r.status_code == 200
+    active = r.json()["active_jobs"]
+    assert set(active["video"]) == {"v-active"}
+    assert active["video"]["v-active"] == {
+        "provider": "p", "project": "proj", "status": ["done", "running"]}
+    assert set(active["clipper"]) == {"c-active"}
+    assert active["clipper"]["c-active"] == {
+        "status": "running", "clip": "a.mp4", "total": 3}
+    assert active["burn"] == {"b-active": {"total": 2, "done": 1}}
