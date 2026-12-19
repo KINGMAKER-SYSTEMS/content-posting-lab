@@ -31,6 +31,7 @@ from services.slack import post_pipeline_handoff, is_configured as slack_configu
 from services.email_send import destination_for_pipeline
 from services.email_routing import (
     create_rule as cf_create_rule,
+    delete_rule as cf_delete_rule,
     get_config as cf_get_config,
     list_rules as cf_list_rules,
 )
@@ -468,6 +469,17 @@ async def submit_intake(
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Email mint failed: {exc}")
 
+    # A CF rule minted by this request is anchored to a Notion row below. If
+    # that Notion write fails the rule would be orphaned in Cloudflare (and
+    # every retry would mint another), so remove it before failing.
+    async def _discard_minted_rule() -> None:
+        if not rule_id:
+            return
+        try:
+            await cf_delete_rule(rule_id)
+        except Exception as exc:
+            logger.warning("Orphan CF rule cleanup failed: %s", type(exc).__name__)
+
     try:
         if notion_page_id:
             # Patch the placeholder row from step 1 with the real handle + details.
@@ -505,12 +517,33 @@ async def submit_intake(
             )
             created_id = created.get("id", "")
     except httpx.HTTPStatusError as exc:
+        await _discard_minted_rule()
         raise HTTPException(
             status_code=exc.response.status_code,
             detail=f"Notion API error: {exc.response.text[:500]}",
         )
     except Exception as exc:
+        await _discard_minted_rule()
         raise HTTPException(status_code=500, detail=f"Intake submit failed: {exc}")
+
+    # Persist the CF rule_id locally so Run Setup can skip a remint. Done
+    # BEFORE the sync (and regardless of its outcome): the Notion sync keys
+    # rows on mint_integration_id(handle), so writing there keeps the rule on
+    # the row Run Setup reads, and the sync merges app-only CF fields into an
+    # existing row instead of dropping them.
+    rule_fields: dict[str, Any] = {
+        "email_alias": email_alias,
+        "fwd_destination": fwd_destination or email_alias,
+    }
+    if rule_id:
+        rule_fields["email_rule_id"] = rule_id
+    iid_slug = mint_integration_id(req.account_username)
+    try:
+        from services.roster import set_page
+        set_page(iid_slug, rule_fields)
+    except Exception:
+        # Non-fatal — Notion has the email, sync will hydrate the rest
+        pass
 
     # Sync immediately so the new row appears in Pipeline lane 1.
     # The roster sync also picks up the email_alias / fwd_destination.
@@ -525,19 +558,6 @@ async def submit_intake(
             "synced": False,
             "sync_error": str(exc),
         }
-
-    # Also persist the CF rule_id locally so Run Setup can skip remint
-    iid_slug = f"acct:{_slug_alias(req.account_username)}"
-    try:
-        from services.roster import set_page
-        set_page(iid_slug, {
-            "email_alias": email_alias,
-            "email_rule_id": rule_id,
-            "fwd_destination": fwd_destination or email_alias,
-        })
-    except Exception:
-        # Non-fatal — Notion has the email, sync will hydrate the rest
-        pass
 
     return {
         "ok": True,

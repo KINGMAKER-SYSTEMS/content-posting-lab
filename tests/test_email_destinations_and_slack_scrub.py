@@ -223,8 +223,11 @@ def test_anonymous_intake_for_new_handle_is_unchanged(client, intake_env):
     resp = client.post("/api/pipeline/intake", json={"account_username": "brand.new_handle"})
     assert resp.status_code == 200, resp.text
     assert calls["mint"] == 1 and calls["create"] == 1
-    assert store["acct:brand.new_handle"]["email_alias"] == "acct-new@alias.example"
-    assert store["acct:brand.new_handle"]["email_rule_id"] == "rule_new"
+    # The rule is stored on the row the Notion sync keys on (mint_integration_id
+    # slugs "." and "_" to "-"), not on a divergent acct:<raw-handle> orphan.
+    assert "acct:brand.new_handle" not in store
+    assert store["acct:brand-new-handle"]["email_alias"] == "acct-new@alias.example"
+    assert store["acct:brand-new-handle"]["email_rule_id"] == "rule_new"
 
 
 # ── #14: 409s are not alias-existence oracles ────────────────────────────────
