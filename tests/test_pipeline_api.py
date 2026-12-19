@@ -13,10 +13,11 @@ destinations.
 """
 
 import asyncio
+import threading
 
 import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 
 from routers import pipeline
 
@@ -1091,6 +1092,120 @@ def test_health_reports_counts_and_topic(monkeypatch):
     assert "telegram_topic_present" not in h
     assert h["has_email_alias"] is True
     assert h["cookie_status"] == "valid"
+
+
+def _make_concurrent_pipeline_app() -> FastAPI:
+    app = FastAPI()
+    app.include_router(pipeline.router, prefix="/api/pipeline")
+
+    @app.get("/api/health")
+    async def _health():
+        return {"ok": True}
+
+    return app
+
+
+def test_workspace_r2_list_runs_in_worker_thread_without_blocking_loop(monkeypatch):
+    """Slow synchronous R2 listing in get_workspace must run off the event loop
+    so concurrent requests (such as /api/health) are serviced while R2 blocks."""
+    page = {"name": "P", "r2_prefix": "accounts/acct-x/", "r2_bucket": "b"}
+    monkeypatch.setattr(pipeline, "get_page", lambda iid: dict(page))
+    monkeypatch.setattr(pipeline.r2, "is_configured", lambda: True)
+    monkeypatch.setattr(pipeline, "resolve_poster_for_page", lambda p: None)
+    monkeypatch.setattr(pipeline, "get_cookie_status", lambda name: "valid")
+
+    entered = threading.Event()
+    release = threading.Event()
+    helper_thread: threading.Thread | None = None
+    unblocked_by_probe = False
+    seen_args: tuple[str, int] | None = None
+
+    def _blocking_list(iid, max_keys=500):
+        nonlocal helper_thread, unblocked_by_probe, seen_args
+        helper_thread = threading.current_thread()
+        seen_args = (iid, max_keys)
+        entered.set()
+        unblocked_by_probe = release.wait(timeout=2.0)
+        return [{"key": "accounts/acct-x/clip.mp4"}]
+
+    monkeypatch.setattr(pipeline.r2, "list_account_objects", _blocking_list)
+
+    async def _scenario():
+        loop_thread = threading.current_thread()
+        app = _make_concurrent_pipeline_app()
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            ws_task = asyncio.create_task(client.get("/api/pipeline/acct:x/workspace"))
+            deadline = asyncio.get_running_loop().time() + 2.0
+            while not entered.is_set():
+                assert asyncio.get_running_loop().time() < deadline
+                await asyncio.sleep(0.005)
+
+            health_resp = await client.get("/api/health")
+            release.set()
+            ws_resp = await ws_task
+        return loop_thread, health_resp, ws_resp
+
+    loop_thread, health_resp, ws_resp = _run(_scenario())
+    assert unblocked_by_probe is True
+    assert helper_thread is not None
+    assert helper_thread is not loop_thread
+    assert seen_args == ("acct:x", 500)
+    assert health_resp.status_code == 200
+    assert health_resp.json() == {"ok": True}
+    assert ws_resp.status_code == 200
+    assert ws_resp.json()["r2"]["object_count"] == 1
+
+
+def test_page_health_r2_count_runs_in_worker_thread_without_blocking_loop(monkeypatch):
+    """Slow synchronous R2 counting in page_health must run off the event loop
+    so concurrent requests (such as /api/health) are serviced while R2 blocks."""
+    page = {"name": "P", "r2_prefix": "accounts/acct-x/"}
+    monkeypatch.setattr(pipeline, "get_page", lambda iid: dict(page))
+    monkeypatch.setattr(pipeline.r2, "is_configured", lambda: True)
+    monkeypatch.setattr(pipeline, "get_cookie_status", lambda name: "valid")
+
+    entered = threading.Event()
+    release = threading.Event()
+    helper_thread: threading.Thread | None = None
+    unblocked_by_probe = False
+    seen_iid: str | None = None
+
+    def _blocking_count(iid):
+        nonlocal helper_thread, unblocked_by_probe, seen_iid
+        helper_thread = threading.current_thread()
+        seen_iid = iid
+        entered.set()
+        unblocked_by_probe = release.wait(timeout=2.0)
+        return 42
+
+    monkeypatch.setattr(pipeline.r2, "count_account_objects", _blocking_count)
+
+    async def _scenario():
+        loop_thread = threading.current_thread()
+        app = _make_concurrent_pipeline_app()
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            page_task = asyncio.create_task(client.get("/api/pipeline/acct:x/health"))
+            deadline = asyncio.get_running_loop().time() + 2.0
+            while not entered.is_set():
+                assert asyncio.get_running_loop().time() < deadline
+                await asyncio.sleep(0.005)
+
+            health_resp = await client.get("/api/health")
+            release.set()
+            page_resp = await page_task
+        return loop_thread, health_resp, page_resp
+
+    loop_thread, health_resp, page_resp = _run(_scenario())
+    assert unblocked_by_probe is True
+    assert helper_thread is not None
+    assert helper_thread is not loop_thread
+    assert seen_iid == "acct:x"
+    assert health_resp.status_code == 200
+    assert health_resp.json() == {"ok": True}
+    assert page_resp.status_code == 200
+    assert page_resp.json()["r2_count"] == 42
 
 
 # ── intake password: server-owned, fail closed ───────────────────────────────
