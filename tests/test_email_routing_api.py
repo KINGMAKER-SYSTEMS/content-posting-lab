@@ -259,6 +259,9 @@ def test_delete_rule_unlinks_roster_page(sync_client, monkeypatch, configured):
         return True
 
     monkeypatch.setattr(r, "delete_rule", _del)
+    monkeypatch.setattr(
+        r, "list_rules", _async([{"id": "rule_99", "matchers": [{"value": "x@y"}]}])
+    )
 
     cleared = {}
     monkeypatch.setattr(r, "get_page", lambda iid: {"integration_id": iid, "email_alias": "x@y"})
@@ -293,6 +296,60 @@ def test_delete_rule_rejects_mismatched_rule_for_page(sync_client, monkeypatch, 
     resp = sync_client.delete("/api/email/rules/rule_WRONG?integration_id=i1")
     assert resp.status_code == 409
     assert "does not belong" in resp.json()["detail"]
+
+
+def test_delete_rule_rejects_mismatched_rule_with_empty_recorded_rule_id(sync_client, monkeypatch, configured):
+    """A page with an empty email_rule_id (the normal step-1 mint / Notion row)
+    must not let DELETE wipe another page's CF rule. The live rule's matcher
+    must name this page's alias."""
+    def _boom_delete(*a, **k):
+        raise AssertionError("must not delete a rule that does not belong to the page")
+
+    monkeypatch.setattr(r, "delete_rule", _boom_delete)
+    monkeypatch.setattr(
+        r, "list_rules",
+        _async([
+            {"id": "rule_B", "matchers": [{"value": "page-b@rt.example"}]},
+        ]),
+    )
+    monkeypatch.setattr(
+        r, "get_page",
+        lambda iid: {"integration_id": iid, "email_alias": "page-a@rt.example", "email_rule_id": ""},
+    )
+
+    def _boom_set(*a, **k):
+        raise AssertionError("roster must not be modified on a mismatch")
+
+    monkeypatch.setattr(r, "set_page", _boom_set)
+
+    resp = sync_client.delete("/api/email/rules/rule_B?integration_id=iA")
+    assert resp.status_code == 409
+    assert "does not belong" in resp.json()["detail"]
+
+
+def test_delete_rule_allows_empty_recorded_rule_id_when_alias_matches(sync_client, monkeypatch, configured):
+    deleted = {"id": None}
+
+    async def _del(rule_id):
+        deleted["id"] = rule_id
+        return True
+
+    monkeypatch.setattr(r, "delete_rule", _del)
+    monkeypatch.setattr(
+        r, "list_rules",
+        _async([{"id": "rule_A", "matchers": [{"value": "Page-A@rt.example"}]}]),
+    )
+    cleared = {}
+    monkeypatch.setattr(
+        r, "get_page",
+        lambda iid: {"integration_id": iid, "email_alias": "page-a@rt.example", "email_rule_id": ""},
+    )
+    monkeypatch.setattr(r, "set_page", lambda iid, fields: cleared.update(fields))
+
+    resp = sync_client.delete("/api/email/rules/rule_A?integration_id=iA")
+    assert resp.status_code == 200
+    assert deleted["id"] == "rule_A"
+    assert cleared == {"email_alias": None, "email_rule_id": None, "fwd_destination": None}
 
 
 def test_delete_rule_allows_matching_rule_for_page(sync_client, monkeypatch, configured):
