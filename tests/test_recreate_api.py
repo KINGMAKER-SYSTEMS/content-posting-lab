@@ -1,3 +1,8 @@
+import asyncio
+import os
+import pathlib
+import threading
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from app import app
@@ -349,3 +354,89 @@ async def test_recreate_valid_uuid_job_still_lists_and_deletes(monkeypatch, tmp_
     assert listing.json()["jobs"][0]["job_id"] == job_id
     assert deletion.status_code == 200
     assert not job.exists()
+
+
+# ── /jobs bounded, newest-first, off-loop scan ─────────────────────────
+
+
+def _touch_job(root, name: str, when: float) -> None:
+    """Create one visible incomplete job with a fixed directory mtime."""
+    job = root / name
+    job.mkdir()
+    (job / "first_frame_original.jpg").write_bytes(b"orig")
+    os.utime(job, (when, when))
+
+
+@pytest.mark.anyio
+async def test_list_recreate_jobs_limit_returns_newest_first(monkeypatch, tmp_path):
+    """With more visible jobs than ``limit``, the newest ``limit`` by directory
+    mtime are returned, oldest first dropped."""
+    root = tmp_path / "project" / "recreate"
+    root.mkdir(parents=True)
+    monkeypatch.setattr(recreate_router, "get_project_recreate_dir", lambda _: root)
+    for index in range(6):
+        _touch_job(root, f"job-{index}", when=1_000_000.0 + index)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        r = await client.get("/api/recreate/jobs?project=fixture&limit=4")
+    assert r.status_code == 200
+    returned = [job["job_id"] for job in r.json()["jobs"]]
+    assert returned == ["job-5", "job-4", "job-3", "job-2"], (
+        "limit keeps exactly the newest jobs, newest first"
+    )
+
+
+@pytest.mark.anyio
+async def test_list_recreate_jobs_rejects_bad_limit():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        r = await client.get("/api/recreate/jobs?project=fixture&limit=0")
+        assert r.status_code == 422
+        r = await client.get("/api/recreate/jobs?project=fixture&limit=201")
+        assert r.status_code == 422
+
+
+@pytest.mark.anyio
+async def test_list_recreate_jobs_scan_runs_off_event_loop(monkeypatch, tmp_path):
+    """The file-bound scan runs in a worker thread: the thread that runs the
+    scan and the frame reads must differ from the event loop's thread (the
+    thread this test coroutine itself is running on)."""
+    loop_thread = threading.get_ident()
+    seen_threads: list[int] = []
+
+    real_to_thread = asyncio.to_thread
+
+    async def recording_to_thread(func, *args, **kwargs):
+        marker_thread: list[int] = []
+
+        def instrumented(*a, **kw):
+            # Runs inside the worker thread asyncio.to_thread chose.
+            marker_thread.append(threading.get_ident())
+            return func(*a, **kw)
+
+        result = await real_to_thread(instrumented, *args, **kwargs)
+        if func is recreate_router._scan_recreate_jobs:
+            seen_threads.extend(marker_thread)
+        return result
+
+    def recording_read_bytes(self):
+        seen_threads.append(threading.get_ident())
+        return b"orig"
+
+    monkeypatch.setattr(asyncio, "to_thread", recording_to_thread)
+    monkeypatch.setattr(pathlib.Path, "read_bytes", recording_read_bytes)
+
+    root = tmp_path / "project" / "recreate"
+    root.mkdir(parents=True)
+    (root / "job-0").mkdir()
+    (root / "job-0" / "first_frame_original.jpg").write_bytes(b"orig")
+    monkeypatch.setattr(recreate_router, "get_project_recreate_dir", lambda _: root)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        r = await client.get("/api/recreate/jobs?project=fixture")
+    assert r.status_code == 200
+    assert r.json()["jobs"][0]["job_id"] == "job-0"
+    assert seen_threads, "scan or frame read never ran"
+    assert all(tid != loop_thread for tid in seen_threads), (
+        "file-bound work happened on the event loop thread"
+    )
