@@ -129,34 +129,88 @@ def test_remedy_is_idempotent_and_reports_no_revivals_when_threads_alive(client,
     assert calls == ["floor"]                      # still runs the forced pass
 
 
-def test_remedy_refuses_without_the_machine_token(client):
+def _fail_if_reached(monkeypatch):
+    """Make any side effect of the route fail loudly.
+
+    A refused call must not revive threads, probe thread liveness or run the
+    forced deletion pass, so a wrongly authorized request fails the test at the
+    side effect instead of passing on a lucky status code.
+    """
+    def _boom(name):
+        def _fail(*args, **kwargs):
+            pytest.fail(f"{name} ran for a request that should have been refused")
+        return _fail
+
+    for name in (
+        "start_compaction_scheduler",
+        "_dead_retention_threads",
+        "run_generated_media_retention_once",
+    ):
+        monkeypatch.setattr(cp, name, _boom(name))
+
+
+_REMEDY_URL = "/api/control-plane/v1/media-retention/remedy"
+_LANE_DETAIL = "X-RT-Lane must be content-bucket-control-plane"
+
+
+def test_remedy_refuses_without_the_machine_token(client, monkeypatch):
+    _fail_if_reached(monkeypatch)
     response = client.post(
-        "/api/control-plane/v1/media-retention/remedy",
+        _REMEDY_URL,
         headers={"X-RT-Lane": "content-bucket-control-plane"},
     )
     assert response.status_code == 401
 
 
-def test_remedy_refuses_a_wrong_token(client):
+@pytest.mark.parametrize(
+    "authorization",
+    ["Bearer wrong", "Bearer ", "Basic " + TOKEN, TOKEN, ""],
+)
+def test_remedy_refuses_an_incorrect_token(client, monkeypatch, authorization):
+    _fail_if_reached(monkeypatch)
     response = client.post(
-        "/api/control-plane/v1/media-retention/remedy",
+        _REMEDY_URL,
         headers={
-            "Authorization": "Bearer wrong",
+            "Authorization": authorization,
             "X-RT-Lane": "content-bucket-control-plane",
         },
     )
     assert response.status_code == 401
 
 
-def test_remedy_refuses_a_non_control_plane_lane(client):
+def test_remedy_refuses_a_non_control_plane_lane(client, monkeypatch):
+    _fail_if_reached(monkeypatch)
     response = client.post(
-        "/api/control-plane/v1/media-retention/remedy",
+        _REMEDY_URL,
         headers={
             "Authorization": f"Bearer {TOKEN}",
             "X-RT-Lane": "some-other-lane",
         },
     )
     assert response.status_code == 400
+    assert response.json()["detail"] == _LANE_DETAIL
+
+
+def test_remedy_refuses_a_missing_lane_header(client, monkeypatch):
+    _fail_if_reached(monkeypatch)
+    response = client.post(
+        _REMEDY_URL,
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"] == _LANE_DETAIL
+
+
+def test_remedy_checks_the_token_before_the_lane(client, monkeypatch):
+    # A bad token on the wrong lane answers 401, never 400: the lane error
+    # must not be reachable by an unauthenticated caller.
+    _fail_if_reached(monkeypatch)
+    response = client.post(
+        _REMEDY_URL,
+        headers={"Authorization": "Bearer wrong", "X-RT-Lane": "some-other-lane"},
+    )
+    assert response.status_code == 401
+    assert _LANE_DETAIL not in response.text
 
 
 _SCHEDULER_NAMES = ("content-lab-job-compaction", "content-lab-media-retention")
@@ -233,6 +287,7 @@ def test_start_does_not_clear_stop_while_an_exiting_thread_is_alive(monkeypatch)
 
 
 def test_remedy_fails_closed_when_no_token_is_configured(monkeypatch, tmp_path):
+    _fail_if_reached(monkeypatch)
     monkeypatch.delenv("CONTROL_PLANE_TOKEN", raising=False)
     app = FastAPI()
     app.include_router(cp.router, prefix="/api/control-plane")
