@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import shutil
 import threading
 import time
@@ -23,6 +22,7 @@ from services import (
     archived_media_retention,
     generated_media_retention,
     job_store_compaction as compaction,
+    json_store,
 )
 from services.control_plane_job_media import _generation_root
 from services.control_plane_job_store import (
@@ -50,30 +50,21 @@ log = logging.getLogger("control_plane")
 
 _COMPACTION_THREAD: threading.Thread | None = None
 _COMPACTION_STOP = threading.Event()
+# One lock for the alive check, the stop clear, and both thread starts.
+# stop_compaction_scheduler takes it too, so a stop cannot land between the
+# check and the clear.
+_SCHEDULER_LOCK = threading.Lock()
 _COMPACTION_INTERVAL_SECONDS = 6 * 60 * 60  # re-check at least every 6 h
-_COMPACTION_TMP_RE = re.compile(r"\.(\d+)\.\d+\.tmp$")
 
 
 def _sweep_stale_compaction_tmps(path: Path) -> int:
-    """Reap *.tmp sidecars older than 1 h that aren't the live writer's own."""
-    now = time.time()
-    try:
-        siblings = list(path.parent.glob(f"{path.name}.*.tmp"))
-    except OSError:
-        return 0
-    removed = 0
-    for tmp in siblings:
-        m = _COMPACTION_TMP_RE.search(tmp.name)
-        if not m or int(m.group(1)) == os.getpid():
-            continue
-        try:
-            if now - tmp.stat().st_mtime < 3600:
-                continue
-            tmp.unlink()
-            removed += 1
-        except OSError:
-            pass
-    return removed
+    """Reap *.tmp sidecars whose writer is gone (see services.json_store).
+
+    Never unlinks a live other process's sidecar, and reaps this process's own
+    sidecar only when its thread is dead and the file is old, so a PID 1
+    restart reaps the previous container's ``jobs.json.1.<tid>.tmp`` leftovers.
+    """
+    return json_store.sweep_orphan_tmps(path, own_dead_tid_min_age_seconds=3600.0)
 
 
 def run_compaction_once(
@@ -223,7 +214,12 @@ def maybe_compact_jobs(now: datetime | None = None, *, force: bool = False) -> d
                     compaction.read_archive_index(_load_jobs()), fingerprint,
                 )
             except compaction.ArchiveIndexUnreadable:
-                wanted = False
+                # An unreadable index (null included) is never a quiet store:
+                # the store stays 503 for job creation, so it must keep
+                # alerting on every tick, small or not. run_compaction_once
+                # raises and logs ALERT-LABJOBSTORE index_unreadable; nothing
+                # is cached, so the next tick asks again.
+                return run_compaction_once(path, now, batch_size=0)
             if not wanted:
                 _REBUILD_QUIET = quiet_key
         if wanted:
@@ -351,24 +347,31 @@ def _media_retention_loop() -> None:
 
 def start_compaction_scheduler() -> None:
     global _COMPACTION_THREAD, _MEDIA_RETENTION_THREAD
-    alive = [thread is not None and thread.is_alive() for thread in (_COMPACTION_THREAD, _MEDIA_RETENTION_THREAD)]
-    if all(alive):
-        return
-    _COMPACTION_STOP.clear()
-    if _COMPACTION_THREAD is None or not _COMPACTION_THREAD.is_alive():
-        _COMPACTION_THREAD = threading.Thread(
-            target=_compaction_loop, name="content-lab-job-compaction", daemon=True,
-        )
-        _COMPACTION_THREAD.start()
-    if _MEDIA_RETENTION_THREAD is None or not _MEDIA_RETENTION_THREAD.is_alive():
-        _MEDIA_RETENTION_THREAD = threading.Thread(
-            target=_media_retention_loop, name="content-lab-media-retention", daemon=True,
-        )
-        _MEDIA_RETENTION_THREAD.start()
+    with _SCHEDULER_LOCK:
+        compaction_alive = _COMPACTION_THREAD is not None and _COMPACTION_THREAD.is_alive()
+        retention_alive = _MEDIA_RETENTION_THREAD is not None and _MEDIA_RETENTION_THREAD.is_alive()
+        # A thread that was asked to exit is still in its tick. Clearing the
+        # event now would let it keep running beside any thread started here.
+        if _COMPACTION_STOP.is_set() and (compaction_alive or retention_alive):
+            return
+        if compaction_alive and retention_alive:
+            return
+        _COMPACTION_STOP.clear()
+        if not compaction_alive:
+            _COMPACTION_THREAD = threading.Thread(
+                target=_compaction_loop, name="content-lab-job-compaction", daemon=True,
+            )
+            _COMPACTION_THREAD.start()
+        if not retention_alive:
+            _MEDIA_RETENTION_THREAD = threading.Thread(
+                target=_media_retention_loop, name="content-lab-media-retention", daemon=True,
+            )
+            _MEDIA_RETENTION_THREAD.start()
 
 
 def stop_compaction_scheduler() -> None:
-    _COMPACTION_STOP.set()
+    with _SCHEDULER_LOCK:
+        _COMPACTION_STOP.set()
 
 
 def _dead_retention_threads() -> list[str]:
