@@ -460,3 +460,54 @@ def test_machine_refresh_rejects_non_ascii_and_bare_credentials(client, monkeypa
         "X-RT-Lane": lane.decode(),
         "Authorization": f"Bearer {ROSTER_TOKEN}",
     }).status_code == 503
+
+
+_REFRESH_URL = "/api/control-plane/v1/roster/refresh"
+_REFRESH_HEADERS = {
+    "X-RT-Lane": "content-bucket-control-plane",
+    "Authorization": f"Bearer {ROSTER_TOKEN}",
+}
+
+
+def test_machine_refresh_unconfigured_notion_is_503_with_its_detail(client, monkeypatch):
+    import services.notion_pages as notion_pages
+
+    _seed(**{"acct:a": {"name": "a.page", "source": "notion"}})
+    before = roster.ROSTER_PATH.read_bytes()
+    called = []
+
+    async def refresh():
+        called.append(True)
+        return {"added": 0, "updated": 0, "total_in_notion": 0, "errors": []}
+
+    monkeypatch.setattr(notion_pages, "is_configured", lambda: False)
+    monkeypatch.setattr(notion_pages, "sync_into_roster", refresh)
+
+    response = client.post(_REFRESH_URL, headers=_REFRESH_HEADERS)
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Notion roster is not configured"}
+    assert called == []
+    assert roster.ROSTER_PATH.read_bytes() == before
+
+
+def test_machine_refresh_upstream_failure_is_502_not_a_zeroed_200(client, monkeypatch):
+    import services.notion_pages as notion_pages
+
+    _seed(**{"acct:a": {"name": "a.page", "source": "notion"}})
+    before = roster.ROSTER_PATH.read_bytes()
+    secret = "secret_notion_token_must_not_cross"
+
+    async def refresh():
+        raise RuntimeError(f"Notion exploded: Bearer {secret}")
+
+    monkeypatch.setattr(notion_pages, "is_configured", lambda: True)
+    monkeypatch.setattr(notion_pages, "sync_into_roster", refresh)
+
+    response = client.post(_REFRESH_URL, headers=_REFRESH_HEADERS)
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Notion roster refresh failed"}
+    assert secret not in response.text
+    assert "added" not in response.json()
+    assert roster.ROSTER_PATH.read_bytes() == before
