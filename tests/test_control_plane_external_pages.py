@@ -9,6 +9,7 @@ capability read goes through. Notion is never hit: sync gets a stub fetch.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 
 from fastapi import FastAPI
@@ -17,7 +18,9 @@ import pytest
 
 import routers.control_plane as cp
 import routers.control_plane_external_pages as external
+import routers.control_plane_recipes as recipes
 import services.notion_pages as notion_pages
+import services.control_plane_slideshows as slideshows
 import services.roster as roster
 from services import json_store
 from services.control_plane_source_imports import SOURCE_IMPORT_SCHEMA
@@ -292,6 +295,57 @@ def test_register_refuses_legacy_rows_and_handles_another_external_page_holds(la
     assert response.json()["detail"] == "handle is held by another roster page"
 
 
+def test_register_refuses_a_syzygy_subject_another_roster_page_derives(lab, monkeypatch):
+    client, _ = lab
+    # Differs from HANDLE only in punctuation, so the handle check passes but
+    # the ordinary slugger turns both into `night-walks-artist`.
+    notion_row = {**NOTION_ROW, "name": "Night.Walks-Artist"}
+    _seed(notion_row)
+    before = _roster_bytes()
+    subject = slideshows._subject(HANDLE)
+    assert subject == slideshows._subject(notion_row["name"]) == "night-walks-artist"
+
+    # Real derivation: the external subject is `external--<sha256(pageId)>`,
+    # which no ordinary handle can produce, so this registration is not a clash.
+    assert slideshows.library_subject(PAGE_ID, HANDLE, "northstar").startswith("external--")
+
+    # A regression that derived the external subject from its handle would
+    # put both pages on one picture pool; the route must refuse it by name.
+    monkeypatch.setattr(external, "library_subject", lambda page_id, handle, source: slideshows._subject(handle))
+    refused = _register(client)
+    assert refused.status_code == 409
+    detail = refused.json()["detail"]
+    assert subject in detail and NOTION_ID in detail
+    assert detail == f"Syzygy library subject {subject} is already derived by roster page {NOTION_ID}"
+    assert _roster_bytes() == before
+
+
+def test_library_subject_holder_names_the_page_deriving_a_subject():
+    candidates = [
+        ("acct:other", "other.page", "notion"),
+        ("acct:holder", "Night.Walks-Artist", "notion"),
+    ]
+    assert slideshows.library_subject_holder("night-walks-artist", candidates) == "acct:holder"
+    assert slideshows.library_subject_holder("unrelated-subject", candidates) is None
+    assert slideshows.library_subject_holder(None, candidates) is None
+    # An external page derives from its exact id, never from its handle.
+    external_row = [("ns-tt-0000aaaa-zzzz9999", "night.walks.artist", "northstar")]
+    assert slideshows.library_subject_holder("night-walks-artist", external_row) is None
+    own = slideshows.library_subject("ns-tt-0000aaaa-zzzz9999", "x", "northstar")
+    assert slideshows.library_subject_holder(own, external_row) == "ns-tt-0000aaaa-zzzz9999"
+
+
+def test_register_succeeds_when_no_roster_page_derives_the_subject(lab):
+    client, _ = lab
+    # Same punctuation-distinct handle as the collision case, real derivation.
+    _seed({**NOTION_ROW, "name": "Night.Walks-Artist"})
+    response = _register(client)
+    assert response.status_code == 200
+    assert response.json()["status"] == "created"
+    assert roster.get_page(PAGE_ID)["source"] == "northstar"
+    assert roster.get_page(NOTION_ID)["name"] == "Night.Walks-Artist"
+
+
 # ── Source imports, clip jobs and capabilities resolve the registered page ──
 
 
@@ -347,6 +401,83 @@ def test_capabilities_resolve_the_registered_page_intent(lab):
         headers={"Authorization": f"Bearer {TOKEN}", "X-RT-Page-Id": PAGE_ID},
     )
     assert response.status_code == 200
+
+
+def _publication_body(intent, revision, *, recipe_version):
+    spec = json.dumps(
+        {
+            "schema": "dossier.recipe-spec.v2",
+            "masterPages": intent,
+            "masterPagesHash": revision,
+            "renderTreatment": {
+                "stylePreset": None,
+                "filters": {},
+                "captionStyle": {},
+                "clipSpeed": 1.0,
+            },
+            "demand": {"formatMix": {"truck-scenic": 1}},
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return {
+        "schema": recipes.REQUEST_SCHEMA,
+        "pageId": intent["pageId"],
+        "lane": recipes.LANE,
+        "recipeId": "trucks",
+        "engine": intent["contentEngine"],
+        "recipeVersion": recipe_version,
+        "dossierRevision": "rev-1",
+        "recipeSpecHash": "sha256:" + hashlib.sha256(spec.encode("utf-8")).hexdigest(),
+        "recipeSpecCanonical": spec,
+    }
+
+
+def test_ambiguous_publication_identities_fail_closed_for_capabilities(lab, monkeypatch, tmp_path):
+    """Two publications for one migrated page id that resolve to two intents.
+
+    The capability route must advertise nothing rather than guess which of
+    the two current intents this operational id means.
+    """
+    client, _ = lab
+    monkeypatch.setenv("CONTENT_LAB_RECIPE_ROOT", str(tmp_path / "dossier-recipes"))
+    recipes._recipe_cache.clear()
+    identities = (
+        ("pilot.page.one", "11110000aaaabbbbccccddddeeeeffff"),
+        ("pilot.page.two", "22220000aaaabbbbccccddddeeeeffff"),
+    )
+    _seed(*(_notion_row(name, notion_id) for name, notion_id in identities))
+    # No roster row owns this operational id directly; only the asserted
+    # Notion identities reach the roster.
+    assert cp._current_master_pages_intent(PAGE_ID) is None
+
+    resolved = []
+    for name, notion_id in identities:
+        current = cp._current_master_pages_intent(
+            PAGE_ID, {"notionPageId": notion_id, "handle": name},
+        )
+        assert current is not None
+        resolved.append(current)
+    assert len({revision for _, revision in resolved}) == 2
+
+    for index, (intent, revision) in enumerate(resolved):
+        recipes.register_recipe(
+            _publication_body(
+                intent, revision, recipe_version=f"dossier-ambiguous-000{index}",
+            ),
+            lane=recipes.LANE,
+            page_id=PAGE_ID,
+            idempotency_key=f"dossier:ambiguous:{index}",
+        )
+    assert len(recipes.list_registered_recipes(PAGE_ID)) == 2
+
+    assert cp._current_intent_for_capabilities(PAGE_ID) is None
+    response = client.get(
+        "/api/control-plane/v1/capabilities",
+        headers={"Authorization": f"Bearer {TOKEN}", "X-RT-Page-Id": PAGE_ID},
+    )
+    assert response.status_code == 200
+    assert response.json()["capabilities"] == []
 
 
 # ── Notion sync and the fleet projection leave the page alone ───────────────
