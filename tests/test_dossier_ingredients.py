@@ -2,6 +2,7 @@
 
 import copy
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -690,9 +691,41 @@ def test_newest_ready_shipstream_import_binds_over_legacy_source_dna(monkeypatch
     assert "master-source-video:selection_required" not in dirtbike["blockers"]
 
 
-def test_an_imported_master_never_replaces_a_pooled_library_primary(monkeypatch, tmp_path):
-    """A registered library holding a backup master is a reviewed page pool:
-    a vault import is listed beside it but never bound over its primary."""
+POOL = "pov-dirt-bike-fixture-v1"
+
+
+HOUR = 3600
+FUTURE = 10**10  # year 2286
+
+
+@pytest.mark.parametrize(("published", "written", "follows_shipstream", "warns"), [
+    pytest.param([], [], False, False, id="never-published"),
+    pytest.param([POOL], [HOUR], False, False, id="publishes-its-pool"),
+    pytest.param(["shipstream-older", POOL], [HOUR, 2 * HOUR], False, False, id="came-back-to-its-pool"),
+    pytest.param([POOL, None], [HOUR, 2 * HOUR], False, False, id="newest-names-no-library"),
+    # The page left its pool. The vault has since moved on to a newer import,
+    # which must still bind, or the Worker could never switch the page to it.
+    pytest.param([POOL, "shipstream-older"], [HOUR, 2 * HOUR], True, False, id="left-its-pool"),
+    # A relock a minute after the switch names the same library: no order needed.
+    pytest.param([POOL, "shipstream-older", "shipstream-older"], [HOUR, 2 * HOUR, 2 * HOUR + 60], True, False,
+                 id="left-its-pool-then-relocked"),
+    # File times that give no order (a copy or a restore loses them): the page
+    # would have left its pool, but nothing changes and a warning is logged.
+    pytest.param([POOL, "shipstream-older"], [HOUR, HOUR], False, True, id="times-equal"),
+    pytest.param([POOL, "shipstream-older", "shipstream-older"], [HOUR, 2 * HOUR, 2 * HOUR], False, True,
+                 id="newest-times-equal"),
+    pytest.param([POOL, "shipstream-older"], [HOUR, HOUR + 60], False, True, id="times-bunched-by-a-copy"),
+    pytest.param([POOL, "shipstream-older"], [0, HOUR], False, True, id="time-missing"),
+    pytest.param([POOL, "shipstream-older"], [HOUR, FUTURE], False, True, id="time-in-the-future"),
+])
+def test_an_import_replaces_a_pooled_primary_only_after_the_page_left_its_pool(
+    monkeypatch, tmp_path, caplog, published, written, follows_shipstream, warns,
+):
+    """A registered library holding a backup master is a reviewed page pool: a
+    vault import is listed beside it and never bound over its primary while the
+    page publishes the pool. A page whose newest recipe names another library
+    has left the pool and follows ShipStream. File times are the only sign of
+    which recipe is newest, so times that give no order change nothing."""
     import services.dossier_ingredients as ingredients
     from services.shipstream_source_manifest import (
         parse_shipstream_source_projection,
@@ -760,13 +793,33 @@ def test_an_imported_master_never_replaces_a_pooled_library_primary(monkeypatch,
     pooled["masters"].append(backup)
     pooled_path.write_bytes((json.dumps(pooled, sort_keys=True, separators=(",", ":")) + "\n").encode())
 
+    recipes = tmp_path / "recipes"
+    recipes.mkdir()
+    monkeypatch.setenv("CONTENT_LAB_RECIPE_ROOT", str(recipes))
+    monkeypatch.setattr("routers.control_plane_recipes._recipe_order_warned", set())
+    # Names sort against publish order, so only the file time can pick the newest.
+    rows = [(page_id, "pov-dirt-bike:master", library, at) for library, at in zip(published, written, strict=True)]
+    # Newer recipes of another page or another format never count.
+    rows += [("tt-other", "pov-dirt-bike:master", "shipstream-other", 9 * HOUR),
+             (page_id, "pov-scenic:master", "shipstream-other", 9 * HOUR)]
+    for order, (owner, recipe_id, library, at) in enumerate(rows):
+        path = recipes / f"{9 - order}.json"
+        path.write_text(json.dumps({
+            "status": "registered", "pageId": owner, "recipeId": recipe_id,
+            "recipeSpecCanonical": json.dumps({"production": {"sourceLibraryId": library}}),
+        }))
+        os.utime(path, (at, at))
+
     catalog = ingredients.build_dossier_ingredient_catalog(page_id, intent, revision)
     dirtbike = _format(catalog, "pov-dirt-bike")
     master = _ingredient(dirtbike, "master-source-video")
 
     assert master["status"] == "bound"
-    assert master["binding"]["libraryId"] == "pov-dirt-bike-fixture-v1"
-    assert imported_sha not in {item["sha256"] for item in master["binding"]["masters"]}
+    assert master["binding"]["libraryId"] == (
+        projection.source_library.library_id if follows_shipstream else POOL
+    )
+    assert (imported_sha in {item["sha256"] for item in master["binding"]["masters"]}) is follows_shipstream
+    assert ("give no publish order" in caplog.text) is warns
     assert {option["libraryId"] for option in master["options"]} == {
         "pov-dirt-bike-fixture-v1",
         projection.source_library.library_id,
@@ -956,3 +1009,57 @@ def test_a_retired_master_library_is_never_offered_in_the_dossier(monkeypatch):
         entry["sourceLibraryId"] == "pov-dirt-bike-retired-v1"
         for entry in dirtbike["productionSelections"]
     )
+
+
+def _recipe_file(root, name, library, written):
+    path = root / name
+    path.write_text(json.dumps({
+        "status": "registered", "pageId": "tt-order", "recipeId": "pov-scenic:master",
+        "recipeSpecCanonical": json.dumps({"production": {"sourceLibraryId": library}}),
+    }))
+    os.utime(path, (written, written))
+    return path
+
+
+def test_newest_library_is_unknown_while_a_record_or_the_store_cannot_be_read(monkeypatch, tmp_path, caplog):
+    """An unreadable record could be the newest, so nothing is guessed. One
+    warning per page until the order is readable again, then the answer is back."""
+    import routers.control_plane_recipes as recipes
+
+    monkeypatch.setenv("CONTENT_LAB_RECIPE_ROOT", str(tmp_path))
+    monkeypatch.setattr(recipes, "_recipe_order_warned", set())
+    _recipe_file(tmp_path, "a.json", "pool", HOUR)
+    _recipe_file(tmp_path, "b.json", "shipstream", 2 * HOUR)
+    assert recipes.newest_registered_source_library("tt-order", "pov-scenic") == "shipstream"
+
+    broken = tmp_path / "c.json"
+    broken.write_text("{")
+    for _ in range(2):
+        assert recipes.newest_registered_source_library("tt-order", "pov-scenic") is None
+    assert caplog.text.count("a recipe record cannot be read") == 1
+    broken.unlink()
+    assert recipes.newest_registered_source_library("tt-order", "pov-scenic") == "shipstream"
+
+    def refuse(*_args):
+        raise PermissionError("recipe root")
+
+    # A directory that cannot be listed (pathlib's glob reports it as empty),
+    # then a root that cannot be opened at all.
+    for target in ("os.listdir", "routers.control_plane_recipes._root"):
+        caplog.clear()
+        recipes._recipe_order_warned.clear()
+        with monkeypatch.context() as broken_store:
+            broken_store.setattr(target, refuse)
+            assert recipes.newest_registered_source_library("tt-order", "pov-scenic") is None
+        assert caplog.text.count("the recipe store cannot be read") == 1
+    assert recipes.newest_registered_source_library("tt-order", "pov-scenic") == "shipstream"
+
+
+@pytest.mark.parametrize(("apart", "library"), [(10 * 60, None), (10 * 60 + 1, "shipstream")])
+def test_two_libraries_need_more_than_ten_minutes_between_them(monkeypatch, tmp_path, apart, library):
+    import routers.control_plane_recipes as recipes
+
+    monkeypatch.setenv("CONTENT_LAB_RECIPE_ROOT", str(tmp_path))
+    _recipe_file(tmp_path, "a.json", "pool", HOUR)
+    _recipe_file(tmp_path, "b.json", "shipstream", HOUR + apart)
+    assert recipes.newest_registered_source_library("tt-order", "pov-scenic") == library
