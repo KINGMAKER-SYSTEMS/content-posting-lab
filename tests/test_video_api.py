@@ -1028,6 +1028,42 @@ def test_color_correct_bulk_mixed_copy_and_encode(sync_client, monkeypatch):
     assert zf.read("graded_cc.mp4") == b"GRADED-OUT"
 
 
+def test_color_correct_bulk_dedupes_duplicate_stems(sync_client, monkeypatch):
+    """Two sources with the same stem in different subdirs both land in the ZIP.
+
+    `_pick_name` suffixes the second with `_2`; dropping that counter would
+    let the second entry overwrite the first in the archive silently.
+    """
+    project_dir = get_project_video_dir("ccb-dup")
+    for sub in ("a", "b"):
+        (project_dir / sub).mkdir(parents=True, exist_ok=True)
+        (project_dir / sub / "clip.mp4").write_bytes(f"FROM-{sub}".encode())
+
+    async def fake_cc(src, dst, cc, scale=None):
+        with open(dst, "wb") as f:
+            f.write(b"CC-OF-" + str(src).encode())
+
+    monkeypatch.setattr(video_router, "run_color_correct", fake_cc)
+
+    resp = sync_client.post(
+        "/api/video/color-correct/bulk",
+        json={
+            "project": "ccb-dup",
+            "items": [
+                {"path": "a/clip.mp4", "color_correction": {"contrast": 5}},
+                {"path": "b/clip.mp4", "color_correction": {"contrast": 5}},
+            ],
+        },
+    )
+    assert resp.status_code == 200
+    zf = zipfile.ZipFile(BytesIO(resp.content))
+    assert zf.namelist() == ["clip_cc.mp4", "clip_cc_2.mp4"]
+    a_dir = get_project_video_dir("ccb-dup") / "a"
+    b_dir = get_project_video_dir("ccb-dup") / "b"
+    assert zf.read("clip_cc.mp4") == b"CC-OF-" + str(a_dir / "clip.mp4").encode()
+    assert zf.read("clip_cc_2.mp4") == b"CC-OF-" + str(b_dir / "clip.mp4").encode()
+
+
 def test_color_correct_bulk_records_ffmpeg_errors(sync_client, monkeypatch):
     """A per-item ffmpeg failure lands in _errors.txt instead of aborting the batch."""
     _make_video("ccb-err", "ok.mp4", b"OKSRC")
