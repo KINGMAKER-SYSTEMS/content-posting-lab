@@ -1654,10 +1654,48 @@ async def start_broll_montage(req: BrollMontageRequest):
             status_code=400,
             detail="Provide one b-roll source: broll_filename, broll_path, or broll_url.",
         )
+    if not math.isfinite(req.opacity):
+        raise HTTPException(status_code=400, detail="opacity must be a finite number.")
     if req.opacity < 0 or req.opacity > 1:
         raise HTTPException(status_code=400, detail="opacity must be between 0 and 1.")
+    if not math.isfinite(req.duration):
+        raise HTTPException(status_code=400, detail="duration must be a finite number.")
     if req.duration <= 0 or req.duration > 120:
         raise HTTPException(status_code=400, detail="duration must be between 0 and 120 seconds.")
+    for field_name, value in (
+        ("photo_fps", req.photo_fps),
+        ("shuffle_speed", req.shuffle_speed),
+        ("broll_start", req.broll_start),
+    ):
+        if value is not None and not math.isfinite(value):
+            raise HTTPException(status_code=400, detail=f"{field_name} must be a finite number.")
+    if req.broll_start < 0:
+        raise HTTPException(status_code=400, detail="broll_start must be zero or greater.")
+    if req.output_fps < 1 or req.output_fps > MAX_RENDER_FPS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"output_fps must be between 1 and {MAX_RENDER_FPS}.",
+        )
+    if req.crf < 0 or req.crf > 51:
+        raise HTTPException(status_code=400, detail="crf must be between 0 and 51.")
+
+    # Same cadence derivation as _run_broll_montage, then refuse a segment
+    # count that would build an unbounded ffmpeg input/filter graph.
+    if req.photo_fps and req.photo_fps > 0:
+        seg_dur = 1.0 / req.photo_fps
+    elif req.shuffle_speed and req.shuffle_speed > 0:
+        seg_dur = req.shuffle_speed
+    else:
+        seg_dur = 1.0 / 5.5
+    seg_dur = max(0.02, min(seg_dur, req.duration))
+    if max(1, round(req.duration / seg_dur)) > MAX_BLOCK1_SEGMENTS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"duration and cut cadence would need more than "
+                f"{MAX_BLOCK1_SEGMENTS} photo segments."
+            ),
+        )
 
     job_id = str(uuid.uuid4())
     jobs[job_id] = {"status": "pending", "progress": 0, "message": "Queued..."}
