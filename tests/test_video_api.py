@@ -811,6 +811,56 @@ def test_delete_job_requires_matching_project(sync_client):
     ) == {}
 
 
+def test_delete_job_never_unlinks_files_outside_videos_dir(sync_client, isolated_projects_root):
+    """A corrupt or malicious stored `file` / `crops` path must not escape the
+    project videos dir: the job and its real clips are removed, the outside
+    files survive."""
+    project = "delete-trav"
+    _make_video(project, "ok.mp4", b"ok")
+    _make_video(project, "ok-crop.mp4", b"ok-crop")
+    video_dir = get_project_video_dir(project)
+    outside = video_dir.parent / "outside.mp4"
+    outside.write_bytes(b"outside")
+    outside_crop = video_dir.parent / "crop-outside.mp4"
+    outside_crop.write_bytes(b"outside-crop")
+
+    video_router.jobs.clear()
+    job = {
+        "project": project,
+        "videos": [
+            {
+                "status": "done",
+                "file": "../outside.mp4",
+                "crops": [{"file": "../crop-outside.mp4"}],
+            },
+            {
+                "status": "done",
+                "file": "ok.mp4",
+                "crops": [{"file": "ok-crop.mp4"}],
+            },
+        ],
+    }
+    video_router.jobs["trav-job"] = job
+    assert video_router._save_jobs(project)
+
+    response = sync_client.request(
+        "DELETE", "/api/video/jobs/trav-job", params={"project": project}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["deleted"] is True
+    assert response.json()["files_removed"] == 2
+    assert video_router.jobs == {}
+    assert not (video_dir / "ok.mp4").exists()
+    assert not (video_dir / "ok-crop.mp4").exists()
+    assert outside.read_bytes() == b"outside"
+    assert outside_crop.read_bytes() == b"outside-crop"
+
+    video_router.jobs.clear()
+    video_router._load_jobs(project)
+    assert video_router.jobs == {}
+
+
 def test_bulk_delete_save_failure_restores_jobs_and_keeps_files(
     sync_client, monkeypatch,
 ):
