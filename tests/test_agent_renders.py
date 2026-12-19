@@ -698,6 +698,55 @@ async def test_a_body_at_the_limit_is_accepted_and_one_byte_over_is_refused(clie
     assert _log_lines()[-1]["result"] == "bad_request"
 
 
+async def test_invalid_utf8_body_is_refused(client):
+    raw = b"\xff\xfe{\x00bad"
+    refused = await client.post(
+        "/api/agent/renders",
+        headers={**AUTH, "content-type": "application/json"},
+        content=raw,
+    )
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["detail"] == "body must be UTF-8 JSON"
+    lines = _log_lines()
+    assert len(lines) == 1 and lines[0]["result"] == "bad_request"
+    log = renders.log_path().read_bytes()
+    assert raw not in log and TOKEN.encode() not in log
+
+
+async def test_non_json_body_is_refused(client):
+    raw = b"{not json"
+    refused = await client.post(
+        "/api/agent/renders",
+        headers={**AUTH, "content-type": "application/json"},
+        content=raw,
+    )
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["detail"] == "body must be JSON"
+    lines = _log_lines()
+    assert len(lines) == 1 and lines[0]["result"] == "bad_request"
+    log = renders.log_path().read_text(encoding="utf-8")
+    assert raw.decode() not in log and TOKEN not in log
+
+
+def test_declared_length_ignores_non_numeric_and_negative_headers():
+    assert renders._declared_length("abc") is None
+    assert renders._declared_length("-1") is None
+    assert renders._declared_length(None) is None
+    assert renders._declared_length(" 12 ") == 12
+
+
+async def test_non_numeric_declared_length_still_accepts_a_small_body(tmp_path, monkeypatch):
+    _stub_file(tmp_path, monkeypatch)
+    raw = json.dumps(_shot()).encode("utf-8")
+    status, body, received = await _post_chunks(
+        [raw],
+        content_length=b"abc",
+    )
+    assert status == 202
+    assert body["state"] == "queued"
+    assert received == [raw]
+
+
 async def test_accepted_job_reaches_done_with_an_absolute_output(client, tmp_path, monkeypatch):
     calls = _stub_file(tmp_path, monkeypatch)
     image = tmp_path / "start.png"
