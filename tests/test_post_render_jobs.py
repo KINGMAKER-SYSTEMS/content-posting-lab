@@ -1120,6 +1120,20 @@ def test_readiness_healthy_when_workers_start(tmp_path, monkeypatch):
     assert response.json()["post_render"]["workers"] >= 1
 
 
+def test_readiness_not_started_when_lifespan_never_started_workers(tmp_path, monkeypatch):
+    import app as app_module
+
+    monkeypatch.setenv("CONTENT_LAB_POST_RENDER_ROOT", str(tmp_path / "render"))
+    monkeypatch.setattr(routes, "_startup_failure", None, raising=False)
+    monkeypatch.setattr(routes, "_started_service", None, raising=False)
+    monkeypatch.setattr(app_module, "_APP_API_KEY", None)
+    monkeypatch.setattr(app_module, "start_post_render_workers", lambda: None)
+    with TestClient(app_module.app) as client:
+        response = client.get("/api/ready")
+    assert response.status_code == 503
+    assert response.json()["post_render"]["state"] == "not_started"
+
+
 def test_readiness_disabled_when_lane_unconfigured(monkeypatch):
     import app as app_module
 
