@@ -104,3 +104,112 @@ def test_legacy_authority_maps_match_reviewed_burnt_retirement(filename, key, ex
     encoded = json.dumps(current, sort_keys=True, separators=(",", ":"),
                          ensure_ascii=False).encode()
     assert hashlib.sha256(encoded).hexdigest() == expected
+
+
+PAGE2 = "acct:second-page"
+NOTION2 = "00000000-0000-0000-0000-000000000002"
+TIMING_SET = "second-page-chorus-v1"
+
+
+def _executor_sha256():
+    from services.control_plane_lyric_video import EXECUTOR_PATH
+    return hashlib.sha256(EXECUTOR_PATH.read_bytes()).hexdigest()
+
+
+@pytest.fixture
+def lyric_artifacts(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import routers.control_plane as cp
+    from services import lyric_timing as timing
+    from services.control_plane_lyric_video import managed_lyric_binding
+    from services.json_store import atomic_save
+
+    base = json.loads(timing._TIMING_PATH.read_bytes())
+    timing_dir = tmp_path / "timing"
+    timing_dir.mkdir()
+    (timing_dir / "second-page-chorus.v1.json").write_text(json.dumps({
+        **base, "id": TIMING_SET, "pageId": PAGE2, "account": "second.page",
+        "soundId": "9999999999999999999", "notionPageId": NOTION2,
+        "sourceProgramId": "synthetic-program-v1",
+        "sourceProgramSha256": _executor_sha256(),
+        "referenceAudioSha256": "b" * 64,
+    }))
+    monkeypatch.setattr(timing, "_TIMING_DIR", timing_dir)
+    timing._reset_catalog()
+
+    recipe_spec = {
+        "schema": "dossier.recipe-spec.v3",
+        "masterPages": {"pageId": PAGE2, "handle": "second.page",
+                        "notionPageId": NOTION2,
+                        "automationMode": "Automation", "archived": False},
+        "production": {"controls": {"lyricTimingSetId": TIMING_SET}},
+        "renderTreatment": {"filters": {"brightness": .85}, "captionStyle": {},
+                            "clipSpeed": 1},
+        "demand": {"formatMix": {}},
+    }
+    raw = json.dumps(recipe_spec, separators=(",", ":"))
+    publication = {
+        "pageId": PAGE2, "recipeId": "lyric-video:master",
+        "engine": "lyrics_slideshows", "recipeVersion": "fixture-reviewed-version",
+        "recipeSpecCanonical": raw,
+        "recipeSpecHash": hashlib.sha256(raw.encode()).hexdigest(),
+        "status": "registered",
+    }
+    job_id = "cpl-" + "b" * 16
+    job = {key: publication[key] for key in
+           ("pageId", "recipeId", "engine", "recipeVersion", "recipeSpecHash")}
+    source_sha = "c" * 64
+    clip = {
+        "path": "clip.mp4", "name": "clip.mp4",
+        "sha256": source_sha, "bytes": 4321,
+        "clipSpeed": 1, "clipCrop": {"zoom": 1, "focusX": .5, "focusY": .5},
+        "source": {"kind": "syzygy"},
+        "thumbnail": {"path": "thumb.jpg", "name": "thumb.jpg",
+                      "sha256": "d" * 64, "bytes": 99},
+    }
+    job.update(jobId=job_id, sourceKind="syzygy_slideshow", status="completed",
+               token="fixture-artifact-token", clips=[clip])
+    expected = managed_lyric_binding(job, publication, recipe_spec, source_sha)
+    clip["lyricTiming"] = expected
+
+    store = tmp_path / "jobs.json"
+    monkeypatch.setattr(cp, "_jobs_path", lambda: store)
+    monkeypatch.setattr(cp, "_jobs_snapshot", None)
+    monkeypatch.setattr(cp, "load_registered_recipe", lambda *args: publication)
+    monkeypatch.setenv("CONTROL_PLANE_TOKEN", "test-control-plane-token")
+
+    def save():
+        atomic_save(store, {"version": 1, "jobs": {job_id: job},
+                            "byIdempotency": {}, "served": {}})
+
+    save()
+    app = FastAPI()
+    app.include_router(cp.router, prefix="/api/control-plane")
+    headers = {"Authorization": "Bearer test-control-plane-token",
+               "X-RT-Page-Id": PAGE2}
+    url = f"/api/control-plane/v1/jobs/{job_id}/artifacts"
+    with TestClient(app) as client:
+        yield client, url, headers, job, publication, expected, save
+
+
+def test_artifacts_serve_the_bound_lyric_timing(lyric_artifacts):
+    client, url, headers, _job, _publication, expected, _save = lyric_artifacts
+    response = client.get(url, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["artifacts"][0]["lyricTiming"] == expected
+
+
+@pytest.mark.parametrize("mutation", ["clip_timing", "publication", "incomplete"])
+def test_invalid_lyric_timing_binding_answers_409(lyric_artifacts, mutation):
+    client, url, headers, job, publication, expected, save = lyric_artifacts
+    if mutation == "clip_timing":
+        job["clips"][0]["lyricTiming"] = {**expected, "timingSha256": "e" * 64}
+    elif mutation == "publication":
+        publication["pageId"] = "acct:other-page"
+    else:
+        job["status"] = "processing"
+    save()
+    response = client.get(url, headers=headers)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "lyric_timing_binding_invalid"}
