@@ -479,3 +479,280 @@ def test_local_commissioner_rechecks_8791_clip_bank_and_exact_bytes(tmp_path):
     source.write_bytes(b"changed")
     with pytest.raises(CommissioningError, match="bytes do not match"):
         verify_local_source(manifest_path, rail)
+
+
+def _local_commissioning_state(tmp_path):
+    """One valid local 8791 source library: manifest, clip bank and source bytes."""
+    rail = tmp_path / "rail"
+    clips = [b"approved-source"]
+    manifest = json.loads(_manifest(clips))
+    clip = manifest["clips"][0]
+    sha256 = clip["sha256"]
+    source_path = rail / clip["railPath"]
+    source_path.parent.mkdir(parents=True)
+    source_path.write_bytes(clips[0])
+    clip_bank = {
+        sha256: {
+            "format": "pov-dirt-bike",
+            "eligible": True,
+            "file": clip["railPath"],
+            "qa_sweep": {"verdict": "pass", "swept_by": "operator:8791-review"},
+            "text_scan": "pass",
+        }
+    }
+    return {
+        "rail": rail,
+        "manifest_path": tmp_path / "manifest.json",
+        "bank_path": rail / "out/clip_bank.json",
+        "manifest": manifest,
+        "clip_bank": clip_bank,
+        "clip": clip,
+        "sha256": sha256,
+        "source_path": source_path,
+        "raw_manifest": None,
+        "raw_bank": None,
+        "write_bank": True,
+    }
+
+
+def _write_local_state(state):
+    if state["write_bank"]:
+        state["bank_path"].parent.mkdir(parents=True, exist_ok=True)
+        state["bank_path"].write_bytes(
+            state["raw_bank"]
+            if state["raw_bank"] is not None
+            else json.dumps(state["clip_bank"], sort_keys=True).encode()
+        )
+    state["manifest_path"].write_bytes(
+        state["raw_manifest"]
+        if state["raw_manifest"] is not None
+        else json.dumps(
+            state["manifest"], sort_keys=True, separators=(",", ":")
+        ).encode()
+    )
+
+
+def _bank_row(state):
+    return state["clip_bank"][state["sha256"]]
+
+
+def _mutate_manifest_not_object(state):
+    state["raw_manifest"] = b"[]"
+
+
+def _mutate_manifest_extra_field(state):
+    state["manifest"]["note"] = "not in the contract"
+
+
+def _mutate_manifest_missing_field(state):
+    del state["manifest"]["format"]
+
+
+def _mutate_manifest_schema(state):
+    state["manifest"]["schema"] = "content-lab.source-library-manifest.v2"
+
+
+def _mutate_manifest_empty_clips(state):
+    state["manifest"]["clips"] = []
+
+
+def _mutate_authority_not_object(state):
+    state["manifest"]["authority"] = "8791"
+
+
+def _mutate_authority_other_system(state):
+    state["manifest"]["authority"]["system"] = "8790"
+
+
+def _mutate_bank_path_noncanonical(state):
+    state["manifest"]["authority"]["clipBankPath"] = "out/../out/clip_bank.json"
+
+
+def _mutate_bank_missing(state):
+    state["write_bank"] = False
+
+
+def _mutate_bank_symlink_escape(state):
+    foreign = state["rail"].parent / "foreign-clip-bank.json"
+    foreign.write_bytes(json.dumps(state["clip_bank"], sort_keys=True).encode())
+    state["bank_path"].parent.mkdir(parents=True, exist_ok=True)
+    state["bank_path"].symlink_to(foreign)
+    state["write_bank"] = False
+
+
+def _mutate_bank_hash_uppercase(state):
+    state["manifest"]["authority"]["clipBankSha256"] = "A" * 64
+
+
+def _mutate_bank_hash_short(state):
+    state["manifest"]["authority"]["clipBankSha256"] = "a" * 63
+
+
+def _mutate_bank_hash_not_string(state):
+    state["manifest"]["authority"]["clipBankSha256"] = None
+
+
+def _mutate_bank_not_json(state):
+    state["raw_bank"] = b"{not json"
+
+
+def _mutate_bank_not_object(state):
+    state["raw_bank"] = b"[]"
+
+
+def _mutate_clip_not_object(state):
+    state["manifest"]["clips"][0] = "not-an-object"
+
+
+def _mutate_clip_sha_not_string(state):
+    state["clip"]["sha256"] = 123
+
+
+def _mutate_clip_duplicate_sha(state):
+    state["manifest"]["clips"].append(dict(state["clip"]))
+
+
+def _mutate_clip_missing_bank_row(state):
+    state["clip_bank"].clear()
+
+
+def _mutate_clip_wrong_format(state):
+    _bank_row(state)["format"] = "other-format"
+
+
+def _mutate_clip_not_eligible(state):
+    _bank_row(state)["eligible"] = False
+
+
+def _mutate_clip_text_scan_not_pass(state):
+    _bank_row(state)["text_scan"] = "review"
+
+
+def _mutate_clip_qa_not_object(state):
+    _bank_row(state)["qa_sweep"] = "pass"
+
+
+def _mutate_clip_qa_verdict_not_pass(state):
+    _bank_row(state)["qa_sweep"]["verdict"] = "fail"
+
+
+def _mutate_clip_qa_swept_by_not_string(state):
+    _bank_row(state)["qa_sweep"]["swept_by"] = 8791
+
+
+def _mutate_clip_qa_swept_by_other_operator(state):
+    _bank_row(state)["qa_sweep"]["swept_by"] = "operator:9999-review"
+
+
+def _mutate_clip_bank_file_mismatch(state):
+    _bank_row(state)["file"] = "out/clips/other/elsewhere.mp4"
+
+
+def _mutate_source_path_escape(state):
+    escaped = state["rail"].parent / "outside.mp4"
+    escaped.write_bytes(state["source_path"].read_bytes())
+    state["clip"]["railPath"] = "../outside.mp4"
+    _bank_row(state)["file"] = "../outside.mp4"
+
+
+def _mutate_source_missing(state):
+    state["source_path"].unlink()
+
+
+def _mutate_source_size_mismatch(state):
+    state["clip"]["bytes"] = state["clip"]["bytes"] + 1
+
+
+_LOCAL_COMMISSIONER_REFUSALS = [
+    ("manifest-not-object", "must be a JSON object", _mutate_manifest_not_object),
+    ("manifest-extra-field", "fields do not match the contract", _mutate_manifest_extra_field),
+    ("manifest-missing-field", "fields do not match the contract", _mutate_manifest_missing_field),
+    ("manifest-schema", "schema mismatch", _mutate_manifest_schema),
+    ("manifest-empty-clips", "has no clips", _mutate_manifest_empty_clips),
+    ("authority-not-object", "not bound to 8791", _mutate_authority_not_object),
+    ("authority-other-system", "not bound to 8791", _mutate_authority_other_system),
+    (
+        "bank-path-noncanonical",
+        "clip-bank path is not canonical",
+        _mutate_bank_path_noncanonical,
+    ),
+    (
+        "bank-missing",
+        "missing or escaped the Rail root",
+        _mutate_bank_missing,
+    ),
+    (
+        "bank-symlink-escape",
+        "missing or escaped the Rail root",
+        _mutate_bank_symlink_escape,
+    ),
+    ("bank-hash-uppercase", "snapshot hash is invalid", _mutate_bank_hash_uppercase),
+    ("bank-hash-short", "snapshot hash is invalid", _mutate_bank_hash_short),
+    ("bank-hash-not-string", "snapshot hash is invalid", _mutate_bank_hash_not_string),
+    ("bank-not-json", "not readable JSON", _mutate_bank_not_json),
+    ("bank-not-object", "must be keyed by SHA-256", _mutate_bank_not_object),
+    ("clip-not-object", "is not an object", _mutate_clip_not_object),
+    ("clip-sha-not-string", "invalid or duplicate SHA", _mutate_clip_sha_not_string),
+    ("clip-duplicate-sha", "invalid or duplicate SHA", _mutate_clip_duplicate_sha),
+    (
+        "clip-missing-bank-row",
+        "absent from the canonical clip bank",
+        _mutate_clip_missing_bank_row,
+    ),
+    ("clip-wrong-format", "no longer satisfies 8791 authority", _mutate_clip_wrong_format),
+    ("clip-not-eligible", "no longer satisfies 8791 authority", _mutate_clip_not_eligible),
+    (
+        "clip-text-scan-not-pass",
+        "no longer satisfies 8791 authority",
+        _mutate_clip_text_scan_not_pass,
+    ),
+    ("clip-qa-not-object", "no longer satisfies 8791 authority", _mutate_clip_qa_not_object),
+    (
+        "clip-qa-verdict-not-pass",
+        "no longer satisfies 8791 authority",
+        _mutate_clip_qa_verdict_not_pass,
+    ),
+    (
+        "clip-qa-swept-by-not-string",
+        "no longer satisfies 8791 authority",
+        _mutate_clip_qa_swept_by_not_string,
+    ),
+    (
+        "clip-qa-swept-by-other-operator",
+        "no longer satisfies 8791 authority",
+        _mutate_clip_qa_swept_by_other_operator,
+    ),
+    (
+        "clip-bank-file-mismatch",
+        "no longer satisfies 8791 authority",
+        _mutate_clip_bank_file_mismatch,
+    ),
+    ("source-path-escape", "missing or escaped Rail", _mutate_source_path_escape),
+    ("source-missing", "missing or escaped Rail", _mutate_source_missing),
+    ("source-size-mismatch", "bytes do not match", _mutate_source_size_mismatch),
+]
+
+
+def test_local_commissioner_accepts_the_untampered_fixture(tmp_path):
+    state = _local_commissioning_state(tmp_path)
+    _write_local_state(state)
+    manifest, manifest_sha, bank_sha, paths = verify_local_source(
+        state["manifest_path"], state["rail"]
+    )
+    assert manifest["libraryId"] == LIBRARY_ID
+    assert manifest_sha == hashlib.sha256(state["manifest_path"].read_bytes()).hexdigest()
+    assert bank_sha == hashlib.sha256(state["bank_path"].read_bytes()).hexdigest()
+    assert paths == [(state["clip"], state["source_path"].resolve())]
+
+
+@pytest.mark.parametrize(
+    "name, match, mutate",
+    _LOCAL_COMMISSIONER_REFUSALS,
+    ids=[name for name, _, _ in _LOCAL_COMMISSIONER_REFUSALS],
+)
+def test_local_commissioner_refuses_tampered_authority(tmp_path, name, match, mutate):
+    state = _local_commissioning_state(tmp_path)
+    mutate(state)
+    _write_local_state(state)
+    with pytest.raises(CommissioningError, match=match):
+        verify_local_source(state["manifest_path"], state["rail"])
