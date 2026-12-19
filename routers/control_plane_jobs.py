@@ -298,7 +298,7 @@ async def _create_job_impl(
     if not recipe_id or not recipe_version or not policy_hash:
         raise HTTPException(status_code=400, detail="lockedRecipeId, recipeVersion and policyHash are required")
     quantity = body.get("quantity")
-    if not isinstance(quantity, int) or quantity <= 0 or quantity > MAX_JOB_QUANTITY:
+    if type(quantity) is not int or quantity <= 0 or quantity > MAX_JOB_QUANTITY:
         raise HTTPException(status_code=400, detail=f"quantity must be an integer 1..{MAX_JOB_QUANTITY}")
     constraints = body.get("constraints")
     if constraints is not None and not isinstance(constraints, dict):
@@ -922,7 +922,14 @@ def job_by_idempotency_key(
                for field in ("engine", "lockedRecipeId", "recipeVersion", "policyHash")):
         raise HTTPException(status_code=400, detail="job identity fields are required")
     quantity = body.get("quantity")
-    if not isinstance(quantity, int) or not 1 <= quantity <= MAX_JOB_QUANTITY:
+    # JSON true is a bool, and bool subclasses int, so older creates stored
+    # it (True == 1). This read reconciles that exact original and nothing
+    # else. A true that is not already stored, and every other non-int
+    # including false, is a 400. This route never writes a job or debits.
+    legacy_true = quantity is True
+    if not legacy_true and (
+        type(quantity) is not int or not 1 <= quantity <= MAX_JOB_QUANTITY
+    ):
         raise HTTPException(status_code=400, detail="quantity must be an integer 1..100")
     constraints = body.get("constraints")
     if constraints is not None and not isinstance(constraints, dict):
@@ -962,6 +969,12 @@ def job_by_idempotency_key(
         or job.get("lane") != x_rt_lane
         or job.get("jobRequestHash") != request_hash
     ):
+        # A boolean true is only the historical original above. It is not a
+        # quantity for a missing or different request.
+        if legacy_true:
+            raise HTTPException(
+                status_code=400, detail="quantity must be an integer 1..100",
+            )
         # Missing, foreign, archived, mismatched and legacy-unhashed rows
         # share a non-enumerating hold response.
         raise HTTPException(status_code=404, detail={"code": "reconciliation_required"})
