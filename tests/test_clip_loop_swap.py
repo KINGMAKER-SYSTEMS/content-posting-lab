@@ -266,6 +266,26 @@ def test_manifest_roundtrip_includes_loop_swap():
     assert transforms_from_manifest({"mirror": True}) == CutTransforms(mirror=True)
 
 
+def test_manifest_parser_refuses_non_dicts_and_invalid_motion():
+    # Non-dict manifests parse as no transforms at all.
+    assert transforms_from_manifest(None) is None
+    assert transforms_from_manifest([]) is None
+    assert transforms_from_manifest("mirror") is None
+    # An arbitrary motion string must never pass through to the filtergraph.
+    assert transforms_from_manifest({"motion": "zoom_out"}).motion is None
+    assert transforms_from_manifest({"motion": "zoom_out"}) == CutTransforms()
+    # Switch values coerce by truthiness (bool()), not by strict parsing:
+    # truthy junk flips the flag, falsy junk keeps it off.
+    assert transforms_from_manifest({"mirror": "true", "reverse": "yes"}) == CutTransforms(
+        mirror=True, reverse=True)
+    assert transforms_from_manifest({"mirror": 1, "loop_swap": []}) == CutTransforms(mirror=True)
+    assert transforms_from_manifest({"mirror": ""}) == CutTransforms()
+    assert transforms_from_manifest({"motion": True}).motion is None
+    # A valid motion inside an otherwise invalid manifest still parses.
+    assert transforms_from_manifest({"mirror": "true", "motion": "push_in"}) == CutTransforms(
+        mirror=True, motion="push_in")
+
+
 # ── L7: bounded memory (streamed, never a whole-clip decode into RAM) ──────
 def test_loop_swap_streams_frames_instead_of_decoding_the_whole_clip():
     import inspect
