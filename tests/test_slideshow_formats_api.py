@@ -133,3 +133,79 @@ def test_missing_preset_is_not_found(client, method):
     response = getattr(client, method)(f"{URL}/missing", params={"project": "demo"})
     assert response.status_code == 404
     assert response.json() == {"detail": "Format not found"}
+
+
+@pytest.mark.parametrize(
+    ("first_name", "second_name", "expected_slug"),
+    [
+        ("Meme? v2", "Meme: v2", "Meme__v2"),
+        ("a" * 64 + " first", "a" * 64 + " second", "a" * 64),
+        ("Meme? v2", "Meme__v2", "Meme__v2"),
+    ],
+)
+def test_colliding_slug_for_different_name_is_refused(
+    client, tmp_path, first_name, second_name, expected_slug
+):
+    first_res = client.post(
+        URL,
+        json=preset(name=first_name, mode="meme", config={"duration": 4, "keep": True}),
+    )
+    assert first_res.status_code == 200
+    assert first_res.json()["saved"] == expected_slug
+    first_data = first_res.json()["format"]
+
+    second_res = client.post(
+        URL,
+        json=preset(name=second_name, mode="fan-page", config={"duration": 9}),
+    )
+    assert second_res.status_code == 409
+    assert first_name in second_res.json()["detail"]
+
+    path = tmp_path / "projects" / "demo" / "slideshow-formats" / f"{expected_slug}.json"
+    assert json.loads(path.read_text()) == first_data
+    assert client.get(f"{URL}/{expected_slug}", params={"project": "demo"}).json() == {
+        "format": first_data
+    }
+    assert client.get(URL, params={"project": "demo"}).json() == {
+        "formats": [first_data]
+    }
+
+
+def test_resave_same_name_with_surrounding_whitespace_updates_in_place(client):
+    first_res = client.post(URL, json=preset(name="Meme? v2", config={"duration": 4}))
+    assert first_res.status_code == 200
+    first_data = first_res.json()["format"]
+
+    second_res = client.post(
+        URL, json=preset(name="  Meme? v2  ", config={"duration": 7})
+    )
+    assert second_res.status_code == 200
+    second_data = second_res.json()["format"]
+    assert second_data["name"] == "Meme? v2"
+    assert second_data["created_at"] == first_data["created_at"]
+    assert second_data["config"] == {"duration": 7}
+
+
+def test_save_refuses_to_overwrite_corrupt_or_unnamed_existing_preset(client, tmp_path):
+    fmt_dir = tmp_path / "projects" / "demo" / "slideshow-formats"
+    fmt_dir.mkdir(parents=True, exist_ok=True)
+    corrupt_path = fmt_dir / "broken.json"
+    corrupt_path.write_text('{"private": invalid JSON')
+    res = client.post(URL, json=preset(name="broken"))
+    assert res.status_code == 500
+    assert res.json() == {"detail": "Unable to read format preset"}
+    assert corrupt_path.read_text() == '{"private": invalid JSON'
+
+    non_dict_path = fmt_dir / "listpreset.json"
+    non_dict_path.write_text('["not", "an", "object"]')
+    res = client.post(URL, json=preset(name="listpreset"))
+    assert res.status_code == 500
+    assert res.json() == {"detail": "Unable to read format preset"}
+    assert non_dict_path.read_text() == '["not", "an", "object"]'
+
+    unnamed_path = fmt_dir / "unnamed.json"
+    unnamed_payload = json.dumps({"mode": "meme", "config": {"duration": 5}})
+    unnamed_path.write_text(unnamed_payload)
+    res = client.post(URL, json=preset(name="unnamed"))
+    assert res.status_code == 409
+    assert unnamed_path.read_text() == unnamed_payload

@@ -1069,24 +1069,41 @@ class SaveFormatRequest(BaseModel):
 @router.post("/formats")
 async def save_format(body: SaveFormatRequest):
     fmt_dir = _format_directory(body.project)
-    safe_name = safe_slug(body.name)
+    requested_name = body.name.strip()
+    safe_name = safe_slug(requested_name)
     if not safe_name:
         raise HTTPException(status_code=400, detail="Invalid format name")
 
     fmt_path = fmt_dir / f"{safe_name}.json"
     now = datetime.now(timezone.utc).isoformat()
 
-    # Preserve created_at if updating existing format
+    # Preserve created_at if updating existing format; refuse colliding slugs.
     created_at = now
     if fmt_path.exists():
         try:
             existing = _json.loads(fmt_path.read_text(encoding="utf-8"))
-            created_at = existing.get("created_at", now)
-        except Exception:
-            pass
+        except (ValueError, OSError):
+            raise HTTPException(
+                status_code=500, detail="Unable to read format preset"
+            ) from None
+        if not isinstance(existing, dict):
+            raise HTTPException(
+                status_code=500, detail="Unable to read format preset"
+            )
+        existing_name = existing.get("name")
+        if not isinstance(existing_name, str) or existing_name.strip() != requested_name:
+            if isinstance(existing_name, str) and existing_name.strip():
+                detail = (
+                    f"Format name collides with existing format "
+                    f"'{existing_name.strip()}'"
+                )
+            else:
+                detail = "Format name collides with an existing format"
+            raise HTTPException(status_code=409, detail=detail)
+        created_at = existing.get("created_at", now)
 
     data = {
-        "name": body.name.strip(),
+        "name": requested_name,
         "mode": body.mode,
         "created_at": created_at,
         "updated_at": now,
