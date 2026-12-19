@@ -1750,3 +1750,171 @@ def test_burn_zip_refuses_symlinked_burned_leaf(tmp_path, sync_client):
     assert resp.status_code == 400
     assert resp.json()["error"] == "Unsafe path in batch"
     assert outside_mp4.read_bytes() == b"outside bytes"
+
+# --- Tesseract caption noise filter (scraper.ocr_extractor._clean_ocr_text) ---
+
+
+def _clean_ocr_text(text):
+    from scraper.ocr_extractor import _clean_ocr_text as clean
+
+    return clean(text)
+
+
+@pytest.mark.parametrize(
+    "noise",
+    [
+        "ab",  # under 3 characters
+        "  x  ",  # under 3 characters once stripped
+        "12:45 ###",  # digits and symbols only
+        "@@@@@@ a",  # 1 letter in 8 characters
+        "aaaa",  # one distinct character
+        "abab abab",  # two distinct characters
+        "a a a a",  # spaces do not count as a distinct character
+    ],
+)
+def test_clean_ocr_text_drops_each_noise_shape(noise):
+    assert _clean_ocr_text(noise) == ""
+
+
+def test_clean_ocr_text_short_line_boundary():
+    assert _clean_ocr_text("ab") == ""
+    assert _clean_ocr_text("abc") == "abc"
+
+
+def test_clean_ocr_text_alpha_ratio_boundary():
+    # Fewer than 40% alphabetic is dropped; 40% and above is kept.
+    assert _clean_ocr_text("ab!!!!") == ""  # 2/6
+    assert _clean_ocr_text("abc!!!") == "abc!!!"  # 3/6
+    assert _clean_ocr_text("ab!!!") == "ab!!!"  # 2/5, exactly 40%
+
+
+def test_clean_ocr_text_distinct_character_boundary():
+    assert _clean_ocr_text("aab aab") == ""  # two distinct non-space characters
+    assert _clean_ocr_text("abc abc") == "abc abc"  # three distinct
+
+
+def test_clean_ocr_text_collapses_repeated_spaces_and_strips():
+    assert _clean_ocr_text("  hello     world  ") == "hello world"
+    assert _clean_ocr_text("\n\n  keep   this \n\n") == "keep this"
+
+
+def test_clean_ocr_text_keeps_multiline_caption_and_drops_noise_between():
+    raw = "\n".join(
+        [
+            "when you finally   get it",
+            "|",
+            "@@@ ###",
+            "aaaaaa",
+            "   ",
+            "and it was   worth it",
+            "ok",
+        ]
+    )
+    assert _clean_ocr_text(raw) == "when you finally get it\nand it was worth it"
+
+
+@pytest.mark.parametrize("raw", ["", "   \n \n", "!!!\n..\nxx\n12 34 56"])
+def test_clean_ocr_text_returns_empty_string_when_nothing_survives(raw):
+    assert _clean_ocr_text(raw) == ""
+
+
+# --- scraper.caption_extractor.extract_caption ---
+
+
+def _rate_limit_error():
+    import httpx
+    from openai import RateLimitError
+
+    request = httpx.Request("POST", "https://api.example.test/v1/chat/completions")
+    response = httpx.Response(429, request=request)
+    return RateLimitError("rate limited", response=response, body=None)
+
+
+class _FakeCompletions:
+    def __init__(self, outcomes):
+        self.outcomes = list(outcomes)
+        self.calls = 0
+
+    async def create(self, **kwargs):
+        self.calls += 1
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+
+        class _Message:
+            content = outcome
+
+        class _Choice:
+            message = _Message()
+
+        class _Resp:
+            choices = [_Choice()]
+
+        return _Resp()
+
+
+class _FakeClient:
+    def __init__(self, outcomes):
+        self.chat = type("_Chat", (), {})()
+        self.chat.completions = _FakeCompletions(outcomes)
+
+
+def _install_caption_client(monkeypatch, outcomes, sleeps):
+    from scraper import caption_extractor as ce
+
+    client = _FakeClient(outcomes)
+    monkeypatch.setattr(ce, "_get_client", lambda: client)
+
+    async def fake_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(ce.asyncio, "sleep", fake_sleep)
+    return client
+
+
+def test_extract_caption_maps_no_caption_to_empty_string(monkeypatch):
+    sleeps = []
+    client = _install_caption_client(monkeypatch, ["NO_CAPTION"], sleeps)
+    from scraper.caption_extractor import extract_caption
+
+    result = asyncio.run(extract_caption(b"jpeg-bytes"))
+    assert result == ""
+    assert client.chat.completions.calls == 1
+    assert sleeps == []
+
+
+def test_extract_caption_returns_stripped_text(monkeypatch):
+    sleeps = []
+    _install_caption_client(monkeypatch, ["  line one\nline two  "], sleeps)
+    from scraper.caption_extractor import extract_caption
+
+    result = asyncio.run(extract_caption(b"jpeg-bytes"))
+    assert result == "line one\nline two"
+    assert sleeps == []
+
+
+def test_extract_caption_retries_rate_limit_then_succeeds(monkeypatch):
+    sleeps = []
+    client = _install_caption_client(
+        monkeypatch, [_rate_limit_error(), "  real caption  "], sleeps
+    )
+    from scraper.caption_extractor import extract_caption
+
+    result = asyncio.run(extract_caption(b"jpeg-bytes"))
+    assert result == "real caption"
+    assert client.chat.completions.calls == 2
+    assert sleeps == [2]
+
+
+def test_extract_caption_raises_after_retries_exhausted(monkeypatch):
+    sleeps = []
+    client = _install_caption_client(
+        monkeypatch, [_rate_limit_error() for _ in range(3)], sleeps
+    )
+    from openai import RateLimitError
+    from scraper.caption_extractor import extract_caption
+
+    with pytest.raises(RateLimitError):
+        asyncio.run(extract_caption(b"jpeg-bytes", _max_retries=2))
+    assert client.chat.completions.calls == 3
+    assert sleeps == [2, 4]
