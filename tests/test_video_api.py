@@ -513,6 +513,33 @@ def test_completion_receipt_refuses_symlinked_directory(isolated_projects_root):
     assert not list(elsewhere.iterdir())
 
 
+def test_completion_receipt_refuses_traversal_and_malformed_artifacts(isolated_projects_root):
+    """Traversal, symlinks, empty files, and bad crops must not leave a receipt."""
+    project = "receipt-refuse"
+    videos = get_project_video_dir(project)
+    videos.mkdir(parents=True)
+    (videos.parent / "outside.mp4").write_bytes(b"outside video")
+    _make_video(project, "inside.mp4", b"inside video")
+    _make_video(project, "empty.mp4", b"")
+    (videos / "linked.mp4").symlink_to(videos / "inside.mp4")
+    absolute = isolated_projects_root / "absolute-outside.mp4"
+    absolute.write_bytes(b"absolute video")
+    url = "/projects/receipt-refuse/videos/inside.mp4"
+    cases = {
+        "parent-segment": {"file": "../outside.mp4"},
+        "absolute-path": {"file": str(absolute.resolve())},
+        "symlink": {"file": "linked.mp4"},
+        "empty-file": {"file": "empty.mp4"},
+        "crops-not-list": {"file": "inside.mp4", "crops": "not-a-list"},
+        "crop-missing-file": {"file": "inside.mp4", "crops": [{"index": 0}]},
+    }
+    for job_id, extra in cases.items():
+        entry = {"index": 0, "status": "done", "url": url, **extra}
+        assert video_router._write_completion(project, job_id, 0, entry) is False, job_id
+        assert video_router._read_completion(project, job_id, 0) is None, job_id
+        assert not video_router._completion_path(project, job_id, 0).exists(), job_id
+
+
 def test_save_jobs_skips_when_no_matching_jobs(isolated_projects_root):
     """Saving a project with no in-memory jobs writes nothing (early return)."""
     video_router.jobs.clear()
