@@ -421,6 +421,38 @@ def test_build_block1_cmd_segment_count_is_bounded(patched_dirs):
     assert cmd.count("-loop") <= slideshow.MAX_BLOCK1_SEGMENTS
 
 
+def test_build_block1_cmd_caps_beat_segments(patched_dirs):
+    images_dir = patched_dirs["images"] if isinstance(patched_dirs, dict) else patched_dirs
+    # 1000 beats inside a 120 s block: one halving pass would still leave 500
+    # segments (500 -loop 1 -i inputs), so thinning must loop.
+    beats = [round(0.12 * i, 3) for i in range(1, 1001)]
+    cmd = slideshow._build_block1_cmd(
+        ["a.jpg"], images_dir, 120.0, 0.4, None, Path("out.mp4"), beats=beats,
+    )
+    # One -i per segment, plus at most the single tail segment.
+    assert cmd.count("-i") <= slideshow.MAX_BLOCK1_BEAT_SEGMENTS + 1
+
+
+def test_render_meme_rejects_oversize_beats_list(no_executor):
+    beats = [0.1] * (slideshow.MAX_REQUEST_BEATS + 1)
+    _call_400(slideshow.start_meme_render(_meme(duration=120.0, beats=beats)))
+
+
+def test_http_layer_returns_400_for_oversize_beats(no_executor):
+    app = FastAPI()
+    app.include_router(slideshow.router, prefix="/api/slideshow")
+    client = TestClient(app)
+    r = client.post(
+        "/api/slideshow/render-meme",
+        json={
+            "project": "p", "images": ["a.jpg"], "batch_size": 1,
+            "duration": 120.0,
+            "beats": [0.1] * (slideshow.MAX_REQUEST_BEATS + 1),
+        },
+    )
+    assert r.status_code == 400, r.status_code
+
+
 def test_http_layer_returns_400_for_non_finite_json(no_executor):
     app = FastAPI()
     app.include_router(slideshow.router, prefix="/api/slideshow")
