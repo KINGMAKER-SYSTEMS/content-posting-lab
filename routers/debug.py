@@ -173,24 +173,62 @@ async def get_errors(
     return {"count": len(entries), "entries": entries}
 
 
+def _collect_active(rows, build) -> dict:
+    """Apply ``build(row)`` to each (id, row); None or a malformed row is omitted."""
+    out: dict = {}
+    for jid, row in rows:
+        try:
+            entry = build(row)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+        if entry is not None:
+            out[jid] = entry
+    return out
+
+
+def _video_entry(job):
+    videos = job.get("videos", [])
+    statuses = []
+    for video in videos:
+        # A missing status is a shape change, not an in-progress job.
+        if not isinstance(video, dict) or "status" not in video:
+            raise TypeError("malformed video row")
+        statuses.append(video["status"])
+    if not any(status not in ("done", "error") for status in statuses):
+        return None
+    return {
+        "provider": job.get("provider"),
+        "project": job.get("project"),
+        "status": statuses,
+    }
+
+
+def _clip_entry(job):
+    if job.get("status") != "running":
+        return None
+    return {"status": job.get("status"), "clip": job.get("clip"), "total": job.get("total")}
+
+
+def _burn_entry(items):
+    if not any(v.get("status") in ("queued", "burning") for v in items.values()):
+        return None
+    return {
+        "total": len(items),
+        "done": sum(1 for v in items.values() if v.get("status") in ("done", "error")),
+    }
+
+
 @router.get("/health")
 async def debug_health():
     """System state snapshot — buffer stats, active subscribers, module breakdown."""
     stats = debug_logger.get_stats()
 
-    # Also report active jobs from video/clipper/burn routers
+    # Also report active jobs from video/clipper/burn routers. A row whose shape
+    # drifted (missing key, non-dict value) is skipped instead of failing the probe.
     active_jobs: dict = {}
     try:
         from routers.video import jobs as video_jobs
-        active_video = {
-            jid: {
-                "provider": j.get("provider"),
-                "project": j.get("project"),
-                "status": [v.get("status") for v in j.get("videos", [])],
-            }
-            for jid, j in video_jobs.items()
-            if any(v.get("status") not in ("done", "error") for v in j.get("videos", []))
-        }
+        active_video = _collect_active(list(video_jobs.items()), _video_entry)
         if active_video:
             active_jobs["video"] = active_video
     except ImportError:
@@ -198,11 +236,7 @@ async def debug_health():
 
     try:
         from routers.clipper import _batch_jobs
-        active_clip = {
-            jid: {"status": j.get("status"), "clip": j.get("clip"), "total": j.get("total")}
-            for jid, j in _batch_jobs.items()
-            if j.get("status") == "running"
-        }
+        active_clip = _collect_active(list(_batch_jobs.items()), _clip_entry)
         if active_clip:
             active_jobs["clipper"] = active_clip
     except ImportError:
@@ -210,14 +244,7 @@ async def debug_health():
 
     try:
         from routers.burn import _burn_jobs
-        active_burn = {
-            bid: {
-                "total": len(items),
-                "done": sum(1 for v in items.values() if v.get("status") in ("done", "error")),
-            }
-            for bid, items in _burn_jobs.items()
-            if any(v.get("status") in ("queued", "burning") for v in items.values())
-        }
+        active_burn = _collect_active(list(_burn_jobs.items()), _burn_entry)
         if active_burn:
             active_jobs["burn"] = active_burn
     except ImportError:
