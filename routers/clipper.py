@@ -22,7 +22,7 @@ import services.r2 as r2
 from services.ws_auth import ws_authorized
 from services.fsutil import is_within, safe_rmtree, safe_unlink
 from services.json_store import atomic_load, atomic_save
-from services.video_urls import validate_video_url
+from services.video_urls import validate_public_video_url, validate_video_url
 
 log = logging.getLogger("clipper")
 
@@ -1158,6 +1158,7 @@ async def download_url(body: dict):
 
     try:
         video_url = validate_video_url(body.get("video_url"))
+        validate_public_video_url(video_url)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     project = body.get("project", "quick-test")
@@ -1715,6 +1716,7 @@ async def websocket_clipper(ws: WebSocket, job_id: str):
             elif msg.get("action") == "start":
                 try:
                     video_url = validate_video_url(msg.get("video_url"))
+                    validate_public_video_url(video_url)
                 except ValueError as exc:
                     await _send(job_id, "error", {"error": str(exc)})
                     continue

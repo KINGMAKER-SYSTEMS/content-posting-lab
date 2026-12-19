@@ -50,7 +50,7 @@ def test_failed_download_only_removes_its_staging(monkeypatch, tmp_path):
     monkeypatch.setattr(frame_extractor, "download_video", _fake_download)
 
     with pytest.raises(HTTPException) as caught:
-        asyncio.run(clipper.download_url({"video_url": "https://example.test/v", "project": "quick-test"}))
+        asyncio.run(clipper.download_url({"video_url": "https://93.184.216.34/v", "project": "quick-test"}))
 
     assert caught.value.status_code == 500
     assert "Download failed" in str(caught.value.detail)
@@ -92,7 +92,7 @@ def test_successful_download_keeps_its_staging(monkeypatch, tmp_path):
     monkeypatch.setattr(clipper, "_generate_thumbnail", _fake_thumb)
 
     result = asyncio.run(
-        clipper.download_url({"video_url": "https://example.test/v", "project": "quick-test"})
+        clipper.download_url({"video_url": "https://93.184.216.34/v", "project": "quick-test"})
     )
 
     assert len(_staging_dirs(clipper_dir)) == 1, "a successful download lost its staged file"
