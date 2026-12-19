@@ -404,6 +404,30 @@ class GeneratePromptRequest(BaseModel):
     last_frame: str
 
 
+_MAX_FRAME_DATA_URI_CHARS = 10 * 1024 * 1024
+_FRAME_DATA_URI = re.compile(r"data:image/(png|jpeg|webp);base64,", re.IGNORECASE)
+
+
+def _validate_frame_data_uri(label: str, uri: str) -> None:
+    """Bound and type-check one frame data URI before any paid vision call."""
+    if len(uri) > _MAX_FRAME_DATA_URI_CHARS:
+        log.warning("generate-prompt: %s too large (%d chars)", label, len(uri))
+        raise HTTPException(413, f"{label} must be at most {_MAX_FRAME_DATA_URI_CHARS} characters")
+    match = _FRAME_DATA_URI.match(uri)
+    if not match:
+        log.error("generate-prompt: %s is not an allowed data URI (starts with %r)", label, uri[:60])
+        raise HTTPException(
+            400,
+            f"{label} must be a data:image/(png|jpeg|webp);base64,... URI, got: {uri[:60]}...",
+        )
+    payload = uri[match.end():]
+    try:
+        base64.b64decode(payload, validate=True)
+    except Exception:
+        log.error("generate-prompt: %s has invalid base64 (%d chars)", label, len(payload))
+        raise HTTPException(400, f"{label} must be valid base64")
+
+
 @router.post("/generate-prompt")
 async def generate_prompt(request: Request, req: GeneratePromptRequest):
     """Use GPT-4o vision to write a video generation prompt from clean frames."""
@@ -417,11 +441,9 @@ async def generate_prompt(request: Request, req: GeneratePromptRequest):
         log.warning("generate-prompt: empty frames")
         raise HTTPException(400, "Both first_frame and last_frame are required")
 
-    # Validate data URI format
+    # Validate data URI format, MIME, size and base64 before any provider work
     for label, uri in [("first_frame", req.first_frame), ("last_frame", req.last_frame)]:
-        if not uri.startswith("data:image/"):
-            log.error("generate-prompt: %s is not a data URI (starts with %r)", label, uri[:60])
-            raise HTTPException(400, f"{label} must be a data:image/... URI, got: {uri[:60]}...")
+        _validate_frame_data_uri(label, uri)
 
     try:
         client = _get_openai()
@@ -521,16 +543,30 @@ async def websocket_recreate(ws: WebSocket, job_id: str):
 # ── REST endpoints ────────────────────────────────────────────────────
 
 
-@router.get("/jobs")
-async def list_recreate_jobs(project: str = Query(default="quick-test")):
-    """List completed recreate jobs for a project."""
+DEFAULT_JOBS_LIMIT = 50
+
+
+def _job_mtime(job_dir: Path) -> float:
+    try:
+        return job_dir.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _scan_recreate_jobs(project: str, limit: int) -> list[dict]:
+    """Scan one project's recreate directory for listable jobs, newest first.
+
+    Synchronous and file-bound on purpose: the async route runs it in a worker
+    thread via asyncio.to_thread, so reading multi-megabyte frames and base64
+    encoding them never blocks the event loop. ``limit`` keeps the response
+    bounded: only that many newest jobs are returned.
+    """
     recreate_dir = get_project_recreate_dir(project)
-    jobs: list[dict] = []
-
     if not recreate_dir.exists():
-        return {"jobs": jobs}
+        return []
 
-    for job_dir in sorted(recreate_dir.iterdir()):
+    jobs: list[dict] = []
+    for job_dir in sorted(recreate_dir.iterdir(), key=_job_mtime, reverse=True):
         try:
             if _safe_recreate_job_dir(project, job_dir.name) != job_dir.resolve():
                 continue
@@ -577,6 +613,20 @@ async def list_recreate_jobs(project: str = Query(default="quick-test")):
 
         jobs.append(entry)
 
+    return jobs[:limit]
+
+
+@router.get("/jobs")
+async def list_recreate_jobs(
+    project: str = Query(default="quick-test"),
+    limit: int = Query(default=DEFAULT_JOBS_LIMIT, ge=1, le=200),
+):
+    """List recreate jobs for a project, newest first, at most ``limit``.
+
+    The directory scan, frame reads and base64 encoding run in a worker thread
+    (asyncio.to_thread), never on the event loop thread.
+    """
+    jobs = await asyncio.to_thread(_scan_recreate_jobs, project, limit)
     log.info("list jobs: project=%s, count=%d", project, len(jobs))
     return {"jobs": jobs}
 
