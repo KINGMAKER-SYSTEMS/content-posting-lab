@@ -12,6 +12,29 @@ import { SlideshowPage } from "./Slideshow";
 import { useWorkflowStore } from "../stores/workflowStore";
 import type { BatchJobStatus, SlideshowFormat } from "../types/api";
 
+// handleRender awaits captureTextOverlay before POSTing. Hold that promise so a
+// test can switch project (or start a newer render) while the overlay is being
+// captured. Defaults to resolving at once for every other test.
+const overlayCapture = vi.hoisted(() => ({
+  hold: false,
+  release: null as null | ((png: string | null) => void),
+}));
+vi.mock("../lib/textOverlay", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../lib/textOverlay")>();
+  return {
+    ...actual,
+    captureTextOverlay: () => {
+      if (!overlayCapture.hold) {
+        return Promise.resolve("data:image/png;base64,AAAA");
+      }
+      return new Promise<string | null>((resolve) => {
+        overlayCapture.release = resolve;
+      });
+    },
+  };
+});
+
 const videoPaths = [
   "provider/prompt-one/clip.mp4",
   "provider/prompt-two/clip.mp4",
@@ -23,6 +46,8 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  overlayCapture.hold = false;
+  overlayCapture.release = null;
   useWorkflowStore.setState({ addNotification: realAddNotification });
 });
 
@@ -956,5 +981,34 @@ describe('Slideshow meme batch poller stops', () => {
     cleanup();
     await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
     expect(batchPollCalls(fetchMock)).toBe(before);
+  });
+});
+
+describe('Slideshow fan-page render superseded during overlay capture', () => {
+  it('does not POST render-v2 when the project switches during overlay capture', async () => {
+    useWorkflowStore.setState({ activeProjectName: 'first-project', notifications: [] });
+    overlayCapture.hold = true;
+    const fetchMock = stubRenderFetch({ poll: () => json({ status: 'running' }) });
+    await renderFanPageReady();
+    fireEvent.change(
+      screen.getByPlaceholderText('Enter caption text (optional)...'),
+      { target: { value: 'hello' } },
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Render Slideshow' }));
+    await waitFor(() => { expect(overlayCapture.release).not.toBeNull(); });
+
+    // Switch project while the overlay PNG is still being captured, then let
+    // the capture settle. The superseded render must never POST.
+    act(() => { useWorkflowStore.setState({ activeProjectName: 'second-project' }); });
+    await act(async () => {
+      overlayCapture.release!('data:image/png;base64,AAAA');
+      await new Promise((r) => setTimeout(r, 50));
+    });
+
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/slideshow/render-v2'))).toBe(false);
+    expect(fetchMock.mock.calls.some(([url]) => /\/slideshow\/job\//.test(String(url)))).toBe(false);
+    expect(screen.queryByRole('button', { name: 'Rendering...' })).toBeNull();
+    expect(errorNotifications()).toEqual([]);
   });
 });

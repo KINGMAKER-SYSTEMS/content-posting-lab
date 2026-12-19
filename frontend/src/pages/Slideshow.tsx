@@ -388,6 +388,11 @@ export function SlideshowPage() {
         if (png) overlayPng = png;
       }
 
+      // The overlay capture awaits; a project switch or a newer render may have
+      // superseded this one meanwhile. Bail before the POST so the server never
+      // starts a render nobody will poll.
+      if (activeProjectRef.current !== renderProject || fanRenderSeqRef.current !== renderSeq) return;
+
       const body = {
         project: activeProjectName,
         block1: { images: Array.from(b1Images), duration: b1Duration, shuffle_speed: b1ShuffleSpeed, overlay_png: overlayPng },
