@@ -849,6 +849,57 @@ def test_request_fails_closed_on_auth_lane_or_master_pages_drift(monkeypatch):
     ).status_code == 409
 
 
+def test_request_refuses_invalid_page_id_body_fields_and_schema(monkeypatch):
+    import routers.control_plane_dossier as dossier_router
+
+    def unexpected_catalog_build(*_args, **_kwargs):
+        raise AssertionError("catalog builder must not run on invalid requests")
+
+    monkeypatch.setattr(
+        dossier_router,
+        "build_dossier_ingredient_catalog",
+        unexpected_catalog_build,
+    )
+    client = _client(monkeypatch)
+    request = _request()
+
+    bad_page_id = client.post(
+        "/api/control-plane/v1/dossier-ingredients",
+        json=request,
+        headers={**_headers(), "X-RT-Page-Id": "acct:truck page"},
+    )
+    assert bad_page_id.status_code == 400
+    assert bad_page_id.json()["detail"] == "X-RT-Page-Id is invalid"
+
+    extra_field = client.post(
+        "/api/control-plane/v1/dossier-ingredients",
+        json={**request, "extra": "smuggled"},
+        headers=_headers(),
+    )
+    assert extra_field.status_code == 400
+    assert extra_field.json()["detail"] == (
+        "dossier ingredient request fields do not match the contract"
+    )
+
+    missing_field = client.post(
+        "/api/control-plane/v1/dossier-ingredients",
+        json={"schema": REQUEST_SCHEMA, "masterPages": request["masterPages"]},
+        headers=_headers(),
+    )
+    assert missing_field.status_code == 400
+    assert missing_field.json()["detail"] == (
+        "dossier ingredient request fields do not match the contract"
+    )
+
+    wrong_schema = client.post(
+        "/api/control-plane/v1/dossier-ingredients",
+        json={**request, "schema": "content-lab.dossier-ingredient-request.v2"},
+        headers=_headers(),
+    )
+    assert wrong_schema.status_code == 400
+    assert wrong_schema.json()["detail"] == "dossier ingredient request schema mismatch"
+
+
 def test_a_retired_master_library_is_never_offered_in_the_dossier(monkeypatch):
     """Rule #1: a library that still holds a retired master is dropped from the
     Dossier even if its manifest parses (single-primary history). The editor can
