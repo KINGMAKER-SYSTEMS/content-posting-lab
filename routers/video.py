@@ -273,30 +273,41 @@ def _load_jobs(project: str) -> None:
         return
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
-        for jid, job in data.items():
-            if jid not in jobs:
-                # Fix stuck videos from previous server session
-                for index, v in enumerate(job.get("videos", [])):
-                    if v.get("status") not in _TERMINAL_STATUSES:
-                        completed = _read_completion(project, jid, index)
-                        if completed:
-                            job["videos"][index] = completed
-                        elif _completion_path(project, jid, index).exists():
-                            v["status"] = "error"
-                            v["error"] = "Completion receipt or artifact changed after restart"
-                        elif job.get("completion_receipts_v1"):
-                            v["status"] = "error"
-                            v["error"] = "Server restarted before video completion was recorded"
-                        elif v.get("crops"):
-                            v["status"] = "done"
-                        elif v.get("file"):
-                            v["status"] = "done"
-                        else:
-                            v["status"] = "error"
-                            v["error"] = "Server restarted during processing"
-                jobs[jid] = job
     except (json.JSONDecodeError, OSError) as e:
         log.error("Failed to load jobs from %s: %s", p, e)
+        return
+    if not isinstance(data, dict):
+        log.error("Failed to load jobs from %s: expected a JSON object of job entries", p)
+        return
+    for jid, job in data.items():
+        if not isinstance(jid, str) or not isinstance(job, dict):
+            log.error("Ignoring invalid job entry %r in %s", jid, p)
+            continue
+        videos = job.get("videos", [])
+        if not isinstance(videos, list) or any(not isinstance(v, dict) for v in videos):
+            log.error("Ignoring invalid job entry %r in %s", jid, p)
+            continue
+        if jid not in jobs:
+            # Fix stuck videos from previous server session
+            for index, v in enumerate(videos):
+                if v.get("status") not in _TERMINAL_STATUSES:
+                    completed = _read_completion(project, jid, index)
+                    if completed:
+                        videos[index] = completed
+                    elif _completion_path(project, jid, index).exists():
+                        v["status"] = "error"
+                        v["error"] = "Completion receipt or artifact changed after restart"
+                    elif job.get("completion_receipts_v1"):
+                        v["status"] = "error"
+                        v["error"] = "Server restarted before video completion was recorded"
+                    elif v.get("crops"):
+                        v["status"] = "done"
+                    elif v.get("file"):
+                        v["status"] = "done"
+                    else:
+                        v["status"] = "error"
+                        v["error"] = "Server restarted during processing"
+            jobs[jid] = job
 
 
 def _persist_job(job_id: str, index: int) -> None:
