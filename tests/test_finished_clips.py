@@ -156,7 +156,7 @@ def test_silent_burnt_optional_evidence_and_readback(client):
     assert result.status_code == 200
     assert result.json()['provenance'] == 'finished_clip_booked'
     assert result.json()['booking'] == data
-    assert submit(client, body, data, key='another-request').json() == result.json()
+    assert submit(client, body, data).json() == result.json()
     read = client.get('/v1/finished-clips/' + data['bookedSha256'], headers={
         'Authorization': 'Bearer test-token', 'X-RT-Page-Id': data['pageId']})
     assert read.json() == result.json()
@@ -165,7 +165,7 @@ def test_silent_burnt_optional_evidence_and_readback(client):
     assert echoed['booking']['qaReceiptPath'] == 'qa/receipt.json'
 
 
-def test_no_slot_ordinal_only_and_booking_change_is_idempotent(client):
+def test_no_slot_ordinal_only_and_booking_change_is_a_conflict(client):
     body = b'ordinal stock'
     data = booking(body, ordinal=1)
     del data['bookedDateTime']
@@ -174,8 +174,48 @@ def test_no_slot_ordinal_only_and_booking_change_is_idempotent(client):
     assert first.json()['booking'] == data
     changed = {**data, 'bookedDateTime': '2026-11-16T11:00:00-05:00'}
     retry = submit(client, body, changed)
-    assert retry.status_code == 200
-    assert retry.json() == first.json()
+    assert retry.status_code == 409
+    assert retry.json()['detail'] == 'finished_clip_booking_conflict'
+    read = client.get('/v1/finished-clips/' + data['bookedSha256'], headers={
+        'Authorization': 'Bearer test-token', 'X-RT-Page-Id': data['pageId']})
+    assert read.json() == first.json()
+
+
+@pytest.mark.parametrize('page, change', [
+    ('acct:burnt-mill-rd', {'publicationId': 'publication-2'}),
+    ('acct:burnt-mill-rd', {'masterPagesHash': 'sha256:' + 'b' * 64}),
+    ('acct:burnt-mill-rd', {'qaReceiptPath': 'qa/receipt.json', 'qaReceiptSha256': 'c' * 64}),
+    ('acct:burnt-mill-rd', {'clearance914Ref': 'clearance-914-2'}),
+    ('acct:burnt-mill-rd', {'clearanceEmRef': 'clearance-em-2'}),
+    ('acct:burnt-mill-rd', {'bookedDateTime': '2026-11-16T12:00:00-05:00'}),
+    ('acct:burnt-mill-rd', {'ordinal': 2}),
+    ('acct:culture-core-1', {'treatment': {'textMode': 'blank', 'captionMode': 'none'}}),
+])
+def test_replay_with_a_different_booking_is_refused(client, page, change):
+    body = b'different booking bytes'
+    data = booking(body, page=page)
+    first = submit(client, body, data, page=page)
+    assert first.status_code == 200, first.text
+    assert submit(client, body, data, page=page).json() == first.json()
+    conflict = submit(client, body, {**data, **change}, page=page)
+    assert conflict.status_code == 409, conflict.text
+    assert conflict.json()['detail'] == 'finished_clip_booking_conflict'
+    read = client.get('/v1/finished-clips/' + data['bookedSha256'], headers={
+        'Authorization': 'Bearer test-token', 'X-RT-Page-Id': page})
+    assert read.json() == first.json()
+
+
+def test_replay_with_another_idempotency_key_is_refused(client):
+    body = b'another key bytes'
+    data = booking(body)
+    first = submit(client, body, data)
+    assert first.status_code == 200
+    conflict = submit(client, body, data, key='another-request')
+    assert conflict.status_code == 409
+    assert conflict.json()['detail'] == 'finished_clip_booking_conflict'
+    read = client.get('/v1/finished-clips/' + data['bookedSha256'], headers={
+        'Authorization': 'Bearer test-token', 'X-RT-Page-Id': data['pageId']})
+    assert read.json() == first.json()
 
 
 def test_present_malformed_time_and_audio_refused(client):
