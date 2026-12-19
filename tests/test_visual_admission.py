@@ -1032,3 +1032,120 @@ def test_successful_visual_sweep_resets_persisted_item_failures(monkeypatch, tmp
     succeeded = cp._load_jobs()['jobs'][job_id]
     assert item_key not in succeeded.get('visualAdmissionFailures', {})
     assert succeeded['visualAdmission']['0']['verdict'] == 'clean'
+
+
+def _visual_endpoint_fixture(monkeypatch, tmp_path, job_extra=None):
+    """One job with one real-bytes clip behind the Control Plane endpoint."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routers import control_plane as cp
+
+    path = tmp_path / 'clip.mp4'
+    path.write_bytes(b'fixture')
+    clip = {
+        'path': path.name,
+        'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+        'bytes': path.stat().st_size,
+    }
+    job_id = 'cpl-0011223344556677'
+    job = {'pageId': 'acct:test', 'artifactRoot': str(tmp_path), 'clips': [clip]}
+    job.update(job_extra or {})
+    monkeypatch.setattr(cp, '_jobs_path', lambda: tmp_path / 'jobs.json')
+    cp.atomic_save(cp._jobs_path(), {'jobs': {job_id: job}})
+    submitted = []
+    monkeypatch.setattr(cp, '_submit_visual_sweep', lambda *args: submitted.append(args))
+    monkeypatch.setenv('CONTROL_PLANE_TOKEN', 'test-secret')
+    app = FastAPI()
+    app.include_router(cp.router, prefix='/api/control-plane')
+    client = TestClient(app)
+    url = f'/api/control-plane/v1/jobs/{job_id}/visual-admission/0'
+    body = {'sha256': clip['sha256'], 'bytes': clip['bytes']}
+    headers = {'Authorization': 'Bearer test-secret', 'X-RT-Page-Id': 'acct:test'}
+    return cp, client, url, body, headers, job_id, clip, submitted
+
+
+def test_visual_admission_job_removed_inside_lock_is_409(monkeypatch, tmp_path):
+    import contextlib
+    import sys
+    cp, client, url, body, headers, job_id, _clip, submitted = _visual_endpoint_fixture(
+        monkeypatch, tmp_path)
+    real_lock = cp.lock_for
+
+    @contextlib.contextmanager
+    def lock_that_loses_the_job(path):
+        # Only the endpoint's own lock: the job vanishes between its read and write.
+        if sys._getframe(2).f_code.co_name == 'job_visual_admission':
+            with real_lock(path):
+                store = cp._load_jobs()
+                del store['jobs'][job_id]
+                cp._save_jobs(store)
+        with real_lock(path):
+            yield
+
+    monkeypatch.setattr(cp, 'lock_for', lock_that_loses_the_job)
+    result = client.post(url, json=body, headers=headers)
+    assert result.status_code == 409
+    assert result.json()['detail'] == 'job disappeared during scan'
+    assert submitted == []
+    assert job_id not in cp._load_jobs()['jobs']
+
+
+def test_visual_admission_fresh_nonfinal_decision_is_served_without_sweep(monkeypatch, tmp_path):
+    import datetime
+    cp, client, url, body, headers, job_id, clip, submitted = _visual_endpoint_fixture(
+        monkeypatch, tmp_path)
+    prior = gate.pending_decision(page_id='acct:test', job_id=job_id, index=0,
+                                  sha256=clip['sha256'], byte_count=clip['bytes'])
+    assert not gate.is_final_decision(prior)
+    seen_at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=5)
+    prior['scannedAt'] = seen_at.isoformat()
+    store = cp._load_jobs()
+    store['jobs'][job_id]['visualAdmission'] = {'0': prior}
+    cp.atomic_save(cp._jobs_path(), store)
+
+    result = client.post(url, json=body, headers=headers)
+    assert result.status_code == 200
+    # The stored decision itself comes back (a fresh pending one would carry a new scannedAt).
+    assert result.json() == prior
+    assert submitted == []
+    assert 'visualAdmissionSweep' not in cp._load_jobs()['jobs'][job_id]
+
+    # Outside the 30-second window the same prior no longer short-circuits: a sweep is queued.
+    stale = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=31)).isoformat()
+    store = cp._load_jobs()
+    store['jobs'][job_id]['visualAdmission']['0']['scannedAt'] = stale
+    cp.atomic_save(cp._jobs_path(), store)
+    result = client.post(url, json=body, headers=headers)
+    assert result.status_code == 200
+    assert result.json()['scannedAt'] != stale
+    assert len(submitted) == 1 and submitted[0][0] == job_id
+
+
+def test_visual_admission_backoff_returns_pending_without_sweep(monkeypatch, tmp_path):
+    import datetime
+    failed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    sweep = {'id': 'sweep-fail', 'runtime': 'placeholder', 'running': False,
+             'scanFailures': 1, 'scanError': 'vision provider down',
+             'scanFailedAt': failed_at}
+    cp, client, url, body, headers, job_id, _clip, submitted = _visual_endpoint_fixture(
+        monkeypatch, tmp_path, {'visualAdmissionSweep': sweep})
+    sweep['runtime'] = cp._VISUAL_RUNTIME
+    store = cp._load_jobs()
+    store['jobs'][job_id]['visualAdmissionSweep'] = sweep
+    cp.atomic_save(cp._jobs_path(), store)
+
+    result = client.post(url, json=body, headers=headers)
+    assert result.status_code == 200
+    assert result.json()['verdict'] == 'unavailable'
+    assert result.json()['reason'] == 'scan_pending'
+    assert submitted == []
+    # The recorded failure state is untouched: no new sweep id was written.
+    assert cp._load_jobs()['jobs'][job_id]['visualAdmissionSweep'] == sweep
+
+    # Once the backoff has elapsed the same poll queues a sweep again.
+    long_ago = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
+    store = cp._load_jobs()
+    store['jobs'][job_id]['visualAdmissionSweep']['scanFailedAt'] = long_ago.isoformat()
+    cp.atomic_save(cp._jobs_path(), store)
+    assert client.post(url, json=body, headers=headers).status_code == 200
+    assert len(submitted) == 1
