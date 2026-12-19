@@ -83,7 +83,9 @@ async def get_project_pages(project_name: str):
 
 @router.put("/{integration_id}")
 async def update_page(integration_id: str, req: UpdatePageRequest):
-    """Assign or update a page in the roster."""
+    """Update an existing page in the roster."""
+    if get_page(integration_id) is None:
+        raise HTTPException(status_code=404, detail="Page not found in roster")
     data: dict = {}
     if "project" in req.model_fields_set:
         project = (req.project or "").strip() or None
