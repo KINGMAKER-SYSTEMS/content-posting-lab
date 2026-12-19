@@ -170,6 +170,18 @@ def _probe(path: Path, declared_audio: bool) -> dict:
     return {"width": 1080, "height": 1920, "codec": "h264", "durationSeconds": duration, "hasAudio": bool(audio)}
 
 
+def _canonical(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(',', ':'))
+
+
+def _same_booking(receipt: dict, booking: dict, idempotency_key: str) -> bool:
+    """A custody receipt is immutable: a replay may only repeat its own booking."""
+    stored = receipt.get('booking')
+    if not isinstance(stored, dict) or receipt.get('idempotencyKey') != idempotency_key:
+        return False
+    return _canonical(stored) == _canonical(booking)
+
+
 def _commit(page: str, sha: str, total: int, chunks: list[bytes], booking: dict, idempotency_key: str,
             source_treatment: dict | None = None) -> dict:
     path = _receipt_path(page, sha)
@@ -180,6 +192,8 @@ def _commit(page: str, sha: str, total: int, chunks: list[bytes], booking: dict,
         if existing is not None:
             if not video.is_file() or video.stat().st_size != total or hashlib.sha256(video.read_bytes()).hexdigest() != sha:
                 raise HTTPException(409, 'finished_clip_storage_mismatch')
+            if not _same_booking(existing, booking, idempotency_key):
+                raise HTTPException(409, 'finished_clip_booking_conflict')
             return existing
         # A prior atomic receipt write may have failed after the video rename.
         # Verify that exact orphan before completing its immutable receipt.
