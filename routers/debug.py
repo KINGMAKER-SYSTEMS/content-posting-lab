@@ -10,6 +10,7 @@ Endpoints:
 """
 
 import asyncio
+import hmac
 import json
 import logging
 import os
@@ -43,7 +44,13 @@ def _gate_debug(x_agent_key: str | None = Header(default=None)) -> None:
         if _is_deployed():
             raise HTTPException(status_code=503, detail="debug endpoints disabled (set MINIAPP_AGENT_KEY)")
         return
-    if not x_agent_key or x_agent_key.strip() != expected:
+    # Constant-time compare on UTF-8 bytes, the same check miniapp and telegram apply to this
+    # key: a short-circuit string compare would leak it, and non-ASCII input must be refused
+    # rather than raise (a TypeError here would answer 500).
+    supplied = x_agent_key.strip() if isinstance(x_agent_key, str) else ""
+    if not supplied or not hmac.compare_digest(
+        supplied.encode("utf-8"), expected.encode("utf-8")
+    ):
         raise HTTPException(status_code=401, detail="invalid or missing agent key")
 
 
