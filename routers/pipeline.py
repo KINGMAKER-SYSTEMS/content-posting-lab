@@ -14,6 +14,7 @@ are values the caller just created in the same request (the minted alias and
 its destination), marked with allow_credential_keys.
 """
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -906,7 +907,9 @@ async def get_workspace(integration_id: str):
     # R2 objects
     if page.get("r2_prefix") and r2.is_configured():
         try:
-            objs = r2.list_account_objects(integration_id, max_keys=500)
+            objs = await asyncio.to_thread(
+                r2.list_account_objects, integration_id, max_keys=500
+            )
             workspace["r2"]["objects"] = objs
             workspace["r2"]["object_count"] = len(objs)
         except Exception as exc:
@@ -983,7 +986,9 @@ async def page_health(integration_id: str):
     # R2 object count
     if page.get("r2_prefix") and r2.is_configured():
         try:
-            health["r2_count"] = r2.count_account_objects(integration_id)
+            health["r2_count"] = await asyncio.to_thread(
+                r2.count_account_objects, integration_id
+            )
         except Exception:
             pass
 
