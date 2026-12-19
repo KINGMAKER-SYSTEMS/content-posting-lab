@@ -214,7 +214,12 @@ def maybe_compact_jobs(now: datetime | None = None, *, force: bool = False) -> d
                     compaction.read_archive_index(_load_jobs()), fingerprint,
                 )
             except compaction.ArchiveIndexUnreadable:
-                wanted = False
+                # An unreadable index (null included) is never a quiet store:
+                # the store stays 503 for job creation, so it must keep
+                # alerting on every tick, small or not. run_compaction_once
+                # raises and logs ALERT-LABJOBSTORE index_unreadable; nothing
+                # is cached, so the next tick asks again.
+                return run_compaction_once(path, now, batch_size=0)
             if not wanted:
                 _REBUILD_QUIET = quiet_key
         if wanted:

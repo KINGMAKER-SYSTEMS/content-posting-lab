@@ -483,6 +483,28 @@ def test_absent_archive_index_with_archive_files_refuses(job_path, caplog):
     assert "missing_with_archives" in caplog.text
 
 
+def test_small_store_with_unreadable_index_alerts_on_every_tick(job_path, caplog, monkeypatch):
+    """A jobs file under the size threshold whose archive index is null (not a
+    dict: read_archive_index raises) never caches "quiet": each tick must load
+    the store again and log the alert, because job creation stays 503."""
+    store = _empty()
+    store["archiveIndex"] = None
+    store["jobs"]["recent"] = _old_completed("recent")
+    _write(job_path, store)
+    assert job_path.stat().st_size < c.DEFAULT_SIZE_THRESHOLD_BYTES
+    monkeypatch.setattr(cp, "_REBUILD_QUIET", None)
+
+    with caplog.at_level(logging.ERROR, logger="control_plane"):
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="index_unreadable"):
+                cp.maybe_compact_jobs(_now())
+            assert cp._REBUILD_QUIET is None
+
+    assert caplog.text.count("ALERT-LABJOBSTORE index_unreadable") == 2
+    assert "not_a_dict" in caplog.text
+    assert json.loads(job_path.read_text(encoding="utf-8"))["archiveIndex"] is None
+
+
 def test_absent_archive_index_without_archive_files_proceeds(job_path):
     store = _empty()
     store["jobs"]["first-old"] = _old_completed("first-old")
