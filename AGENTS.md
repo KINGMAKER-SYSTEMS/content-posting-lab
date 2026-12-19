@@ -640,6 +640,11 @@ read the relevant one before changing a service.
   compaction/retention threads but skips its forced floor pass and answers
   `paused: true` with no `summary`, so the Lab adds no Control Plane D1 reads
   and deletes nothing while the operator holds the switch off.
+  `start_compaction_scheduler` holds one lock across the alive check, the
+  stop-event clear, and both thread starts, and does not clear that event
+  while a thread that was asked to exit is still alive, so overlapping
+  startup and remedy calls cannot leave two compaction loops and two
+  retention loops running.
 - Advertised origin recipes describe the active render lane's actual loop draw:
   Scrambler uses `split_swap`, Layer B uses `loop_swap`. Preserve default-off
   origin advertising, nonloop null metadata and existing treatment receipts.
