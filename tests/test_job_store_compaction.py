@@ -576,21 +576,36 @@ def test_archive_idempotent_no_duplicates(tmp_path):
     assert len([line for line in c.archive_path_for(path, _now()).read_text().splitlines() if line.strip()]) == 3
 
 
-def test_tmp_sweep_never_touches_live_tmp(tmp_path):
+def test_tmp_sweep_never_touches_live_tmp(tmp_path, monkeypatch):
     path = tmp_path / "jobs.json"
     path.write_text("{}", encoding="utf-8")
     live_tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
     live_tmp.write_text("live", encoding="utf-8")
     stale_tmp = path.with_suffix(f"{path.suffix}.99999.12345.tmp")
     stale_tmp.write_text("stale", encoding="utf-8")
+    alive_pid_tmp = path.with_suffix(f"{path.suffix}.424242.12345.tmp")
+    alive_pid_tmp.write_text("other live writer", encoding="utf-8")
+    # This process's own leftover sidecar for a thread that no longer exists:
+    # the PID 1 restart case, where the pid is ours again.
+    dead_tid = 999999
+    while dead_tid in {t.ident for t in threading.enumerate()}:
+        dead_tid += 1
+    orphan_tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.{dead_tid}.tmp")
+    orphan_tmp.write_text("orphan", encoding="utf-8")
     old = time.time() - 7200
-    os.utime(live_tmp, (old, old))
-    os.utime(stale_tmp, (old, old))
+    for tmp in (live_tmp, stale_tmp, alive_pid_tmp, orphan_tmp):
+        os.utime(tmp, (old, old))
+
+    monkeypatch.setattr(
+        "services.json_store._pid_alive", lambda pid: pid == 424242,
+    )
 
     removed = cp._sweep_stale_compaction_tmps(path)
-    assert removed == 1
+    assert not stale_tmp.exists()     # stale tmp of a dead pid swept
     assert live_tmp.exists()          # live writer's own tmp never touched
-    assert not stale_tmp.exists()     # stale tmp swept
+    assert alive_pid_tmp.exists()     # live other process's tmp never touched
+    assert not orphan_tmp.exists()    # own pid, dead tid, old tmp swept
+    assert removed == 2
 
 
 def test_compaction_concurrent_with_writes(job_path):
