@@ -368,6 +368,48 @@ def test_auto_create_propagates_cf_error_as_502(sync_client, monkeypatch, config
     assert "CF create failed" in resp.json()["detail"]
 
 
+def test_auto_create_maps_list_rules_upstream_failure_to_502(sync_client, monkeypatch, configured):
+    import httpx
+
+    calls = []
+    monkeypatch.setattr(r, "list_rules", _async_raise(httpx.ConnectError("connect failed")))
+    monkeypatch.setattr(r, "list_destinations", _async([{"email": "a@b.com", "verified": "x"}]))
+
+    async def _record(*a, **k):
+        calls.append((a, k))
+        return {}
+
+    monkeypatch.setattr(r, "create_rule", _record)
+    resp = sync_client.post(
+        "/api/email/auto-create",
+        json={"integration_id": "i1", "account_name": "Acme", "destination": "a@b.com"},
+    )
+    assert resp.status_code == 502
+    assert calls == []
+
+
+def test_auto_create_maps_list_destinations_upstream_failure_to_502(sync_client, monkeypatch, configured):
+    import httpx
+
+    calls = []
+    monkeypatch.setattr(r, "list_rules", _async([]))
+    monkeypatch.setattr(
+        r, "list_destinations", _async_raise(httpx.ConnectError("connect failed"))
+    )
+
+    async def _record(*a, **k):
+        calls.append((a, k))
+        return {}
+
+    monkeypatch.setattr(r, "create_rule", _record)
+    resp = sync_client.post(
+        "/api/email/auto-create",
+        json={"integration_id": "i1", "account_name": "Acme", "destination": "a@b.com"},
+    )
+    assert resp.status_code == 502
+    assert calls == []
+
+
 def test_cf_upstream_does_not_mask_deliberate_http_exception():
     """A handler that raises a real HTTPException (e.g. a 409) inside the context
     must surface with its own status, not be rewritten to 502."""

@@ -252,7 +252,8 @@ async def auto_create_for_page(req: AutoCreateRequest):
     _refuse_silent_repoint(req, full_alias, destination)
 
     # Check if alias already exists
-    existing_rules = await list_rules()
+    with _cf_upstream():
+        existing_rules = await list_rules()
     for rule in existing_rules:
         for matcher in rule.get("matchers", []):
             if matcher.get("value") == full_alias:
@@ -261,7 +262,8 @@ async def auto_create_for_page(req: AutoCreateRequest):
 
     # Reject destinations CF hasn't verified — a rule pointing at an unverified
     # address silently drops mail, breaking the sale-intake handoff.
-    destinations = await list_destinations()
+    with _cf_upstream():
+        destinations = await list_destinations()
     verified = {
         _destination_email(d)
         for d in destinations
