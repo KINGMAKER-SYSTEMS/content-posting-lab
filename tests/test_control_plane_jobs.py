@@ -402,3 +402,34 @@ def test_python_only_whitespace_is_not_discarded(lab, char):
     job_id = _store_status_job("failed", char + "word" + char)
     response = client.get(f"/api/control-plane/v1/jobs/{job_id}", headers=HEADERS)
     assert response.json()["error"] == char + "word" + char
+
+
+@pytest.mark.parametrize("route", [
+    "/api/control-plane/v1/jobs",
+    "/api/control-plane/v1/job-receipts/by-idempotency-key",
+])
+@pytest.mark.parametrize("quantity", [True, False])
+def test_boolean_quantity_is_rejected_before_any_job_storage_or_debit(lab, monkeypatch, route, quantity):
+    client, version, intent, revision = lab
+    import services.generation_budget as budget
+
+    def _no_debit(*args, **kwargs):
+        raise AssertionError("boolean quantity must not reach the paid ledger")
+
+    monkeypatch.setattr(budget, "debit_generation_spend_at", _no_debit)
+    monkeypatch.setattr(budget, "can_reserve_at", _no_debit)
+
+    # engine matches the fixture intent so receipt lookup reaches the empty
+    # store. An exact stored original whose quantity is JSON true still
+    # reconciles; that case lives in test_control_plane_key_lookup.py.
+    response = client.post(
+        route,
+        json=job_body(
+            version, intent, revision, quantity=quantity, engine="ai_video",
+        ),
+        headers=HEADERS,
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"].startswith("quantity must be an integer")
+    assert not cp._jobs_path().exists()
